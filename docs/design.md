@@ -45,11 +45,11 @@ The core has no clock, file, network or thread. It is a state machine: the progr
 
 ## Rules the loop must keep
 
-Each rule needs a test. The first four also need a property test over random orders of events, and a model check within stated limits.
+Each rule needs a test. The first four also need a property test over random orders of events, and a model check. The ticket that builds the loop sets the model check's limits and states them.
 
 1. **Save first.** Nothing with an outside effect starts until the record that leads to it is saved. This covers tools, jobs, ordinary model calls and opening a live session. For model calls it adds one save to each call; that cost has to be measured.
 2. **Never run a tool twice.** If a crash leaves a tool call without a result, its outcome is recorded as unknown. The model is told, and decides what to do.
-3. **Every turn ends,** as done, cancelled, failed or unknown. That includes when the host cannot do what it was asked. If the host's timer fails while a job is running, the turn ends as failed; the job's id stays in the log, so the job can be checked again later.
+3. **Every turn ends,** as done, cancelled, failed or unknown. That includes when the host cannot do what it was asked. If the host's timer fails while a job is running, the turn ends as failed; the job's id stays in the log, so the job can be checked again later. If a save fails, the turn also ends as failed: the program is told, and nothing that waits on that save starts. That ending is not recorded, because the store cannot take it. A rebuild from what was saved finds the turn still open and carries on under rules 2, 4 and 5.
 4. **Any start of the log is a valid state.** Rebuilding from the first *n* records gives an agent that can carry on, for every *n*.
 5. **Never pay for a job twice when it can be avoided.** The intent is saved before a job starts, and its id as soon as it is known. After a restart, the loop checks on that job. If the id was never saved, the job starts again only when the provider treats the same key as the same job. Otherwise its outcome is unknown.
 6. **Keep what was heard.** When someone interrupts a live model, the log keeps what was played, not everything that was generated.
