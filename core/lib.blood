@@ -1,0 +1,8 @@
+/// The agent loop will live here. `caps: []` in `package.blood` means it can use no clock, file or
+/// network service of the host.
+namespace brainshard
+
+// `blood test` fails when a workspace has no tests. The loop's first test replaces this one.
+test "the workspace runs its tests" {
+    assert "brainshard".len() == 10u64
+}
