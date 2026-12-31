@@ -124,11 +124,11 @@ The ready-made policy holds the prices and the budget. It refuses, with a helpfu
 - **The format version is written once, at the top,** and again only if a newer Brainshard carries on an old log. The core must be able to read old logs, because it rebuilds from them.
 - **Large content is stored by the host.** Images, sound, video and files carry a media type, and the entry holds only an id.
 
-A store does four things: append in order, say when an entry is safe, return many entries by id, and read back from a point. A file of JSON lines and rows in a database both fit. The ready-made ones are **proposed** to be a JSONL file for native programs and the browser's database for web pages. With no store chosen, the log is kept in memory.
+A store does four things: append in order, say when an entry is safe, return many entries by id, and read back from a point. A file of JSON lines and rows in a database both fit. The ready-made ones are **proposed** to be a JSONL file for native programs, and for web pages the page's own memory, as UTF-8 bytes, with the browser's database as the saved copy. The database is too slow to read from on every model call. See "Measurements". With no store chosen, the log is kept in memory.
 
 ## What the model is sent
 
-- **The core keeps a list, not the text.** Each item is an id, a kind and a size. While building a request, the core asks the host for many entries at a time, writes that part, and lets the text go. This holds only if it costs little more than keeping the text in the core. See "Measurements".
+- **The core keeps a list, not the text.** Each item is an id, a kind and a size. While building a request, the core asks the host for many entries at a time, writes that part, and lets the text go. It costs little more than keeping the text in the core when the host has the text in memory as bytes, or in a file on a fast processor. See "Measurements".
 - **The view grows at its end,** or changes in one explicit, recorded swap. This keeps the provider's cache useful.
 - **A swap replaces or removes any stretch of the view.** A note in its place is optional. The app or the model may choose what goes. The core never separates a function call from its result, and any note is written before the old entries leave the view.
 - **The core never shortens because of memory,** and never by itself. With no shortening policy, the app gets the provider's "too long" error.
@@ -178,12 +178,26 @@ For scale, at about four characters a token, a million tokens of conversation is
 
 | Question | Pass line | Result |
 |---|---|---|
-| Time a list-only core adds to each model call, at about 4 MB, native and in a browser | Under 10 ms | Not measured yet |
-| The core's own memory, beyond conversation text | Under 1 MiB | Not measured yet |
+| Time a list-only core adds to each model call, at about 4 MB, native and in a browser | Under 10 ms | Met with the text in memory as bytes. A file met it on fast cores only. JavaScript strings narrowly missed it in Chrome, and the browser's database missed it by far |
+| The core's own memory, beyond conversation text | Under 1 MiB | Met by a prototype that only builds the request: 64 KB for a list of 4,000 entries, plus buffers. The real core will hold more |
 | Time one save adds to each model call | None set | Not measured yet |
 | Size of the real protocol connectors | None set | Not measured yet |
 
-If the list-only core fails its line, the core holds the view's text instead. The request for entries goes away, and the rest of this design stands.
+The first two rows come from a prototype in Blood v0.0.28: 4,000 made-up entries, 4.1 MB of text, asked for 64 KB at a time. Median times to build one request:
+
+| Where the text is | Time | Added by keeping only a list |
+|---|---|---|
+| Native, in the core | 4.6 ms | |
+| Native, in the app's memory | 4.6 ms | None measurable |
+| Native, in a JSONL file | 10.1 ms | 5.5 ms; 8 to 15 ms in a run that could land on slow cores |
+| Chrome, in the core | 6.0 ms | |
+| Chrome, in the page's memory as bytes | 7.0 ms | 1.0 ms |
+| Chrome, in the page's memory as strings | 17.8 ms | 11.8 ms |
+| Chrome, in the browser's database, one record per entry | 442 ms | About 430 ms, on a busy machine |
+
+With the file, the whole test program peaked at 2.8 MiB, against 7.0 MiB with the text in memory. An empty program took 2.1 MiB. In a web page the text stays in the page's memory, so the list makes the core smaller but not the page.
+
+The machine was shared, the text was synthetic and the file was already cached by the system. Reading from a cold disk, and database records that hold several entries, were not measured.
 
 ## Where it runs
 
