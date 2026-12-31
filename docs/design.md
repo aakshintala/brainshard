@@ -149,9 +149,12 @@ The app can mark an entry *temporary*. The core places each provider's cache mar
 
 This is an ordinary function call, not a feature of its own. The app gives the model a function such as `set_answer(retire_at, chance)`, and the core checks the arguments against its schema as it does for any call. **Proposed:** the app can require that a function is called, and can say that a call to it ends the turn.
 
-### Carrying on from an earlier point (proposed)
+### Rewind and fork
 
-"Try again" and "compare two options" both start a new agent from the first *n* entries of a log. Rule 4 below already makes that valid, so the core needs nothing new. The entries are copied, because a log is self-contained. It does not undo what functions did.
+- **A rewind stays in the session, and in the same log.** It adds an entry saying "carry on from entry *n*". The view goes back to what it was at that point, including any stretch swapped out since. Nothing is erased: the abandoned entries stay in the log, and what they cost still counts.
+- **A fork is a new session with its own log.** It copies the entries up to the chosen point, because a log is self-contained. Both sessions can then carry on.
+
+Neither undoes what functions did. **Proposed:** a rewind stops what is still running and goes to a point where every function call has its result, and the app can add a note telling the model what was done after that point.
 
 ## Rules the core must keep
 
