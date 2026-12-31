@@ -145,9 +145,9 @@ The app can mark an entry *temporary*. The core places each provider's cache mar
 - Hints, such as "temporary", never fail. The log says when one had no effect.
 - Fields that only one provider has pass straight through, but may not replace a field the core builds.
 
-### Answers in a chosen shape (proposed)
+### Answers the app's code can read
 
-The app can give a JSON Schema for the final answer, and gets back data its code can read. The core uses the provider's own feature where there is one, checks the answer itself, and asks the model again when it does not fit, up to a limit. The cost is an occasional extra call.
+This is an ordinary function call, not a feature of its own. The app gives the model a function such as `set_answer(retire_at, chance)`, and the core checks the arguments against its schema as it does for any call. **Proposed:** the app can require that a function is called, and can say that a call to it ends the turn.
 
 ### Carrying on from an earlier point (proposed)
 
