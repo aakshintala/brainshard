@@ -1,0 +1,597 @@
+/// Throwaway: one request to one model, with no loop. One input in, a list of requests and events out.
+/// Text, pictures, speech both ways and clips, as one reply, a stream, or a job that outlives the program.
+/// No clock: the host says the time with every input, and waiting is a request.
+namespace brainshard.one
+
+pub enum In {
+    /// `name` is ours, and no other call on this account has ever had it. The core cannot make one: it has no dice.
+    Open { ask: Ask, name: str },
+    /// Carry on, after `restore`.
+    Resume,
+    Saved(u64),
+    SaveFailed,
+    /// One message of a stream. Large content is stored already, and named in its place.
+    Piece { req: u64, text: str },
+    /// Raw content is arriving, and goes to this blob. `bytes` is the total so far.
+    Bytes { req: u64, blob: u64, bytes: u64 },
+    /// The end of a request. If its body was content, `blob` holds it and is safe.
+    Reply { req: u64, status: u64, text: str, blob: u64 },
+    /// No reply will come. `sent` is false only if the host knows that nothing left this machine.
+    Broke { req: u64, sent: bool },
+    /// The service called the URL with this name in it.
+    Notice { name: str, text: str },
+    Woke(u64),
+    Cancel,
+}
+
+@derive(Eq) pub enum Out {
+    Save { n: u64, json: str },
+    /// Never sent a second time by the host. `give` is a blob to put in the body, `take` is content to store from the reply.
+    Send { req: u64, step: Step, verb: str, url: str, body: str, give: u64, take: str },
+    Hangup(u64),
+    /// Answer with Woke after this long. A new one replaces the last.
+    Wait { id: u64, ms: u64 },
+    // Events. After a restart the last ones can come again.
+    Began(str),
+    Text(str),
+    Sound { blob: u64, bytes: u64 },
+    Preview(u64),
+    Progress(u64),
+    /// Made, and paid for, but not here yet. The service keeps it until `by`, if that is not 0.
+    Made { by: u64 },
+    Got { item: u64, blob: u64 },
+    CancelSaid(str),
+    Cost { amount: u64, sure: Sure },
+    Ended { how: How, why: str },
+    /// Nothing more will come, not even a cost.
+    Over,
+}
+@derive(Copy, Eq, std.Json) pub enum Sure { Known, Estimated, Unknown }
+/// Lost: it was made, and can no longer be had. Unknown: nobody here knows if it was made, or paid for.
+@derive(Copy, Eq, std.Json) pub enum How { Done, Failed, Cancelled, Lost, Unknown }
+
+/// The log. One entry, one line.
+@derive(Eq, std.Json) pub enum Rec {
+    Asked { ask: Ask, name: str },
+    /// About to start. From here on, a job may exist. `at` is when the key was first used, or a little before.
+    Starting { at: u64, file: str },
+    /// The start is sent again, under the same name, because this makes it safe: "key" or "name".
+    Again { at: u64, how: str },
+    Started { job: str },
+    /// More of the text. The call's text is all of these joined, from the last that is `anew`.
+    Part { text: str, anew: bool },
+    /// Sound is going to this blob, or a preview is in it. A later preview replaces an earlier one.
+    Coming { blob: u64, preview: bool },
+    CancelAsked,
+    /// asked, done, refused, too late or unsupported.
+    CancelSaid { how: str },
+    Made { items: Vec<Item>, by: u64 },
+    Got { item: u64, blob: u64 },
+    Cost { amount: u64, sure: Sure, last: bool },
+    Ended { how: How, why: str },
+    Restarted,
+}
+
+pub struct Held { after: u64, until: u64 = 0, out: Out }
+
+pub struct One {
+    ask: Ask = Ask { service: .Plain, want: .Text },
+    name: str = "",
+    way: Way = Way { job: false },
+    now: u64 = 0,
+    log: Vec<Rec> = [], saved: u64 = 0, gate: u64 = 0, held: Vec<Held> = [], outs: Vec<Out> = [],
+    next: u64 = 1,
+    /// The one request under way besides a cancel, and the one wait.
+    req: u64 = 0, step: Step = .Start, wait: u64 = 0, then: Step = .Check,
+    file: str = "",
+    /// When the start was first written down, and whether it may have been sent.
+    at: u64 = 0, starting: bool = false, sent: bool = false,
+    job: str = "",
+    /// Notices about a job whose id we don't know yet.
+    early: Vec<str> = [],
+    text: str = "", noted: u64 = 0, sound: u64 = 0,
+    made: bool = false, items: Vec<Item> = [], item: u64 = 0,
+    /// The links we have are no good: take the next ones a check gives.
+    fresh: bool = false,
+    cancel: bool = false, cancel_req: u64 = 0, cancel_said: bool = false,
+    cost: u64 = 0, sure: Sure = .Unknown, cost_last: bool = false, cost_asked: u64 = 0,
+    /// Replies that did not come, one after another; and how often each way out was tried.
+    misses: u64 = 0, looks: u64 = 0, resends: u64 = 0, links: u64 = 0,
+    free: bool = false,
+    ended: bool = false, how: How = .Unknown, why: str = "",
+    over: bool = false,
+}
+
+/// The app's to choose, in a real one.
+pub const NOTE_TEXT: u64 = 400
+pub const TRIES: u64 = 8
+/// A key this close to its end is not used.
+pub const MARGIN_MS: u64 = 60000
+
+fn One.id(mut c: One) -> u64 { c.next += 1; c.next - 1 }
+fn One.note(mut c: One, move r: Rec) {
+    let json = std.json.encode<Rec>(r)
+    c.log.push(r)
+    c.gate = c.log.len()
+    let n = c.gate
+    c.outs.push(.Save { n, json })
+}
+/// Only once every entry so far is safe, and, if `until` is not 0, not after that time.
+fn One.after_save(mut c: One, until: u64, move out: Out) {
+    let after = c.gate
+    if c.saved >= after { c.release(until, out) } else { c.held.push(Held { after, until, out }) }
+}
+fn One.release(mut c: One, until: u64, move out: Out) {
+    if out is .Send { req, step, .. } {
+        if req != c.req && req != c.cancel_req { return }
+        if step == .Start {
+            if until != 0 && c.now > until { c.req = 0; c.look_for_it(); return }
+            c.sent = true
+        }
+    }
+    if out is .Over { c.over = true }
+    c.outs.push(out)
+}
+
+pub fn One.step(mut c: One, now: u64, move i: In) -> Vec<Out> {
+    if c.over { return [] }
+    c.now = now
+    match move i {
+        .Open { ask, name } => if c.log.is_empty() { c.open(ask, name) },
+        .Resume => c.resume(),
+        .Saved(n) => {
+            if n > c.saved { c.saved = n }
+            for h in move std.mem.take(mut c.held) { if h.after <= c.saved { c.release(h.until, h.out.clone()) } else { c.held.push(h) } }
+        }
+        .SaveFailed => c.save_failed(),
+        .Piece { req, text } => if req == c.req { let n = c.read(text, false); c.pieces(n); c.take_news(n, false) },
+        .Bytes { req, blob, bytes } => if req == c.req && c.step == .Start {
+            if c.sound != blob { c.sound = blob; c.note(.Coming { blob, preview: false }) }
+            c.outs.push(.Sound { blob, bytes })
+        },
+        .Reply { req, status, text, blob } => {
+            if req == c.cancel_req && req != 0 { c.on_cancel_reply(status, text) } else if req == c.req && req != 0 { c.on_reply(status, text, blob) }
+        }
+        .Broke { req, sent } => {
+            if req == c.cancel_req { c.cancel_req = 0 } else if req == c.req && req != 0 { c.on_broke(sent) }
+        }
+        .Notice { name, text } => c.on_notice(name, text),
+        .Woke(n) => if n == c.wait && n != 0 { c.wait = 0; c.woke() },
+        .Cancel => c.on_cancel(),
+    }
+    std.mem.take(mut c.outs)
+}
+
+fn One.open(mut c: One, move ask: Ask, move name: str) {
+    c.ask = ask.clone()
+    c.name = name.clone()
+    c.note(.Asked { ask, name })
+    let .Some(w) = way_of(c.ask) else { c.end_free(.Failed, "this service cannot do that"); return }
+    c.way = w
+    c.begin()
+}
+fn One.begin(mut c: One) {
+    if c.way.upload && c.ask.file != 0 { c.request(.Upload, 0); return }
+    c.start()
+}
+fn One.start(mut c: One) {
+    c.at = c.now
+    c.starting = true
+    let (at, file) = (c.at, c.file.clone())
+    c.note(.Starting { at, file })
+    c.request(.Start, 0)
+}
+
+fn One.request(mut c: One, step: Step, until: u64) {
+    let req = c.id()
+    if step == .Cancel { c.cancel_req = req } else { c.req = req; c.step = step; c.wait = 0 }
+    let job = c.job.clone()
+    let (verb, url) = match step {
+        .Upload => ("POST", "uploads"),
+        .Start => ("POST", if c.way.job { "jobs" } else { "answers" }),
+        .Find => ("GET", "jobs?name=${c.name}"),
+        .Check | .Told => ("GET", "jobs/$job"),
+        .Cancel => if c.ask.service == .Runway { ("DELETE", "jobs/$job") } else { ("PUT", "jobs/$job/cancel") },
+        .Collect => ("GET", c.items[c.item].link.clone()),
+    }
+    let body = if step == .Start { start_body(c.ask, c.name, c.file) } else { "" }
+    let give = if step == .Upload || (step == .Start && !c.way.upload) { c.ask.file } else { 0 }
+    let take = take_of(c.ask, step)
+    c.after_save(until, .Send { req, step, verb: verb.clone(), url, body, give, take })
+}
+fn One.pause(mut c: One, then: Step, ms: u64) {
+    let id = c.id()
+    c.wait = id
+    c.then = then
+    c.outs.push(.Wait { id, ms })
+}
+fn One.woke(mut c: One) {
+    if c.then == .Told { c.end(.Unknown, "the service never told us"); return }
+    let s = c.then
+    c.request(s, 0)
+}
+
+fn One.read(c: One, text: str, job: bool) -> News {
+    let v = try { std.json.Value.parse(text)? } catch { std.json.Bad { .. } => return News { why: "unreadable" } }
+    if job { read_job(c.ask, v) } else { read_answer(v) }
+}
+
+fn One.on_reply(mut c: One, status: u64, text: str, blob: u64) {
+    c.req = 0
+    let ok = status >= 200 && status < 300
+    let broken = status >= 500 || status == 429
+    match c.step {
+        .Upload => if ok { c.file = c.read(text, true).job; c.start() } else { c.end_free(.Failed, "upload: $status") },
+        .Start => if c.way.job { c.on_start_reply(ok, status, text) } else { c.on_answer(ok, status, text, blob) },
+        .Find => {
+            if broken { c.missed(.Find); return }
+            c.misses = 0
+            let n = c.read(text, true)
+            if ok && !n.job.is_empty() { c.took(n) } else { c.not_there() }
+        }
+        .Check | .Told => {
+            if status == 404 || status == 410 { c.gone(); return }
+            if !ok { c.missed(.Check); return }
+            c.misses = 0
+            let n = c.read(text, true)
+            c.pieces(n)
+            c.take_news(n, true)
+            if c.req == 0 && c.wait == 0 { c.carry_on() }
+        }
+        .Collect => {
+            if ok {
+                c.misses = 0
+                let item = c.item
+                c.note(.Got { item, blob })
+                c.outs.push(.Got { item, blob })
+                c.item += 1
+                c.collect()
+            } else if status == 425 { let ms = std.num.max(c.way.poll_ms, 1000); c.pause(.Collect, ms) }
+            else if broken { c.missed(.Collect) }
+            else { c.new_link() }
+        }
+        .Cancel => {}
+    }
+}
+
+fn One.on_start_reply(mut c: One, ok: bool, status: u64, text: str) {
+    let n = c.read(text, true)
+    if ok && !n.job.is_empty() { c.took(n); return }
+    // It exists already, under our name; or the service itself does not know if it started.
+    if ok || status >= 500 || (status == 409 && c.way.find) { c.look_for_it(); return }
+    // A plain no to the first start. A no to a resend says nothing about the first.
+    if c.resends > 0 { c.end(.Unknown, "start sent again: $status"); return }
+    c.cost_news(n)
+    c.end(.Failed, "start: $status ${n.why}")
+}
+fn One.on_answer(mut c: One, ok: bool, status: u64, text: str, blob: u64) {
+    if ok && blob != 0 {
+        c.take_news(News { state: .Made, items: [Item { blob }] }, false)
+    } else if !text.is_empty() {
+        let n = c.read(text, false)
+        c.pieces(n)
+        if !ok { n.state = .Failed; if n.why.is_empty() { n.why = "$status" } }
+        c.take_news(n, false)
+    } else if !ok { c.end(.Failed, "$status") }
+    // The stream stopped without saying that it was finished.
+    if !c.ended { c.end(.Unknown, "the reply stopped early") }
+}
+fn One.on_broke(mut c: One, sent: bool) {
+    c.req = 0
+    let s = c.step
+    match s {
+        .Upload => { c.end_free(.Failed, "upload: no reply") }
+        .Start => {
+            if !sent && c.resends == 0 { c.end_free(.Failed, "never sent"); return }
+            c.look_for_it()
+        }
+        _ => c.missed(s),
+    }
+}
+/// No useful reply to something that is free to ask again.
+fn One.missed(mut c: One, s: Step) {
+    c.misses += 1
+    if c.misses < TRIES { let ms = std.num.max(c.way.poll_ms, 1000) * c.misses; c.pause(s, ms); return }
+    if c.ended { c.cost_is(0, .Unknown, true); return }
+    c.end(.Unknown, "the service cannot be reached")
+}
+
+/// The start went out, or may have, and we have no id. The same after a restart as after a lost reply.
+fn One.look_for_it(mut c: One) {
+    if !c.way.job { c.end(.Unknown, "no reply, and it cannot be asked again"); return }
+    if c.way.find { c.request(.Find, 0); return }
+    // A clock that has gone back says nothing about how old the key is.
+    let until = c.at + c.way.key_ms - std.num.min(MARGIN_MS, c.way.key_ms)
+    // Nobody wants it any more, so nothing that could start it goes out.
+    if c.way.key_ms != 0 && !c.cancel && c.now >= c.at && c.now <= until && c.resends < TRIES { c.again("key", until); return }
+    if c.way.push_ms != 0 { let ms = c.way.push_ms; c.pause(.Told, ms); return }
+    if c.cancel { c.end(.Unknown, "no longer wanted, and it may have started"); return }
+    c.end(.Unknown, if c.way.key_ms != 0 { "it may have started, and the key is too old" } else { "it may have started, and cannot be looked up" })
+}
+fn One.again(mut c: One, how: str, until: u64) {
+    c.resends += 1
+    let at = c.now
+    c.note(.Again { at, how: how.clone() })
+    c.request(.Start, until)
+}
+/// Nothing under our name. The start may still be on its way, so this alone does not make a new one safe.
+fn One.not_there(mut c: One) {
+    c.looks += 1
+    if c.way.unique && !c.cancel && c.resends < TRIES { c.again("name", 0); return }
+    if c.looks < 3 { let ms = c.way.poll_ms; c.pause(.Find, ms); return }
+    c.end(.Unknown, "not found under our name")
+}
+
+/// Now we know the job.
+fn One.took(mut c: One, n: News) {
+    if c.job.is_empty() {
+        c.job = n.job.clone()
+        let job = n.job.clone()
+        c.note(.Started { job: job.clone() })
+        c.outs.push(.Began(job))
+    }
+    c.pieces(n)
+    c.take_news(n, false)
+    for t in move std.mem.take(mut c.early) {
+        let e = c.read(t, true)
+        if e.job == c.job { c.take_news(e, false) }
+    }
+    if c.cancel && !c.cancel_said && !c.ended && !c.made && c.cancel_req == 0 { c.send_cancel() }
+    if !c.ended && c.req == 0 && c.wait == 0 { c.carry_on() }
+}
+/// Wait for more, in whatever way the service offers.
+fn One.carry_on(mut c: One) {
+    if c.over || (c.ended && c.cost_last) { return }
+    if c.way.poll_ms != 0 { let ms = c.way.poll_ms; c.pause(.Check, ms); return }
+    let ms = c.way.push_ms
+    c.pause(.Told, ms)
+}
+
+fn One.on_notice(mut c: One, name: str, text: str) {
+    if c.log.is_empty() || c.way.push_ms == 0 || name != c.name { return }
+    let n = c.read(text, true)
+    if c.job.is_empty() {
+        if !c.starting || n.job.is_empty() { return }
+        // The URL names the call, so this is our job even if its start was never answered.
+        c.req = 0
+        c.wait = 0
+        c.took(n)
+        return
+    }
+    if n.job != c.job { return }
+    c.take_news(n, false)
+}
+
+fn One.pieces(mut c: One, n: News) {
+    if c.ended { return }
+    for p in n.pieces {
+        match p {
+            .Text(t) => {
+                c.text.push(t)
+                c.outs.push(.Text(t.clone()))
+                if c.text.len() >= c.noted + NOTE_TEXT { c.note_text() }
+            }
+            .Preview(blob) => { c.note(.Coming { blob, preview: true }); c.outs.push(.Preview(blob)) }
+            // Worth nothing after a crash: the next check says it again.
+            .Progress(n) => c.outs.push(.Progress(n)),
+        }
+    }
+}
+fn One.note_text(mut c: One) {
+    if c.text.len() == c.noted { return }
+    let text = c.text[c.noted..c.text.len()].clone()
+    c.noted = c.text.len()
+    c.note(.Part { text, anew: false })
+}
+
+/// What a reply or a notice says about the whole. The first ending stands; only a check can replace dead links.
+fn One.take_news(mut c: One, n: News, checked: bool) {
+    c.cost_news(n)
+    if c.ended {
+        if !c.cost_last && checked { c.cost_later() }
+        return
+    }
+    match n.state {
+        .Silent => {}
+        .Going => if checked && !c.made && c.cancel && !c.cancel_said && c.cancel_req == 0 { c.send_cancel() },
+        .Made => {
+            if c.made && !(c.fresh && checked) { return }
+            if !n.text.is_empty() && n.text != c.text {
+                if c.text.is_empty() { c.outs.push(.Text(n.text.clone())) }
+                let anew = c.noted != 0
+                c.text = n.text.clone()
+                c.noted = c.text.len()
+                c.note(.Part { text: n.text.clone(), anew })
+            }
+            c.note_text()
+            c.items = n.items.clone()
+            if c.fresh {
+                c.fresh = false
+                // It can come in another shape than the first time.
+                if c.item < c.items.len() && c.items[c.item].blob != 0 {
+                    let (item, blob) = (c.item, c.items[c.item].blob)
+                    c.note(.Got { item, blob })
+                }
+            } else {
+                c.made = true
+                let keep: Vec<Item> = []
+                for i in c.items { keep.push(Item { blob: i.blob, link: if c.way.poll_ms != 0 && !i.link.is_empty() { "ask" } else { i.link.clone() } }) }
+                let by = n.by
+                c.note(.Made { items: keep, by })
+                c.outs.push(.Made { by })
+            }
+            c.collect()
+        }
+        .Failed => if !c.made { c.end(.Failed, n.why) },
+        .Cancelled => if !c.made { c.end(.Cancelled, n.why) },
+    }
+}
+fn One.collect(mut c: One) {
+    while c.item < c.items.len() {
+        let blob = c.items[c.item].blob
+        if blob == 0 && !c.items[c.item].link.is_empty() { c.request(.Collect, 0); return }
+        let item = c.item
+        c.outs.push(.Got { item, blob })
+        c.item += 1
+    }
+    c.end(.Done, "")
+}
+/// The link is dead. The job may not be.
+fn One.new_link(mut c: One) {
+    c.links += 1
+    if c.way.poll_ms == 0 || c.links >= TRIES { c.end(.Lost, "the link no longer works"); return }
+    c.fresh = true
+    c.request(.Check, 0)
+}
+/// The service no longer knows the job.
+fn One.gone(mut c: One) {
+    if c.ended { c.cost_is(0, .Unknown, true); return }
+    if c.made { c.end(.Lost, "the service has deleted it") } else { c.end(.Unknown, "the service no longer knows the job") }
+}
+
+fn One.on_cancel(mut c: One) {
+    if c.ended || c.cancel || c.log.is_empty() { return }
+    c.cancel = true
+    c.note(.CancelAsked)
+    if !c.sent {
+        // Nothing that costs money has left.
+        let r = c.req
+        if r != 0 && c.step == .Upload { c.outs.push(.Hangup(r)) }
+        c.req = 0
+        c.end_free(.Cancelled, "before it started")
+        return
+    }
+    if !c.way.job {
+        let r = c.req
+        c.req = 0
+        if r != 0 { c.outs.push(.Hangup(r)) }
+        c.end(.Cancelled, "hung up")
+        return
+    }
+    if c.made { c.cancel_is("too late"); return }
+    if !c.job.is_empty() { c.send_cancel() }
+}
+fn One.cancel_is(mut c: One, how: str) {
+    c.cancel_said = true
+    c.note(.CancelSaid { how: how.clone() })
+    c.outs.push(.CancelSaid(how.clone()))
+}
+fn One.send_cancel(mut c: One) {
+    if !c.way.cancel { c.cancel_is("unsupported"); return }
+    c.request(.Cancel, 0)
+}
+/// Only the service's word on the job ends the call. An accepted cancel is no more than a request.
+fn One.on_cancel_reply(mut c: One, status: u64, text: str) {
+    c.cancel_req = 0
+    if c.ended || status >= 500 || status == 429 { return }
+    if c.made { c.cancel_is("too late"); return }
+    let word = std.text.ascii_lower_str(c.read(text, true).why)
+    if status == 200 && c.ask.service == .Fal {
+        c.cancel_is("done")
+        c.end_free(.Cancelled, "taken out of the queue")
+        return
+    }
+    c.cancel_is(if status >= 200 && status < 300 { "asked" } else if word.contains("already") { "too late" } else { "refused" })
+}
+
+fn One.cost_news(mut c: One, n: News) {
+    if n.cost is .Some(x) { c.cost_is(x, .Known, true) } else if n.estimate is .Some(x) { if c.sure == .Unknown || c.cost != x { c.cost_is(x, .Estimated, false) } }
+}
+fn One.cost_is(mut c: One, amount: u64, sure: Sure, last: bool) {
+    if c.cost_last { return }
+    // An estimate is better than nothing, so it stays.
+    let keep = last && sure == .Unknown && c.sure == .Estimated
+    if !keep { c.cost = amount; c.sure = sure }
+    c.cost_last = last
+    let (a, s) = (c.cost, c.sure)
+    c.note(.Cost { amount: a, sure: s, last })
+    c.outs.push(.Cost { amount: a, sure: s })
+    if c.ended && last { c.finish() }
+}
+/// It has ended and its cost has not come.
+fn One.cost_later(mut c: One) {
+    c.cost_asked += 1
+    let can = c.way.costs && c.way.poll_ms != 0 && !c.job.is_empty() && c.cost_asked <= TRIES
+    if can { let ms = c.way.poll_ms * c.cost_asked; c.pause(.Check, ms) } else { c.cost_is(0, .Unknown, true) }
+}
+/// Nothing was started, or the service says that it never ran. The ending is written first: until it is,
+/// a restart may still have to find out.
+fn One.end_free(mut c: One, how: How, why: str) { c.free = true; c.end(how, why) }
+fn One.end(mut c: One, how: How, why: str) {
+    if c.ended { return }
+    c.note_text()
+    c.ended = true
+    c.how = how
+    c.why = why.clone()
+    c.req = 0
+    c.wait = 0
+    c.misses = 0
+    c.note(.Ended { how, why: why.clone() })
+    c.after_save(0, .Ended { how, why: why.clone() })
+    if c.cost_last { c.finish() } else if c.free { c.cost_is(0, .Known, true) } else { c.cost_later() }
+}
+fn One.finish(mut c: One) { c.req = 0; c.wait = 0; c.after_save(0, .Over) }
+
+fn One.save_failed(mut c: One) {
+    c.held = []
+    c.over = true
+    if c.req != 0 { let r = c.req; c.outs.push(.Hangup(r)) }
+    if !c.ended {
+        // A job that may be running has not failed.
+        let how: How = if c.sent { .Unknown } else { .Failed }
+        c.outs.push(.Ended { how, why: "could not save" })
+    }
+    c.outs.push(.Over)
+}
+
+/// Rebuild from any start of a log. Nothing is asked for until Resume, because the time is not known.
+pub fn restore(move log: Vec<Rec>) -> One {
+    let c = One { saved: log.len(), gate: log.len() }
+    let got: u64 = 0
+    for r in log {
+        match r {
+            .Asked { ask, name } => { c.ask = ask.clone(); c.name = name.clone(); c.way = way_of(ask) ?? Way { job: false } }
+            .Starting { at, file } => { c.at = at; c.file = file.clone(); c.starting = true; c.sent = true }
+            .Again { .. } => { c.resends += 1 }
+            .Started { job } => { c.job = job.clone() }
+            .Part { text, anew } => { if anew { c.text = "" }; c.text.push(text); c.noted = c.text.len() }
+            .Coming { blob, preview } => { if !preview { c.sound = blob } }
+            .CancelAsked => { c.cancel = true }
+            .CancelSaid { .. } => { c.cancel_said = true }
+            .Made { items, .. } => { c.made = true; c.items = items.clone() }
+            .Got { .. } => { got += 1 }
+            .Cost { amount, sure, last } => { c.cost = amount; c.sure = sure; c.cost_last = last }
+            .Ended { how, why } => { c.ended = true; c.how = how; c.why = why.clone() }
+            .Restarted => {}
+        }
+    }
+    // Content that was in the reply itself is in Made. Only what was behind a link has a Got.
+    for i in c.items { if i.link.is_empty() { c.item += 1 } else if got > 0 { got -= 1; c.item += 1 } else { break } }
+    c.log = log
+    c
+}
+fn One.resume(mut c: One) {
+    if c.log.is_empty() { return }
+    c.note(.Restarted)
+    if c.ended {
+        // The app may never have been told.
+        let (how, why) = (c.how, c.why.clone())
+        c.after_save(0, .Ended { how, why })
+        if c.cost_last { c.finish() } else { c.cost_later() }
+        return
+    }
+    if way_of(c.ask) is .None { c.end_free(.Failed, "this service cannot do that"); return }
+    if !c.starting {
+        if c.cancel { c.end_free(.Cancelled, "before it started") } else { c.begin() }
+        return
+    }
+    if c.made {
+        if c.cancel && !c.cancel_said { c.cancel_is("too late") }
+        if c.item >= c.items.len() { c.end(.Done, "") }
+        else if c.way.poll_ms != 0 { c.fresh = true; c.request(.Check, 0) }
+        else { c.collect() }
+        return
+    }
+    if c.job.is_empty() { c.look_for_it(); return }
+    if c.way.poll_ms != 0 { c.request(.Check, 0) } else { c.carry_on() }
+}

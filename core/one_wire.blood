@@ -1,0 +1,153 @@
+/// Throwaway: what each service can do, what it is sent, and what its replies mean.
+/// Everything that differs between services is here. Nothing here differs by kind of model except
+/// the names of a stream's messages.
+namespace brainshard.one
+
+@derive(Copy, Eq, std.Json) pub enum Service { Plain, Runway, Fal, Kling, Bedrock, Gemini, Luma, Deepgram, Transcribe }
+@derive(Copy, Eq, std.Json) pub enum Want { Text, Picture, Speech, Words, Clip }
+
+/// What the app asks for. `file` is large content the host already holds, or 0.
+/// `job` and `stream` are the app's choice where the service offers one.
+@derive(Eq, std.Json) pub struct Ask { service: Service, want: Want, text: str = "", file: u64 = 0, job: bool = false, stream: bool = false }
+
+/// What can be relied on for this one call. It follows from the service and the ask, not from the kind of model.
+@derive(Copy, Eq) pub struct Way {
+    job: bool = false,
+    /// It can be asked how a job is doing, this often. 0: it cannot, and only tells.
+    poll_ms: u64 = 0,
+    /// It tells a URL of ours. This is how long to wait for that, when there is nothing else.
+    push_ms: u64 = 0,
+    /// A job can be found by the name we gave it.
+    find: bool = false,
+    /// A second start under the same name is refused.
+    unique: bool = false,
+    /// The same key gives the same job for this long after its first use. 0: no such promise.
+    key_ms: u64 = 0,
+    cancel: bool = false,
+    /// It says what a job cost, perhaps late.
+    costs: bool = false,
+    upload: bool = false,
+}
+
+pub const HOUR: u64 = 3600000
+
+/// None: the service cannot do this, so nothing is sent.
+pub fn way_of(a: Ask) -> Option<Way> {
+    let w = match a.service {
+        .Plain => Way { job: false },
+        .Runway => Way { job: true, poll_ms: 5000, cancel: true, costs: true, upload: true },
+        .Fal => Way { job: true, poll_ms: 2000, push_ms: HOUR, cancel: true },
+        .Kling => Way { job: true, poll_ms: 5000, find: true },
+        .Bedrock => Way { job: true, poll_ms: 5000, key_ms: HOUR },
+        .Gemini => if a.job { Way { job: true, poll_ms: 5000, cancel: true } } else { Way { job: false } },
+        .Luma => Way { job: true, poll_ms: 5000, costs: true },
+        .Deepgram => if a.job { Way { job: true, push_ms: HOUR } } else { Way { job: false } },
+        .Transcribe => Way { job: true, poll_ms: 5000, find: true, unique: true },
+    }
+    let fits = match a.service {
+        .Plain => a.want != .Clip,
+        .Deepgram | .Transcribe => a.want == .Words,
+        .Gemini => a.want != .Words,
+        _ => a.want == .Clip || a.want == .Picture,
+    }
+    if !fits || a.job != w.job || (a.stream && w.job) { .None } else { .Some(w) }
+}
+
+@derive(Copy, Eq) pub enum Step { Upload, Start, Find, Check, Cancel, Collect, Told }
+
+/// Where large content sits in a reply: "" nowhere, "*" the body itself, or a field in base64.
+/// The host stores it and, for a field, puts {"blob":id,"bytes":n} in its place.
+fn take_of(a: Ask, s: Step) -> str {
+    match s {
+        .Collect => "*",
+        .Start | .Check => if a.want == .Speech && s == .Start && !a.job { "*" } else if a.want == .Picture || a.want == .Clip { "output.b64" } else { "" },
+        _ => "",
+    }
+}
+
+fn start_body(a: Ask, name: str, file: str) -> str {
+    let extra = match a.service {
+        .Kling => ",\"external_task_id\":${brainshard.q(name)}",
+        .Bedrock => ",\"clientRequestToken\":${brainshard.q(name)}",
+        .Transcribe => ",\"TranscriptionJobName\":${brainshard.q(name)}",
+        .Fal | .Deepgram => if a.job { ",\"callback\":${brainshard.q(name)}" } else { "" },
+        .Gemini => if a.job { ",\"background\":true" } else { "" },
+        _ => "",
+    }
+    let want = match a.want { .Text => "text", .Picture => "picture", .Speech => "speech", .Words => "words", .Clip => "clip" }
+    "{\"want\":\"$want\",\"input\":${brainshard.q(a.text)},\"file\":${brainshard.q(file)},\"stream\":${a.stream}$extra}"
+}
+
+/// Text to join on, a picture that replaces the last one, or only how far it is. Raw sound does not come this way.
+pub enum Piece { Text(str), Preview(u64), Progress(u64) }
+@derive(Eq, std.Json) pub struct Item {
+    /// Content the host has stored. 0: it is the call's text, or still behind a link.
+    blob: u64 = 0,
+    /// Kept in the log only when the service cannot be asked for a new one. Anyone who has it may have the content.
+    link: str = "",
+}
+@derive(Copy, Eq) pub enum State { Silent, Going, Made, Failed, Cancelled }
+pub struct News {
+    job: str = "", state: State = .Silent, why: str = "",
+    /// All of the text, when a message holds all of it.
+    text: str = "", pieces: Vec<Piece> = [], items: Vec<Item> = [],
+    /// The service deletes the result at this time. 0: it does not say.
+    by: u64 = 0,
+    cost: Option<u64> = .None, estimate: Option<u64> = .None,
+}
+
+fn maybe(v: std.json.Value, path: str) -> Option<u64> { if brainshard.has(v, path) { .Some(brainshard.num(v, path)) } else { .None } }
+
+/// A job as its service describes it: in the reply to a start, a check or a find, and in a notice.
+fn read_job(a: Ask, v: std.json.Value) -> News {
+    let n = News { by: brainshard.num(v, "expires_at") }
+    let (id, state, link, error) = match a.service {
+        .Runway => ("id", "status", "output.url", "failureCode"),
+        .Fal => ("request_id", "status", "payload.url", "error"),
+        .Kling => ("id", "status", "result.url", "message"),
+        .Bedrock => ("invocationArn", "status", "s3Uri", "failureMessage"),
+        .Gemini => ("id", "status", "output.uri", "error.code"),
+        .Luma => ("id", "state", "assets.url", "failure_reason"),
+        .Deepgram => ("request_id", "status", "", "err_msg"),
+        .Transcribe => ("name", "status", "TranscriptFileUri", "FailureReason"),
+        .Plain => ("id", "status", "url", "error"),
+    }
+    n.job = brainshard.txt(v, id)
+    n.why = brainshard.txt(v, error)
+    n.state = match std.text.ascii_lower_str(brainshard.txt(v, state)) {
+        "succeeded" | "completed" => .Made,
+        "failed" => .Failed,
+        "cancelled" | "canceled" | "aborted" => .Cancelled,
+        "" => .Silent,
+        _ => .Going,
+    }
+    // "Completed" can be only how the queue saw it.
+    if n.state == .Made && !n.why.is_empty() { n.state = .Failed }
+    if brainshard.has(v, "progress") { n.pieces.push(.Progress(brainshard.num(v, "progress"))) }
+    n.cost = maybe(v, if a.service == .Luma { "usage.credits_charged" } else { "cost" })
+    n.estimate = maybe(v, "estimatedCost")
+    let url = if link.is_empty() { "" } else { brainshard.txt(v, link) }
+    let blob = brainshard.num(v, "output.b64.blob")
+    if blob != 0 { n.items.push(Item { blob }) } else if !url.is_empty() { n.items.push(Item { link: url }) }
+    n.text = brainshard.txt(v, "transcript")
+    if !n.text.is_empty() { n.state = .Made; n.items.push(Item { blob: 0 }) }
+    n
+}
+
+/// One message of a stream, or the whole reply to a blocking call.
+fn read_answer(v: std.json.Value) -> News {
+    let n = News { cost: maybe(v, "usage.cost") }
+    match brainshard.txt(v, "type") {
+        "response.output_text.delta" | "transcript.text.delta" => n.pieces.push(.Text(brainshard.txt(v, "delta"))),
+        "image_generation.partial_image" => n.pieces.push(.Preview(brainshard.num(v, "output.b64.blob"))),
+        "error" => { n.state = .Failed; n.why = brainshard.txt(v, "code") }
+        "response.completed" | "transcript.text.done" | "image_generation.completed" | "answer" => {
+            n.state = .Made
+            n.text = brainshard.txt(v, "text")
+            let blob = brainshard.num(v, "output.b64.blob")
+            n.items.push(Item { blob })
+        }
+        _ => {}
+    }
+    n
+}

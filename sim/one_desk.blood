@@ -1,0 +1,272 @@
+/// A fake host and a scripted clock around one call and one fake shop. Time jumps from one thing to the next.
+namespace sim.one
+
+pub enum Thing {
+    /// A request reaches the service.
+    Arrive { req: u64, verb: str, url: str, body: str, take: str },
+    /// Something reaches the core.
+    Core(brainshard.one.In),
+    /// The same, with content for the host to store first.
+    Store { req: u64, back: Back, take: str },
+    Landed { n: u64, json: str },
+    Notice { name: str, text: str },
+}
+pub struct Due { at: u64, life: u64, thing: Thing }
+
+pub struct Desk {
+    now: u64 = 1000000,
+    /// What the host's own clock is off by, for a clock that goes back.
+    skew: u64 = 0,
+    core: brainshard.one.One = brainshard.one.One { next: 1 },
+    shop: Shop,
+    save_ms: u64 = 20, net_ms: u64 = 50,
+    bad_save: u64 = 0,
+    /// The shop sends a notice again when nobody is there.
+    retell: bool = false,
+    /// Nothing leaves this machine.
+    offline: bool = false,
+    due: Vec<Due> = [],
+    /// Goes up at each restart. Connections do not outlive the program that opened them.
+    life: u64 = 1, up: bool = true,
+    disk: Vec<str> = [], last_save: u64 = 0,
+    /// Stored content, by number from 1, and the one sound goes to.
+    blobs: Vec<str> = [], sound: u64 = 0,
+    hung: Vec<u64> = [],
+    /// Everything the core said besides requests, in short.
+    events: Vec<str> = [], ends: Vec<str> = [], sends: Vec<str> = [],
+    starts: u64 = 0, over: bool = false,
+    wrong: Vec<str> = [],
+}
+
+pub fn Desk.new(service: brainshard.one.Service) -> Desk { Desk { shop: Shop { service } } }
+fn Desk.soon(mut d: Desk, ms: u64, move thing: Thing) { let life = d.life; let at = d.now + ms; d.due.push(Due { at, life, thing }) }
+fn Desk.on_disk(d: Desk, s: str) -> bool { d.disk.find_index({ l => l.contains(s) }) is .Some(_) }
+fn Desk.saved(d: Desk, s: str) -> u64 { let n: u64 = 0; for l in d.disk { if l.contains(s) { n += 1 } }; n }
+fn Desk.keep(mut d: Desk, move s: str) -> u64 { d.blobs.push(s); d.blobs.len() }
+
+pub fn Desk.feed(mut d: Desk, move i: brainshard.one.In) {
+    let now = d.now - std.num.min(d.skew, d.now)
+    for o in d.core.step(now, i) { d.act(o) }
+}
+pub fn Desk.open(mut d: Desk, move ask: brainshard.one.Ask) { d.feed(.Open { ask, name: "call-7f3a" }) }
+
+fn Desk.act(mut d: Desk, o: brainshard.one.Out) {
+    if d.over { d.wrong.push("something after the end") }
+    match o {
+        .Save { n, json } => {
+            d.last_save = std.num.max(d.last_save, d.now + d.save_ms)
+            let (at, life) = (d.last_save, d.life)
+            d.due.push(Due { at, life, thing: .Landed { n, json: json.clone() } })
+        }
+        .Send { req, step, verb, url, body, take, .. } => {
+            d.sends.push("$verb $url")
+            if step == .Start { d.starts += 1 }
+            // Each start has an entry of its own. A kill can waste one, so there may be more entries than starts.
+            let ok = match step {
+                .Upload => d.saved("\"Asked\"") == 1,
+                .Start => d.saved("\"Starting\"") == 1 && d.saved("\"Starting\"") + d.saved("\"Again\"") >= d.starts,
+                .Find => d.saved("\"Starting\"") == 1,
+                .Check | .Told => d.saved("\"Started\"") == 1,
+                .Cancel => d.saved("\"Started\"") == 1 && d.saved("\"CancelAsked\"") == 1,
+                .Collect => d.saved("\"Made\"") == 1,
+            }
+            if !ok { d.wrong.push("$verb $url before its entry was saved") }
+            if d.offline { d.soon(5, .Core(.Broke { req, sent: false })); return }
+            let ms = d.net_ms
+            d.soon(ms, .Arrive { req, verb: verb.clone(), url: url.clone(), body: body.clone(), take: take.clone() })
+        }
+        .Hangup(req) => d.hung.push(req),
+        .Wait { id, ms } => d.soon(ms, .Core(.Woke(id))),
+        .Began(job) => d.events.push("began $job"),
+        .Text(t) => d.events.push("text $t"),
+        .Sound { bytes, .. } => d.events.push("sound $bytes"),
+        .Preview(b) => d.events.push("preview ${d.blobs[b - 1]}"),
+        .Progress(n) => d.events.push("progress $n"),
+        .Made { by } => d.events.push("made"),
+        .Got { blob, .. } => d.events.push(if blob == 0 { "got text" } else { "got ${d.blobs[blob - 1]}" }),
+        .CancelSaid(how) => d.events.push("cancel $how"),
+        .Cost { amount, sure } => d.events.push("cost ${name_sure(sure)} $amount"),
+        .Ended { how, why } => {
+            d.ends.push(name_how(how))
+            d.events.push("ended ${name_how(how)}")
+        }
+        .Over => { d.over = true }
+    }
+}
+pub fn name_how(h: brainshard.one.How) -> str { match h { .Done => "done", .Failed => "failed", .Cancelled => "cancelled", .Lost => "lost", .Unknown => "unknown" } }
+pub fn name_sure(s: brainshard.one.Sure) -> str { match s { .Known => "known", .Estimated => "estimated", .Unknown => "unknown" } }
+
+/// The next thing that happens, if there is one.
+pub fn Desk.next(mut d: Desk) -> bool {
+    // What the shop will tell goes among the rest.
+    for t in move std.mem.take(mut d.shop.told) { let at = t.at; d.due.push(Due { at, life: 0, thing: .Notice { name: t.name.clone(), text: t.text.clone() } }) }
+    if d.due.is_empty() { return false }
+    let best: u64 = 0
+    for i in 0..d.due.len() { if d.due[i].at < d.due[best].at { best = i } }
+    let .Some(x) = d.due.try_remove(best) else { return false }
+    d.now = std.num.max(d.now, x.at)
+    let mine = d.up && x.life == d.life
+    match x.thing {
+        .Landed { n, json } => if mine {
+            if n == d.bad_save { d.due.retain({ y => !(y.thing is .Landed { .. }) }); d.feed(.SaveFailed) }
+            else {
+                if n != d.disk.len() + 1 { d.wrong.push("save $n out of order") }
+                d.disk.push(json.clone())
+                d.feed(.Saved(n))
+            }
+        },
+        // A request that has left arrives, whether or not the program still lives.
+        .Arrive { req, verb, url, body, take } => {
+            for b in d.shop.receive(d.now, verb, url, body) {
+                let at = d.now + d.net_ms + b.after
+                d.due.push(Due { at, life: x.life, thing: .Store { req, back: b.clone(), take: take.clone() } })
+            }
+        }
+        .Store { req, back, take } => if mine && !d.hung.contains(req) { d.deliver(req, back, take) },
+        .Core(i) => if mine { d.feed(i.clone()) },
+        .Notice { name, text } => {
+            if d.up { if !d.over { d.feed(.Notice { name: name.clone(), text: text.clone() }) } }
+            else if d.retell { let at = d.now + 60000; d.due.push(Due { at, life: 0, thing: .Notice { name: name.clone(), text: text.clone() } }) }
+        }
+    }
+    true
+}
+/// Content is stored before the core hears of it.
+fn Desk.deliver(mut d: Desk, req: u64, back: Back, take: str) {
+    if back.lost { d.feed(.Broke { req, sent: true }); return }
+    if back.piece && take == "*" {
+        if d.sound == 0 { d.sound = d.keep("") }
+        let n = d.sound
+        d.blobs[n - 1].push("~")
+        let bytes = d.blobs[n - 1].len() * 1000
+        d.feed(.Bytes { req, blob: n, bytes })
+        return
+    }
+    if take == "*" && back.status == 200 {
+        let blob = if d.sound != 0 { d.sound } else { d.keep(back.raw.clone()) }
+        d.sound = 0
+        d.feed(.Reply { req, status: 200, text: "", blob })
+        return
+    }
+    let text = back.text.clone()
+    if !take.is_empty() && take != "*" {
+        let v = try { std.json.Value.parse(text)? } catch { std.json.Bad { .. } => .Null }
+        let b64 = brainshard.txt(v, take)
+        if !b64.is_empty() {
+            let blob = d.keep(b64.clone())
+            text = text.replace(std.json.encode<str>(b64), "{\"blob\":$blob,\"bytes\":${b64.len()}}")
+        }
+    }
+    if back.piece { d.feed(.Piece { req, text }) } else { d.feed(.Reply { req, status: back.status, text, blob: 0 }) }
+}
+
+pub fn Desk.run(mut d: Desk, ms: u64) {
+    let end = d.now + ms
+    while true {
+        let any = d.shop.told.find_index({ t => t.at <= end }) is .Some(_) || d.due.find_index({ x => x.at <= end }) is .Some(_)
+        if !any { break }
+        let _ = d.next()
+    }
+    d.now = end
+}
+/// Until nothing is left to happen.
+pub fn Desk.settle(mut d: Desk) {
+    for _ in 0..5000u64 { if d.over || !d.next() { break } }
+    if !d.over { d.wrong.push("never over") }
+}
+/// Until the core has said this. False if it never does.
+pub fn Desk.until(mut d: Desk, event: str) -> bool {
+    for _ in 0..5000u64 {
+        if d.events.find_index({ e => e.starts_with(event) }) is .Some(_) { return true }
+        if !d.next() { return false }
+    }
+    false
+}
+/// Until an entry that holds this is on disk.
+pub fn Desk.until_saved(mut d: Desk, s: str) -> bool {
+    for _ in 0..5000u64 { if d.on_disk(s) { return true }; if !d.next() { return false } }
+    false
+}
+
+/// The program dies and starts again after `away`. `landed` of the saves under way reached the disk.
+pub fn Desk.kill(mut d: Desk, landed: u64, away: u64) {
+    let i: u64 = 0
+    let saves: Vec<str> = []
+    for x in d.due { if x.life == d.life { if x.thing is .Landed { json, .. } { saves.push(json.clone()) } } }
+    for s in saves { if i < landed { d.disk.push(s.clone()) }; i += 1 }
+    d.up = false
+    d.sound = 0
+    d.run(away)
+    d.up = true
+    d.life += 1
+    d.hung = []
+    d.last_save = 0
+    d.over = false
+    let life = d.life
+    // Requests still on their way go on; replies to the dead program do not.
+    d.due.retain({ x => x.life == 0 || x.life == life || x.thing is .Arrive { .. } })
+    d.core = brainshard.one.restore(read(d.disk))
+    d.feed(.Resume)
+}
+pub fn Desk.saving(d: Desk) -> u64 { let n: u64 = 0; for x in d.due { if x.life == d.life && x.thing is .Landed { .. } { n += 1 } }; n }
+
+pub fn read(disk: Vec<str>) -> Vec<brainshard.one.Rec> {
+    let log: Vec<brainshard.one.Rec> = []
+    for l in disk {
+        let r = try { std.json.decode<brainshard.one.Rec>(l)? } catch { std.json.Bad { .. } => return [] }
+        log.push(r)
+    }
+    log
+}
+pub fn Desk.log_text(d: Desk) -> str {
+    let t = ""
+    for r in d.core.log { if r is .Part { text, anew } { if anew { t = "" }; t.push(text) } }
+    t
+}
+pub fn Desk.ending(d: Desk) -> str { if d.ends.is_empty() { "none" } else { d.ends[d.ends.len() - 1].clone() } }
+pub fn Desk.said(d: Desk, e: str) -> bool { d.events.contains(e) }
+
+/// What must hold for any call that is over. It compares the log with what the shop knows.
+pub fn Desk.faults(d: Desk) -> Vec<str> {
+    let bad = d.wrong.clone()
+    let log = read(d.disk)
+    if log.len() != d.core.log.len() { bad.push("the log on disk is not the core's") }
+    if !d.over { bad.push("not over") }
+    let ends: u64 = 0
+    let lasts: u64 = 0
+    let how: brainshard.one.How = .Unknown
+    let cost: u64 = 0
+    let sure: brainshard.one.Sure = .Unknown
+    let blobs: Vec<u64> = []
+    let linked: u64 = 0
+    for r in log {
+        match r {
+            .Ended { how: h, .. } => { ends += 1; how = h }
+            .Cost { amount, sure: s, last } => { if last { lasts += 1 }; cost = amount; sure = s }
+            .Made { items, .. } => for i in items { if i.blob != 0 { blobs.push(i.blob) } else if !i.link.is_empty() { linked += 1 } },
+            .Got { blob, .. } => { linked -= 1; blobs.push(blob) }
+            _ => {}
+        }
+    }
+    if ends != 1 { bad.push("$ends endings") }
+    if lasts != 1 { bad.push("$lasts last costs") }
+    if d.ending() != name_how(how) { bad.push("told ${d.ending()}, logged ${name_how(how)}") }
+    for e in d.ends { if e != name_how(how) { bad.push("told two endings") } }
+    // Never two jobs for one call, and never two answers.
+    if d.shop.jobs.len() + d.shop.answers > 1 { bad.push("paid twice: ${d.shop.jobs.len()} jobs, ${d.shop.answers} answers") }
+    let began = d.shop.jobs.len() == 1
+    match how {
+        .Done => {
+            if linked != 0 { bad.push("done, with $linked not collected") }
+            if began && (!d.shop.jobs[0].fail.is_empty() || d.shop.jobs[0].cancelled) { bad.push("done, but the job was not") }
+            if d.shop.jobs.len() + d.shop.answers == 0 { bad.push("done, but nothing ran") }
+            for b in blobs { if b > d.blobs.len() { bad.push("no such blob"); continue }; let c = d.blobs[b - 1].clone(); if !c.contains("CONTENT-OF") && !c.starts_with("~") { bad.push("wrong content: $c") } }
+        }
+        .Failed => if began && d.shop.jobs[0].fail.is_empty() { bad.push("failed, but the job did not") },
+        .Cancelled => if began && !d.shop.jobs[0].cancelled { bad.push("cancelled, but the job was not") },
+        .Lost => if !began || !d.shop.jobs[0].fail.is_empty() { bad.push("lost, but never made") },
+        .Unknown => {}
+    }
+    if sure == .Known && cost != d.shop.charged() { bad.push("cost logged as $cost, charged ${d.shop.charged()}") }
+    bad
+}

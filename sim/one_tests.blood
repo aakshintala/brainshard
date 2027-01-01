@@ -1,0 +1,739 @@
+/// Single calls: what one interface has to hold for text, pictures, speech both ways and clips.
+namespace sim.one
+
+fn ask(service: brainshard.one.Service, want: brainshard.one.Want) -> brainshard.one.Ask { brainshard.one.Ask { service, want, text: "a tale" } }
+fn ask_job(service: brainshard.one.Service, want: brainshard.one.Want) -> brainshard.one.Ask { brainshard.one.Ask { service, want, text: "a tale", job: true } }
+fn stream(want: brainshard.one.Want) -> brainshard.one.Ask { brainshard.one.Ask { service: .Plain, want, text: "a tale", file: if want == .Words { 9 } else { 0 }, stream: true } }
+fn good(d: Desk) { sim.none(d.faults()) }
+fn done(mut d: Desk) { d.settle(); good(d); assert d.ending() == "done" }
+fn every_job() -> Vec<brainshard.one.Service> { [.Runway, .Fal, .Kling, .Bedrock, .Gemini, .Luma, .Deepgram, .Transcribe] }
+fn job_ask(s: brainshard.one.Service) -> brainshard.one.Ask { ask_job(s, if s == .Deepgram || s == .Transcribe { .Words } else { .Clip }) }
+
+// 1. One interface.
+
+test "one: text, pictures, speech both ways and clips, all through the same door" {
+    for w in [brainshard.one.Want.Text, .Words, .Picture, .Speech] {
+        for s in [true, false] {
+            let d = Desk.new(.Plain)
+            let a = stream(w)
+            a.stream = s
+            d.open(a)
+            done(mut d)
+            assert d.shop.answers == 1
+            if w == .Text || w == .Words { assert d.log_text() == "Once upon a time" && d.said("got text") }
+            else { assert d.events.find_index({ e => e.starts_with("got ") }) is .Some(_) }
+        }
+    }
+    for s in every_job() {
+        let d = Desk.new(s)
+        d.open(job_ask(s))
+        done(mut d)
+        assert d.shop.jobs.len() == 1 && d.said("began job-1")
+        if s == .Deepgram { assert d.log_text() == "words of job-1" } else { assert d.said("got CONTENT-OF-job-1") }
+    }
+}
+test "one: the same model is a job or not, as the call asks" {
+    for w in [brainshard.one.Want.Text, .Picture, .Clip, .Speech] {
+        let d = Desk.new(.Gemini)
+        d.open(ask(.Gemini, w))
+        done(mut d)
+        assert d.shop.answers == 1 && d.shop.jobs.is_empty()
+    }
+    for w in [brainshard.one.Want.Picture, .Clip] {
+        let d = Desk.new(.Gemini)
+        d.open(ask_job(.Gemini, w))
+        done(mut d)
+        assert d.shop.answers == 0 && d.shop.jobs.len() == 1
+    }
+    let d = Desk.new(.Deepgram)
+    d.open(ask(.Deepgram, .Words))
+    done(mut d)
+    assert d.shop.answers == 1
+    // And pictures are jobs where the service makes them so.
+    let p = Desk.new(.Luma)
+    p.open(ask_job(.Luma, .Picture))
+    done(mut p)
+}
+test "one: what a service cannot do is refused before anything is sent" {
+    for a in [ask(.Runway, .Clip), ask(.Plain, .Clip), ask_job(.Plain, .Text), ask_job(.Transcribe, .Speech)] {
+        let d = Desk.new(a.service)
+        d.open(a.clone())
+        d.settle()
+        good(d)
+        assert d.ending() == "failed" && d.sends.is_empty() && d.said("cost known 0")
+    }
+}
+test "one: a file goes up before the start, and a crash between them costs nothing" {
+    let a = ask_job(.Runway, .Clip)
+    a.file = 4
+    let d = Desk.new(.Runway)
+    d.open(a)
+    while d.shop.uploads == 0 { assert d.next() }
+    d.kill(d.saving(), 1000)
+    done(mut d)
+    assert d.shop.uploads == 2 && d.on_disk("\"file\":\"file-2\"")
+}
+
+// 2. Killed.
+
+test "two: killed between the start and its id" {
+    for s in every_job() {
+        let d = Desk.new(s)
+        d.open(job_ask(s))
+        while d.shop.jobs.is_empty() { assert d.next() }
+        assert !d.on_disk("Started")
+        d.kill(0, 1000)
+        d.settle()
+        good(d)
+        // Found by our name, by the same key, or by the notice that carries our name. Otherwise nobody can know.
+        let found = s == .Kling || s == .Bedrock || s == .Transcribe || s == .Fal || s == .Deepgram
+        assert d.ending() == (if found { "done" } else { "unknown" })
+        assert d.shop.charged() == 50
+    }
+}
+test "two: killed between the id and the result" {
+    for s in every_job() {
+        for landed in [0u64, 9] {
+            let d = Desk.new(s)
+            d.open(job_ask(s))
+            assert d.until_saved("Started")
+            d.run(5000)
+            d.kill(landed, 10000)
+            done(mut d)
+            assert d.starts == 1
+        }
+    }
+}
+test "two: killed after it was made and before it was collected" {
+    for s in every_job() {
+        if s == .Deepgram { continue }
+        let d = Desk.new(s)
+        d.open(job_ask(s))
+        assert d.until_saved("Made")
+        d.kill(0, 10000)
+        done(mut d)
+        assert d.starts == 1
+    }
+}
+test "two: a one-shot call has no way back, and says so" {
+    for w in [brainshard.one.Want.Text, .Words, .Picture, .Speech] {
+        let d = Desk.new(.Plain)
+        d.open(stream(w))
+        while d.shop.answers == 0 { assert d.next() }
+        d.kill(0, 1000)
+        d.settle()
+        good(d)
+        assert d.ending() == "unknown" && d.starts == 1 && d.said("cost unknown 0")
+    }
+}
+test "two: a start that was lost is in the same doubt without a restart" {
+    for s in every_job() {
+        let d = Desk.new(s)
+        d.shop.lose = 1
+        d.open(job_ask(s))
+        d.settle()
+        good(d)
+        let found = s == .Kling || s == .Bedrock || s == .Transcribe || s == .Fal || s == .Deepgram
+        assert d.ending() == (if found { "done" } else { "unknown" })
+    }
+    // Luma says in so many words that it does not know.
+    let d = Desk.new(.Luma)
+    d.shop.doubt = true
+    d.open(job_ask(.Luma))
+    d.settle()
+    good(d)
+    assert d.ending() == "unknown" && d.shop.jobs.len() == 1
+}
+test "two: a start that never left this machine has failed, and is free" {
+    let d = Desk.new(.Runway)
+    d.offline = true
+    d.open(job_ask(.Runway))
+    d.settle()
+    good(d)
+    assert d.ending() == "failed" && d.said("cost known 0")
+}
+test "two: a save that fails ends the call, and a job that may run is unknown" {
+    let d = Desk.new(.Runway)
+    d.bad_save = 2
+    d.open(job_ask(.Runway))
+    d.settle()
+    assert d.ending() == "failed" && d.sends.is_empty()
+    let e = Desk.new(.Runway)
+    e.bad_save = 3
+    e.open(job_ask(.Runway))
+    e.settle()
+    assert e.ending() == "unknown" && e.shop.jobs.len() == 1
+    // What was saved is enough to say the same after a restart. The id is gone for good.
+    e.bad_save = 0
+    e.kill(0, 1000)
+    e.settle()
+    good(e)
+    assert e.ending() == "unknown"
+}
+
+pub struct Count { kills: u64 = 0, done: u64 = 0, failed: u64 = 0, cancelled: u64 = 0, lost: u64 = 0, unknown: u64 = 0, jobs: u64 = 0, again: u64 = 0, free: u64 = 0, plain: u64 = 0, no_key: u64 = 0, costless: u64 = 0 }
+
+fn one_life(seed: u64, mut t: Count) {
+    let r = sim.Dice { s: seed * 7919 + 17 }
+    let all = every_job()
+    let plain = r.pick(5) == 0
+    let s: brainshard.one.Service = if plain { .Plain } else { all[r.pick(8)] }
+    let wants: Vec<brainshard.one.Want> = [.Text, .Words, .Picture, .Speech]
+    let a = if plain { stream(wants[r.pick(4)]) } else { job_ask(s) }
+    if s == .Runway && r.pick(2) == 0 { a.file = 3 }
+    let d = Desk.new(s)
+    d.save_ms = r.pick(8) * r.pick(200)
+    d.net_ms = 1 + r.pick(600)
+    d.retell = r.pick(2) == 0
+    d.shop.queue_ms = r.pick(20000)
+    d.shop.think_ms = 1000 + r.pick(600000)
+    d.shop.gap_ms = 50 + r.pick(900)
+    d.shop.fail = if r.pick(5) == 0 { "RESOURCE_EXHAUSTED" } else { "" }
+    d.shop.fail_price = r.pick(3) * 5
+    d.shop.cancel_price = r.pick(3) * 7
+    d.shop.bill_ms = r.pick(3) * r.pick(30000)
+    d.shop.lose = if r.pick(3) == 0 { 1 } else { 0 }
+    d.shop.doubt = r.pick(10) == 0
+    d.shop.busy = r.pick(4)
+    d.shop.notices = 1 + r.pick(2)
+    d.shop.link_ms = 500 + r.pick(90000)
+    d.shop.file_ms = r.pick(2) * r.pick(30000)
+    d.shop.keep_ms = if r.pick(6) == 0 { r.pick(20000) } else { 86400000 }
+    d.shop.cancel = match r.pick(4) { 0 => "refuse", 1 => "anyway", _ => "" }
+    d.shop.reshape = r.pick(2) == 0
+    d.open(a)
+    // Close together at first, where the doubt is.
+    for _ in 0..1 + r.pick(4) {
+        let steps = r.pick(14)
+        for _ in 0..steps { if !d.over { let _ = d.next() } }
+        if r.pick(4) == 0 { d.feed(.Cancel) }
+        if d.over { break }
+        let landed = r.pick(d.saving() + 1)
+        let away = match r.pick(4) { 0 => 0, 1 => r.pick(3000), 2 => r.pick(600000), _ => r.pick(5400000) }
+        d.kill(landed, away)
+        // Killed before the app's request was written down: nobody has it, so the app asks again.
+        if d.core.log.is_empty() { let b = if plain { stream(.Text) } else { job_ask(s) }; d.open(b) }
+        t.kills += 1
+    }
+    d.settle()
+    let bad = d.faults()
+    let end = d.ending()
+    // Where the service gives a way to find out, not knowing is a fault.
+    let asked_to_stop = d.on_disk("CancelAsked") && d.shop.jobs.is_empty()
+    if end == "unknown" && s == .Transcribe && !asked_to_stop && d.shop.keep_ms > 86000000 { bad.push("unknown, but it could be looked up") }
+    if end == "unknown" && s == .Kling && !d.shop.jobs.is_empty() && d.shop.keep_ms > 86000000 { bad.push("unknown, but it could be looked up") }
+    if end == "unknown" && s == .Bedrock && !d.on_disk("CancelAsked") && d.shop.keep_ms > 86000000 && d.now < 1000000 + 3500000 { bad.push("unknown, but the key was good") }
+    if end == "unknown" && plain { t.plain += 1 }
+    if end == "unknown" && (s == .Runway || s == .Gemini || s == .Luma) { t.no_key += 1 }
+    if !bad.is_empty() { bad.push("seed $seed ${s == .Plain}"); for l in d.disk { bad.push(l.clone()) } }
+    sim.none(bad)
+    match end {
+        "done" => { t.done += 1 }
+        "failed" => { t.failed += 1 }
+        "cancelled" => { t.cancelled += 1 }
+        "lost" => { t.lost += 1 }
+        _ => { t.unknown += 1 }
+    }
+    t.jobs += d.shop.jobs.len() + d.shop.answers
+    if end == "unknown" && d.shop.jobs.len() + d.shop.answers == 0 { t.free += 1 }
+    if d.on_disk("\"Again\"") { t.again += 1 }
+    if d.core.sure != .Known { t.costless += 1 }
+}
+fn lives(from: u64, n: u64) {
+    let t = Count { kills: 0 }
+    for seed in from..from + n { one_life(seed, mut t) }
+    dbg("calls $n kills ${t.kills} jobs ${t.jobs} done ${t.done} failed ${t.failed} cancelled ${t.cancelled} lost ${t.lost} unknown ${t.unknown} (one-shot ${t.plain}, job with no way to ask ${t.no_key}; never started ${t.free}) sent again ${t.again} cost not known ${t.costless}")
+    assert t.kills > n && t.done > n / 5 && t.failed > n / 40 && t.cancelled > n / 40 && t.lost > 0 && t.unknown > n / 20 && t.again > n / 40
+}
+test "two: killed at random, first 400" { lives(0, 400) }
+test "two: killed at random, next 400" { lives(400, 400) }
+
+test "two: every start of a log is valid" {
+    let asks: Vec<brainshard.one.Ask> = [stream(.Text), stream(.Words), stream(.Picture), stream(.Speech)]
+    for s in every_job() { asks.push(job_ask(s)) }
+    for a in asks {
+        for cancel in [false, true] {
+            let w = Desk.new(a.service)
+            w.shop.cancel = "anyway"
+            w.shop.link_ms = 1
+            w.shop.busy = 1
+            w.open(a.clone())
+            if cancel { w.run(300); w.feed(.Cancel) }
+            w.settle()
+            // A dead link is asked for again until the tries run out, so here it may end as lost.
+            for n in 0..=w.disk.len() {
+                let x = Desk.new(a.service)
+                x.now = w.now
+                x.disk = w.disk.slice(0, n)
+                x.blobs = w.blobs.clone()
+                // What the shop had by then: nothing, if the start was not yet written down.
+                if x.on_disk("\"Starting\"") { x.shop = w.shop.clone(); x.shop.link_ms = 86400000 }
+                x.kill(0, 0)
+                if n == 0 { x.open(a.clone()) }
+                x.settle()
+                good(x)
+            }
+        }
+    }
+}
+
+// 3. Found again, a good key, an old key.
+
+test "three: a job is found again by our own name, and not started again" {
+    for s in [brainshard.one.Service.Kling, .Transcribe] {
+        let d = Desk.new(s)
+        d.open(job_ask(s))
+        while d.shop.jobs.is_empty() { assert d.next() }
+        d.kill(0, 7200000)
+        done(mut d)
+        assert d.starts == 1 && !d.on_disk("Again")
+    }
+}
+test "three: not found under our name is not proof that it will not come" {
+    // The start is still on its way when the program is back and looks.
+    for s in [brainshard.one.Service.Kling, .Transcribe] {
+        let d = Desk.new(s)
+        d.net_ms = 4000
+        d.open(job_ask(s))
+        while d.starts == 0 { assert d.next() }
+        d.net_ms = 50
+        d.kill(0, 0)
+        done(mut d)
+        assert d.shop.jobs.len() == 1
+    }
+    // Written down, but never sent. Kling may make two jobs under one name, so the core will not try.
+    for s in [brainshard.one.Service.Kling, .Transcribe] {
+        let d = Desk.new(s)
+        d.open(job_ask(s))
+        d.kill(2, 1000)
+        d.settle()
+        good(d)
+        assert d.ending() == (if s == .Kling { "unknown" } else { "done" })
+    }
+}
+test "three: a key that is still good gives the same job" {
+    let d = Desk.new(.Bedrock)
+    d.open(job_ask(.Bedrock))
+    while d.shop.jobs.is_empty() { assert d.next() }
+    d.kill(0, 1800000)
+    done(mut d)
+    assert d.starts == 2 && d.shop.jobs.len() == 1 && d.on_disk("\"how\":\"key\"")
+}
+test "three: a key that has expired is not used" {
+    for away in [3600000u64, 3560000, 90000000] {
+        let d = Desk.new(.Bedrock)
+        d.open(job_ask(.Bedrock))
+        while d.shop.jobs.is_empty() { assert d.next() }
+        d.kill(0, away)
+        d.settle()
+        good(d)
+        assert d.ending() == "unknown" && d.starts == 1
+    }
+}
+test "three: a key that expires while the entry is being saved is not used" {
+    let d = Desk.new(.Bedrock)
+    d.open(job_ask(.Bedrock))
+    while d.shop.jobs.is_empty() { assert d.next() }
+    d.save_ms = 300000
+    d.kill(0, 3500000)
+    d.settle()
+    good(d)
+    assert d.ending() == "unknown" && d.starts == 1 && d.on_disk("Again")
+}
+test "three: a clock that has gone back says nothing about a key" {
+    let d = Desk.new(.Bedrock)
+    d.open(job_ask(.Bedrock))
+    while d.shop.jobs.is_empty() { assert d.next() }
+    d.skew = 20000000
+    d.now += 15000000
+    d.kill(0, 0)
+    d.settle()
+    good(d)
+    assert d.ending() == "unknown" && d.starts == 1
+}
+
+// 4. Cancel.
+
+test "four: a cancel that is refused, and the result still comes" {
+    let d = Desk.new(.Gemini)
+    d.shop.cancel = "refuse"
+    d.open(job_ask(.Gemini))
+    d.run(20000)
+    d.feed(.Cancel)
+    done(mut d)
+    assert d.said("cancel refused") && d.shop.charged() == 50
+}
+test "four: a cancel that is accepted and does nothing" {
+    let d = Desk.new(.Gemini)
+    d.shop.cancel = "anyway"
+    d.open(job_ask(.Gemini))
+    d.run(20000)
+    d.feed(.Cancel)
+    d.run(1000)
+    // Accepted is not cancelled.
+    assert d.said("cancel asked") && d.ends.is_empty()
+    done(mut d)
+    assert d.shop.charged() == 50
+}
+test "four: a cancel that works, and costs money" {
+    let d = Desk.new(.Runway)
+    d.shop.cancel_price = 30
+    d.open(job_ask(.Runway))
+    d.run(20000)
+    d.feed(.Cancel)
+    d.settle()
+    good(d)
+    assert d.ending() == "cancelled" && d.said("cost known 30")
+}
+test "four: a cancel that is too late" {
+    // The job is over at the service, and the core has not heard.
+    let d = Desk.new(.Fal)
+    d.shop.notices = 0
+    d.shop.queue_ms = 0
+    d.shop.think_ms = 20000
+    d.open(job_ask(.Fal))
+    d.run(20110)
+    d.feed(.Cancel)
+    done(mut d)
+    assert d.said("cancel too late") && d.shop.charged() == 50
+    // Nobody is asked when the core already knows.
+    let e = Desk.new(.Runway)
+    e.open(job_ask(.Runway))
+    assert e.until("made")
+    e.feed(.Cancel)
+    done(mut e)
+    assert e.said("cancel too late") && e.sends.find_index({ s => s.starts_with("DELETE") }) is .None
+}
+test "four: Runway deletes a finished job when it is asked to cancel it" {
+    let d = Desk.new(.Runway)
+    d.shop.queue_ms = 0
+    d.shop.think_ms = 17000
+    d.open(job_ask(.Runway))
+    d.run(17110)
+    assert !d.said("made")
+    d.feed(.Cancel)
+    d.settle()
+    good(d)
+    // It was made, paid for and thrown away, and all the core can see is that it is gone.
+    assert d.ending() == "unknown" && d.shop.jobs[0].deleted && d.shop.charged() == 50 && !d.said("cost known 0")
+}
+test "four: no cancel at this service, a cancel before the start, and a cancel before the id" {
+    let d = Desk.new(.Luma)
+    d.open(job_ask(.Luma))
+    d.run(20000)
+    d.feed(.Cancel)
+    done(mut d)
+    assert d.said("cancel unsupported")
+    let e = Desk.new(.Gemini)
+    e.open(job_ask(.Gemini))
+    e.feed(.Cancel)
+    e.settle()
+    good(e)
+    assert e.ending() == "cancelled" && e.sends.is_empty() && e.said("cost known 0")
+    let f = Desk.new(.Gemini)
+    f.net_ms = 1000
+    f.open(job_ask(.Gemini))
+    while f.starts == 0 { assert f.next() }
+    f.feed(.Cancel)
+    f.settle()
+    good(f)
+    assert f.ending() == "cancelled" && f.shop.jobs[0].cancelled
+}
+test "four: a cancel asked for before a crash is carried out after it" {
+    let d = Desk.new(.Gemini)
+    d.open(job_ask(.Gemini))
+    d.run(20000)
+    d.feed(.Cancel)
+    d.kill(d.saving(), 1000)
+    d.settle()
+    good(d)
+    assert d.ending() == "cancelled"
+}
+test "four: a call that nobody wants any more is not started again after a crash" {
+    for s in [brainshard.one.Service.Bedrock, .Transcribe] {
+        let d = Desk.new(s)
+        d.open(job_ask(s))
+        d.feed(.Cancel)
+        // Starting and CancelAsked are on disk. The ending is not.
+        d.kill(3, 1000)
+        d.settle()
+        good(d)
+        assert d.ending() == "unknown" && d.starts == 0 && d.shop.jobs.is_empty()
+    }
+}
+test "four: a cancelled stream stops, and its cost is unknown" {
+    let d = Desk.new(.Plain)
+    d.open(stream(.Text))
+    assert d.until("text")
+    d.feed(.Cancel)
+    d.settle()
+    good(d)
+    assert d.ending() == "cancelled" && d.hung.len() == 1 && d.log_text() == "Once" && d.said("cost unknown 0")
+}
+
+// 5. Deleted, and dead links.
+
+test "five: a result deleted before it was collected is lost, not failed" {
+    let d = Desk.new(.Gemini)
+    d.shop.keep_ms = 3600000
+    d.open(job_ask(.Gemini))
+    assert d.until_saved("Made")
+    d.kill(0, 7200000)
+    d.settle()
+    good(d)
+    assert d.ending() == "lost" && d.shop.charged() == 50
+    // Nobody here ever heard that it was made.
+    let e = Desk.new(.Gemini)
+    e.shop.keep_ms = 3600000
+    e.open(job_ask(.Gemini))
+    assert e.until_saved("Started")
+    e.kill(0, 7200000)
+    e.settle()
+    good(e)
+    assert e.ending() == "unknown"
+}
+test "five: a dead link is replaced while the job lives" {
+    let d = Desk.new(.Luma)
+    d.shop.link_ms = 60
+    d.net_ms = 70
+    d.open(job_ask(.Luma))
+    assert d.until("made")
+    d.shop.link_ms = 86400000
+    d.shop.jobs[0].link_at = 0
+    d.net_ms = 50
+    done(mut d)
+    let g = Desk.new(.Luma)
+    g.shop.link_ms = 100
+    g.net_ms = 60
+    g.open(job_ask(.Luma))
+    while g.sends.find_index({ s => s.starts_with("GET link") }) is .None { assert g.next() }
+    while g.sends.len() < 1 || !g.sends[g.sends.len() - 1].starts_with("GET jobs") { assert g.next() }
+    g.net_ms = 10
+    done(mut g)
+    assert g.shop.jobs[0].links >= 2 && g.shop.jobs.len() == 1
+}
+test "five: a second look can give another shape, and a file can come after the job" {
+    let d = Desk.new(.Gemini)
+    d.shop.reshape = true
+    d.open(job_ask(.Gemini))
+    assert d.until_saved("Made")
+    d.kill(0, 1000)
+    done(mut d)
+    assert d.sends.find_index({ s => s.starts_with("GET link") }) is .None || d.shop.jobs[0].links > 1
+    let e = Desk.new(.Gemini)
+    e.shop.file_ms = 30000
+    e.open(job_ask(.Gemini))
+    done(mut e)
+    assert e.shop.jobs[0].links == 1
+}
+
+// 6. Words that mislead.
+
+test "six: complete, with an error in it, is failed" {
+    let d = Desk.new(.Fal)
+    d.shop.fail = "runner_error"
+    d.open(job_ask(.Fal))
+    d.settle()
+    good(d)
+    assert d.ending() == "failed" && !d.said("made")
+}
+test "six: a start that succeeds and then meets a rate limit" {
+    let d = Desk.new(.Gemini)
+    d.shop.fail = "RESOURCE_EXHAUSTED"
+    d.shop.queue_ms = 0
+    d.shop.think_ms = 100
+    d.open(job_ask(.Gemini))
+    d.settle()
+    good(d)
+    assert d.said("began job-1") && d.ending() == "failed" && d.core.why == "RESOURCE_EXHAUSTED" && d.starts == 1
+}
+test "six: the same notice twice" {
+    for s in [brainshard.one.Service.Fal, .Deepgram] {
+        let d = Desk.new(s)
+        d.shop.notices = 3
+        d.open(job_ask(s))
+        assert d.until("made")
+        let text = jj(d.shop.describe(d.now, 0))
+        d.feed(.Notice { name: "call-7f3a", text: text.clone() })
+        d.feed(.Notice { name: "call-7f3a", text })
+        done(mut d)
+        let made: u64 = 0
+        for e in d.events { if e == "made" { made += 1 } }
+        assert made == 1 && d.ends.len() == 1
+    }
+}
+test "six: a notice and a poll that cross, either way round" {
+    for first in [true, false] {
+        let d = Desk.new(.Fal)
+        d.shop.notices = 0
+        d.open(job_ask(.Fal))
+        d.run(61000)
+        while d.core.req == 0 { assert d.next() }
+        let req = d.core.req
+        let running = "{\"request_id\":\"job-1\",\"status\":\"IN_PROGRESS\"}"
+        let ready = jj(d.shop.describe(d.shop.jobs[0].ready, 0))
+        if first {
+            // The poll's answer was written before the end, and arrives after the notice.
+            d.feed(.Notice { name: "call-7f3a", text: ready })
+            d.feed(.Reply { req, status: 200, text: running, blob: 0 })
+        } else {
+            d.feed(.Reply { req, status: 200, text: ready.clone(), blob: 0 })
+            d.feed(.Notice { name: "call-7f3a", text: ready })
+            d.feed(.Notice { name: "call-7f3a", text: running })
+        }
+        d.now = d.shop.jobs[0].ready
+        done(mut d)
+        assert d.starts == 1 && d.ends.len() == 1
+    }
+}
+test "six: a notice for another call, and one that comes before the start's reply" {
+    let d = Desk.new(.Deepgram)
+    d.net_ms = 1000
+    d.open(job_ask(.Deepgram))
+    while d.shop.jobs.is_empty() { assert d.next() }
+    d.feed(.Notice { name: "call-other", text: "{\"request_id\":\"job-1\",\"transcript\":\"not ours\"}" })
+    assert !d.said("made")
+    d.feed(.Notice { name: "call-7f3a", text: "{\"request_id\":\"job-1\",\"transcript\":\"ours\"}" })
+    done(mut d)
+    assert d.log_text() == "ours" && d.starts == 1
+}
+test "six: a service that only tells, and never does" {
+    let d = Desk.new(.Deepgram)
+    d.shop.notices = 0
+    d.open(job_ask(.Deepgram))
+    d.settle()
+    good(d)
+    assert d.ending() == "unknown" && d.shop.charged() == 50
+}
+
+// 7. Cost.
+
+test "seven: a cost that comes after the result" {
+    let d = Desk.new(.Luma)
+    d.shop.bill_ms = 20000
+    d.open(job_ask(.Luma))
+    assert d.until("ended done")
+    assert !d.over && d.events.find_index({ e => e.starts_with("cost") }) is .None
+    done(mut d)
+    assert d.said("cost known 50")
+    // The app has its result, and the program stops before the cost is known.
+    let e = Desk.new(.Luma)
+    e.shop.bill_ms = 20000
+    e.open(job_ask(.Luma))
+    assert e.until("ended done")
+    e.kill(0, 60000)
+    done(mut e)
+    assert e.said("cost known 50")
+    // And one that never comes is unknown, not free.
+    let f = Desk.new(.Luma)
+    f.shop.bill_ms = 80000000
+    f.open(job_ask(.Luma))
+    done(mut f)
+    assert f.said("cost unknown 0")
+    // With an estimate, that is what stays.
+    let g = Desk.new(.Runway)
+    g.shop.bill_ms = 80000000
+    g.open(job_ask(.Runway))
+    done(mut g)
+    assert g.core.sure == .Estimated && g.core.cost == 50
+}
+test "seven: a failure that still costs money" {
+    let d = Desk.new(.Runway)
+    d.shop.fail = "SAFETY.INPUT.TEXT"
+    d.shop.fail_price = 50
+    d.open(job_ask(.Runway))
+    d.settle()
+    good(d)
+    assert d.ending() == "failed" && d.said("cost known 50")
+    let e = Desk.new(.Plain)
+    e.shop.fail = "safety"
+    e.shop.fail_price = 12
+    e.open(stream(.Speech))
+    e.settle()
+    good(e)
+    assert e.ending() == "failed" && e.said("cost known 12")
+    // A service that says nothing about cost has not said that it was free.
+    let f = Desk.new(.Kling)
+    f.shop.fail = "bad"
+    f.open(job_ask(.Kling))
+    f.settle()
+    good(f)
+    assert f.ending() == "failed" && f.said("cost unknown 0")
+}
+
+// 8. Pieces, and what the log holds of them.
+
+fn crashed(want: brainshard.one.Want, event: str) -> Desk {
+    let d = Desk.new(.Plain)
+    if want == .Text { d.shop.words = ["a".replace("a", "0123456789 ").replace(" ", " 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 "), "and then", " no more"] }
+    d.open(stream(want))
+    assert d.until(event)
+    d.run(d.shop.gap_ms + 50)
+    d.kill(0, 1000)
+    d.settle()
+    good(d)
+    assert d.ending() == "unknown" && d.starts == 1
+    d
+}
+test "eight: text in pieces. The log holds all but the last few hundred characters" {
+    let d = crashed(.Text, "text 0")
+    // A short text is not in the log at all.
+    let all = std.text.join(d.shop.words, "")
+    assert all.starts_with(d.log_text())
+    let e = crashed(.Words, "text Once")
+    assert e.log_text() == ""
+    // Long enough, and it is.
+    let f = Desk.new(.Plain)
+    let long: Vec<str> = []
+    for _ in 0..30 { long.push("these are forty characters of some text ") }
+    f.shop.words = long
+    f.open(stream(.Text))
+    f.run(5000)
+    let heard: u64 = 0
+    for e in f.events { if e.starts_with("text ") { heard += e.len() - 5 } }
+    f.kill(0, 1000)
+    f.settle()
+    good(f)
+    assert f.ending() == "unknown" && f.log_text().len() >= 400 && f.log_text().len() + brainshard.one.NOTE_TEXT > heard
+}
+test "eight: sound in pieces. The log holds the id of where it went" {
+    let d = crashed(.Speech, "sound")
+    assert d.on_disk("{\"Coming\":{\"blob\":1,\"preview\":false}}") && d.blobs[0] == "~~" && d.core.sound == 1
+    assert !d.on_disk("bytes") && !d.on_disk("~")
+}
+test "eight: previews replace each other. The log holds their ids" {
+    let d = crashed(.Picture, "preview")
+    assert d.said("preview PREVIEW-0") && d.said("preview PREVIEW-1")
+    assert d.on_disk("\"preview\":true") && !d.on_disk("PREVIEW")
+}
+test "eight: progress alone. The log holds none of it, and a check brings it back" {
+    let d = Desk.new(.Runway)
+    d.open(job_ask(.Runway))
+    assert d.until("progress")
+    d.run(12000)
+    d.kill(0, 1000)
+    let before = d.events.len()
+    assert !d.on_disk("rogress")
+    done(mut d)
+    assert d.events.slice(before, d.events.len()).find_index({ e => e.starts_with("progress") }) is .Some(_)
+}
+test "eight: a stream that stops early is not taken for a whole one" {
+    for w in [brainshard.one.Want.Text, .Words, .Picture] {
+        let d = Desk.new(.Plain)
+        d.shop.short = true
+        d.open(stream(w))
+        d.settle()
+        good(d)
+        assert d.ending() == "unknown"
+        if w != .Picture { assert d.log_text() == "Once upon a time" }
+    }
+}
+test "eight: the last message can correct the pieces" {
+    let d = Desk.new(.Plain)
+    d.open(stream(.Words))
+    assert d.until("text  a time")
+    let req = d.core.req
+    d.feed(.Piece { req, text: "{\"type\":\"transcript.text.done\",\"text\":\"Once, upon a time.\"}" })
+    d.settle()
+    assert d.ending() == "done" && d.log_text() == "Once, upon a time."
+}

@@ -1,0 +1,207 @@
+/// A fake of nine services for single calls, as docs/research/media-jobs.md found them. It has no clock.
+/// It counts every job it starts and what it charges, which the core never sees.
+/// Guessed, not documented: the shape of each notice, what a check says of a deleted job (404),
+/// the status of a dead link (403), and what a name used twice gets from Kling (a second job).
+namespace sim.one
+
+pub struct Work {
+    id: str, key: str, at: u64, ready: u64, fail: str, charge: u64,
+    /// Taken out of the queue: it never ran, so it costs nothing.
+    unrun: bool = false,
+    cancelled: bool = false, deleted: bool = false, link_at: u64 = 0, links: u64 = 0,
+}
+/// What comes back, this long after the request came in.
+pub struct Back { after: u64, status: u64, text: str, raw: str = "", lost: bool = false, piece: bool = false, more: bool = false }
+pub struct Told { at: u64, name: str, text: str }
+
+pub struct Shop {
+    service: brainshard.one.Service,
+    // Settings.
+    think_ms: u64 = 60000, queue_ms: u64 = 2000,
+    /// Every job ends this way, if it is not "".
+    fail: str = "",
+    price: u64 = 50,
+    /// What a failed or cancelled job costs.
+    fail_price: u64 = 0, cancel_price: u64 = 0,
+    /// The final cost is known only this long after the end.
+    bill_ms: u64 = 0,
+    /// The reply to the next this many starts never arrives.
+    lose: u64 = 0,
+    /// The next start makes a job and still says 500.
+    doubt: bool = false,
+    /// A 503 to the next this many checks.
+    busy: u64 = 0,
+    key_ms: u64 = 3600000,
+    link_ms: u64 = 86400000,
+    keep_ms: u64 = 86400000,
+    /// The file behind a link is not there until this long after the job ends.
+    file_ms: u64 = 0,
+    /// refuse: the cancel gets a 400. anyway: it is accepted, and the job finishes and is charged.
+    cancel: str = "",
+    /// How often each notice is sent.
+    notices: u64 = 1,
+    /// After a check, the same job comes back with its content in the reply.
+    reshape: bool = false,
+    // One-shot answers.
+    words: Vec<str> = ["Once", " upon", " a time"], gap_ms: u64 = 200, previews: u64 = 2,
+    /// The stream ends without its last message.
+    short: bool = false,
+
+    jobs: Vec<Work> = [], answers: u64 = 0, paid: u64 = 0, uploads: u64 = 0,
+    told: Vec<Told> = [], got: Vec<str> = [],
+}
+
+pub fn content(id: str) -> str { "CONTENT-OF-$id" }
+fn jj(s: str) -> str { s.replace("'", "\"") }
+fn say(status: u64, text: str) -> Vec<Back> { [Back { after: 0, status, text: jj(text) }] }
+
+fn Shop.charge(s: Shop, w: Work) -> u64 { if w.unrun { 0 } else if w.cancelled { s.cancel_price } else if !w.fail.is_empty() { s.fail_price } else { w.charge } }
+/// All that was really charged by now.
+pub fn Shop.charged(s: Shop) -> u64 { let t = s.paid; for w in s.jobs { t += s.charge(w) }; t }
+
+pub fn Shop.receive(mut s: Shop, now: u64, verb: str, url: str, body: str) -> Vec<Back> {
+    s.got.push("$verb $url")
+    let v = try { std.json.Value.parse(if body.is_empty() { "{}" } else { body })? } catch { std.json.Bad { .. } => return say(400, "{}") }
+    if url == "uploads" { s.uploads += 1; return say(200, "{'id':'file-${s.uploads}'}") }
+    if url == "answers" { return s.answer(v) }
+    if url == "jobs" { return s.start(now, v) }
+    if url.starts_with("jobs?name=") {
+        let name = url[10..url.len()]
+        let i = s.jobs.find_index({ w => w.key == name })
+        return if i is .Some(n) { say(200, s.describe(now, n)) } else { say(404, "{}") }
+    }
+    if url.starts_with("link/") { return s.fetch(now, url) }
+    let id = url.split("/")[1].clone()
+    let .Some(i) = s.jobs.find_index({ w => w.id == id }) else { return say(404, "{}") }
+    if s.jobs[i].deleted || now > s.jobs[i].ready + s.keep_ms { return say(404, "{}") }
+    if verb != "GET" { return s.stop(now, i) }
+    if s.busy > 0 { s.busy -= 1; return say(503, "{}") }
+    say(200, s.describe(now, i))
+}
+
+fn Shop.start(mut s: Shop, now: u64, v: std.json.Value) -> Vec<Back> {
+    let key = match s.service {
+        .Kling => brainshard.txt(v, "external_task_id"),
+        .Bedrock => brainshard.txt(v, "clientRequestToken"),
+        .Transcribe => brainshard.txt(v, "TranscriptionJobName"),
+        _ => brainshard.txt(v, "callback"),
+    }
+    let same = s.jobs.find_index({ w => !w.key.is_empty() && w.key == key })
+    if same is .Some(i) {
+        if s.service == .Transcribe { return say(409, "{'message':'ConflictException'}") }
+        if s.service == .Bedrock && now <= s.jobs[i].at + s.key_ms { let t = s.describe(now, i); return say(200, t) }
+    }
+    let id = "job-${s.jobs.len() + 1}"
+    let ready = now + s.queue_ms + s.think_ms
+    s.jobs.push(Work { id, key: key.clone(), at: now, ready, fail: s.fail.clone(), charge: s.price })
+    let i = s.jobs.len() - 1
+    if s.service == .Fal || s.service == .Deepgram {
+        let text = s.describe(ready, i)
+        for n in 0..s.notices { s.told.push(Told { at: ready + n * 1500, name: key.clone(), text: jj(text) }) }
+    }
+    if s.lose > 0 { s.lose -= 1; return [Back { after: 30000, status: 0, text: "", lost: true }] }
+    if s.doubt { s.doubt = false; return say(500, "{'detail':'start not confirmed, do not resubmit'}") }
+    say(if s.service == .Luma { 201 } else { 200 }, s.describe(now, i))
+}
+
+/// The job as this service words it.
+fn Shop.describe(mut s: Shop, now: u64, i: u64) -> str {
+    let over = now >= s.jobs[i].ready || s.jobs[i].cancelled
+    let bad = s.jobs[i].fail.clone()
+    let id = s.jobs[i].id.clone()
+    let stopped = s.jobs[i].cancelled
+    let queued = now < s.jobs[i].at + s.queue_ms
+    let good = over && bad.is_empty() && !stopped
+    let end = std.num.min(now, s.jobs[i].ready)
+    if good {
+        // Each look makes a new link.
+        s.jobs[i].links += 1
+        s.jobs[i].link_at = now
+    }
+    let link = "link/$id/$now"
+    let charge = s.charge(s.jobs[i])
+    let billed = over && now >= end + s.bill_ms
+    match s.service {
+        .Runway => {
+            let st = if stopped { "CANCELLED" } else if good { "SUCCEEDED" } else if over { "FAILED" } else if queued { "PENDING" } else { "RUNNING" }
+            let more = if good { ",'output':{'url':'$link'}" } else if over && !stopped { ",'failureCode':'$bad'" } else if !over { ",'progress':${(now - s.jobs[i].at) * 100 / (s.jobs[i].ready - s.jobs[i].at)}" } else { "" }
+            "{'id':'$id','status':'$st','estimatedCost':${s.price}${if billed { ",'cost':$charge" } else { "" }}$more}"
+        }
+        .Fal => {
+            // Completed says only that the queue is done with it.
+            let st = if stopped { "CANCELLED" } else if over { "COMPLETED" } else if queued { "IN_QUEUE" } else { "IN_PROGRESS" }
+            "{'request_id':'$id','status':'$st'${if good { ",'payload':{'url':'$link'}" } else if over { ",'error':'$bad'" } else { "" }}}"
+        }
+        .Kling => "{'id':'$id','status':'${if good { "succeeded" } else if over { "failed" } else { "processing" }}'${if good { ",'result':{'url':'$link'}" } else if over { ",'message':'$bad'" } else { "" }}}",
+        .Bedrock => "{'invocationArn':'$id','status':'${if good { "Completed" } else if over { "Failed" } else { "InProgress" }}'${if good { ",'s3Uri':'$link'" } else if over { ",'failureMessage':'$bad'" } else { "" }}}",
+        .Gemini => {
+            let st = if stopped { "cancelled" } else if good { "completed" } else if over { "failed" } else { "in_progress" }
+            let inline = s.reshape && s.jobs[i].links > 1
+            "{'id':'$id','status':'$st'${if good { if inline { ",'output':{'b64':'${content(id)}'}" } else { ",'output':{'uri':'$link'}" } } else if over { ",'error':{'code':'$bad'}" } else { "" }}}"
+        }
+        .Luma => "{'id':'$id','state':'${if good { "completed" } else if over { "failed" } else { "queued" }}','usage':{'credits_charged':${if billed { "$charge" } else { "null" }}}${if good { ",'assets':{'url':'$link'}" } else if over { ",'failure_reason':'$bad'" } else { "" }}}",
+        .Deepgram => "{'request_id':'$id'${if good { ",'transcript':'words of $id'" } else if over { ",'status':'failed','err_msg':'$bad'" } else { "" }}}",
+        .Transcribe => "{'name':'$id','status':'${if good { "COMPLETED" } else if over { "FAILED" } else { "IN_PROGRESS" }}'${if good { ",'TranscriptFileUri':'$link'" } else if over { ",'FailureReason':'$bad'" } else { "" }}}",
+        .Plain => "{}",
+    }
+}
+
+fn Shop.fetch(s: Shop, now: u64, url: str) -> Vec<Back> {
+    let p = url.split("/")
+    let id = p[1].clone()
+    let made = std.num.parse_u64(p[2]) ?? 0
+    let .Some(i) = s.jobs.find_index({ w => w.id == id }) else { return say(404, "{}") }
+    if s.jobs[i].deleted || now > s.jobs[i].ready + s.keep_ms { return say(404, "{}") }
+    if now > made + s.link_ms { return say(403, "{}") }
+    if now < s.jobs[i].ready + s.file_ms { return say(425, "{}") }
+    [Back { after: 400, status: 200, text: "", raw: content(id) }]
+}
+
+fn Shop.stop(mut s: Shop, now: u64, i: u64) -> Vec<Back> {
+    let over = now >= s.jobs[i].ready || s.jobs[i].cancelled
+    let queued = now < s.jobs[i].at + s.queue_ms
+    if over && s.service == .Runway { s.jobs[i].deleted = true; return say(204, "") }
+    if over { return say(400, "{'error':'ALREADY_COMPLETED'}") }
+    if s.cancel == "refuse" { return say(400, "{'error':'NOT_ALLOWED'}") }
+    if s.cancel == "anyway" { return say(202, "{'error':'CANCELLATION_REQUESTED'}") }
+    s.jobs[i].cancelled = true
+    let id = s.jobs[i].id.clone()
+    // What it was going to say about the end is no longer so.
+    if s.service == .Fal { let key = s.jobs[i].key.clone(); s.told.retain({ t => t.name != key }); if queued { s.jobs[i].unrun = true; return say(200, "{}") } }
+    say(if s.service == .Runway { 204 } else { 202 }, "{'id':'$id'}")
+}
+
+fn Shop.answer(mut s: Shop, v: std.json.Value) -> Vec<Back> {
+    s.answers += 1
+    s.paid += s.price
+    let id = "answer-${s.answers}"
+    let want = brainshard.txt(v, "want")
+    let all = std.text.join(s.words, "")
+    if s.lose > 0 { s.lose -= 1; return [Back { after: 30000, status: 0, text: "", lost: true }] }
+    if !s.fail.is_empty() { s.paid = s.paid - s.price + s.fail_price; return say(400, "{'type':'error','code':'${s.fail}','usage':{'cost':${s.fail_price}}}") }
+    if want == "speech" {
+        let out: Vec<Back> = []
+        // Raw sound, with no messages around it.
+        for n in 1..=4u64 { out.push(Back { after: n * s.gap_ms, status: 200, text: "", raw: "${content(id)}", piece: true }) }
+        out.push(Back { after: 5 * s.gap_ms, status: 200, text: "", raw: "*" , lost: s.short })
+        return out
+    }
+    let usage = "'usage':{'cost':${s.price}}"
+    let b64 = "'output':{'b64':'${content(id)}'}"
+    let stream = brainshard.dig(v, "stream") is .Some(x) && (x.as_bool() ?? false)
+    if !stream { return [Back { after: s.think_ms, status: 200, text: jj(if want == "text" || want == "words" { "{'type':'answer','text':'$all',$usage}" } else { "{'type':'answer',$b64,$usage}" }) }] }
+    let out: Vec<Back> = []
+    let at: u64 = 0
+    let last = ""
+    if want == "picture" {
+        for n in 0..s.previews { at += s.gap_ms; out.push(Back { after: at, status: 200, piece: true, text: jj("{'type':'image_generation.partial_image','partial_image_index':$n,'output':{'b64':'PREVIEW-$n'}}") }) }
+        last = "{'type':'image_generation.completed',$b64,$usage}"
+    } else {
+        let kind = if want == "text" { "response.output_text" } else { "transcript.text" }
+        for w in s.words { at += s.gap_ms; out.push(Back { after: at, status: 200, piece: true, text: "{\"type\":\"$kind.delta\",\"delta\":${std.json.encode<str>(w)}}" }) }
+        last = if want == "text" { "{'type':'response.completed','text':'$all',$usage}" } else { "{'type':'transcript.text.done','text':'$all',$usage}" }
+    }
+    if !s.short { at += s.gap_ms; out.push(Back { after: at, status: 200, piece: true, text: jj(last) }) }
+    out.push(Back { after: at + 10, status: 200, text: "" })
+    out
+}
