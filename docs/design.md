@@ -172,14 +172,17 @@ The app can mark an entry *temporary*. The core places each provider's cache mar
 
 - **The app can run the model itself.** The core then asks for an answer with the view and the functions allowed, and builds no web request. The app returns a function call or text. Brainshard still hosts no model.
 - **The functions on offer can be narrowed for each call.** The full list stays fixed, and the app names which of them are allowed this time. The core refuses any other.
-- **A late answer is dropped.** The app cancels the call when its deadline passes, and decides what to do instead. Stopping the model's own computation is the app's job.
-- **Target:** the core's own share of a decision stays under 0.25 ms at the 99th percentile, with a view of a few kilobytes and the log in memory. This has not been measured.
+- **A late answer is dropped, and the log says so.** The app cancels the call when its deadline passes, and decides what to do instead. Stopping the model's own computation is the app's job.
+- **Target:** the core's own share of a decision stays under 0.25 ms at the 99th percentile, with a view of a few kilobytes and the log in memory. A rough core met it on a server, at about a tenth of that. See "Measurements".
 
 **A game that doesn't wait for turns** is the live kind, with game state in place of sound:
 
-- **The history is a log of activity that favours what is recent.** The full game state is replaced at every decision. What happened stays as short lines, and the app decides which older ones to shorten or drop. Standing orders from a person stay.
-- **An action does not end the turn.** In a turn-based game it can. **Proposed:** actions can take time and overlap. The model can be asked again while they run, and can change or stop them. Their results arrive with the next game state, so no extra model call is needed just to read them.
-- **Proposed: one interface for two kinds of model:** one that takes input and gives output continuously, and an ordinary one called again every fraction of a second.
+- **The history is a log of activity that favours what is recent.** The app hands in the full game state again and again, and each one replaces the last. A service that only adds to what it was sent keeps the old ones, and the core can't change that. What happened stays as short lines, and the app decides which older ones to shorten or drop. Standing orders from a person stay.
+- **An action does not end the turn.** In a turn-based game it can. Actions can take time and overlap. The model can be asked again while they run, and can change or stop them. Changing and stopping are function calls with results of their own. A stop goes out at once; a change waits for its save. A change that arrives after the action has ended is logged as too late. Their results arrive with the next game state, so no extra model call is needed just to read them.
+- **One interface serves two kinds of model:** one that takes input and gives output continuously, and an ordinary one called again every fraction of a second. Each call to an ordinary model is saved first and put to the policy, as anywhere else.
+- **Here, "late" is counted in game states,** because the core has no clock. The app says how many states old an answer may be. With no slack, a model that thinks for longer than the time between states never acts at all. A continuous model has to say which state it is answering. If it doesn't, the core takes it to be the newest, and can't tell that the answer is late.
+- **Saving first delays every action.** A continuous model waits for one save, and an ordinary one for two: before the call and before the action. With a local file that is hardly noticeable. With a slow store, the app has to allow more slack.
+- **The log holds the number of each state, not the state,** which would make it grow very fast. **Proposed:** an app that wants to explain a decision later stores the state itself, like other large content, and gives the core an id for the log.
 
 ### Answers the app's code can read
 
@@ -208,6 +211,8 @@ Each rule needs a test. The first four also need a property test over random ord
 
 The goal is 6 to 10 MiB for one session, the whole engine included. It is what the design is held to, not a point at which anything is dropped. The core's own share, beyond any conversation text, is proposed to stay under 1 MiB.
 
+A game that decides several times a second fills a log quickly, so the core can't keep the whole log in memory, and a restart can't afford to go slower and slower as the log grows. The core lets go of what has ended and been saved.
+
 For scale, at about four characters a token, a million tokens of conversation is about 4 MB of text. Providers return some reasoning encrypted, which takes more bytes per token.
 
 ## Measurements
@@ -216,8 +221,11 @@ For scale, at about four characters a token, a million tokens of conversation is
 |---|---|---|
 | Time a list-only core adds to each model call, at about 4 MB, native and in a browser | Under 10 ms | Met with the text in memory as bytes. A file met it on fast cores only. JavaScript strings narrowly missed it in Chrome, and the browser's database missed it by far |
 | The core's own memory, beyond conversation text | Under 1 MiB | Met by a prototype that only builds the request: 64 KB for a list of 4,000 entries, plus buffers. The real core will hold more |
-| Time one save adds to each model call | None set | Not measured yet |
+| Time one save adds to each model call | None set | Not measured in a real loop. Adding one entry to a file, and waiting until it was safe, took 0.4 ms on one server, and 0.9 ms at the 99th percentile |
+| The core's own share of a game's decision, with a state of 4 KB | Under 0.25 ms at the 99th percentile | Met by a rough core: 0.024 ms on a server. Phones and browsers were not measured |
 | Size of the real protocol connectors | None set | Not measured yet |
+
+The row about a game comes from [the game experiment](https://github.com/brainshards/brainshard/issues/7), with made-up models. That core kept its whole log in memory, which cost about 0.67 KB a decision. It also paused once for about 8 ms, probably while the list was being moved to grow.
 
 The first two rows come from a prototype in Blood v0.0.28: 4,000 made-up entries, 4.1 MB of text, asked for 64 KB at a time. Median times to build one request:
 
