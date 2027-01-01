@@ -37,7 +37,7 @@ Three tests decide whether the core is right:
 | Order and content of the log | Where the log is stored |
 | Swapping a stretch of the conversation | When to shorten, and what the replacement says |
 | Placing cache markers | Which entries are temporary, and other caching rules |
-| Stopping, waiting, resuming | Waking up, and groups of agents |
+| Stopping, waiting, resuming. **Proposed:** passing on the results of work a conversation started | Waking up, and groups of agents |
 
 ## Shape: a state machine
 
@@ -101,7 +101,9 @@ A reply with no function call would end the turn. **Proposed:** before it ends, 
 - A slow function runs beside the conversation and does not block it. Whether the model goes on talking meanwhile is the model's choice.
 - After a lost connection, a service may carry on with the reply by itself, with a piece missing. The log marks the gap, also after a crash. No message says that a reply is a continuation, so the mark is the core's best guess. If the reply had already been stopped, it stays stopped.
 - The log notes when a text or a result was handed to the service. What was saved but not handed over is sent after a reconnect or a restart. A crash between handing something over and noting it means it is sent again, so the model may see the same text or result twice. We accept that, because losing a result is worse. The function itself does not run again.
-- A service that starts with an empty memory gets the conversation as text, with only what was heard of each reply. Results for calls it doesn't know go as text too.
+- Handed over does not mean received. What was sent just before a connection died can be lost, even when the service resumes the session. So after a reconnect the core sends again whatever was handed over with no reply begun since. A reply that began for another reason can still hide a loss. Where a service confirms what it received, the core goes by that.
+- A connection lost while the service is still being told the history is not resumed. The next one starts afresh.
+- A service that starts with an empty memory gets the conversation as text, with only what was heard of each reply. Results for calls it doesn't know go as text too. The core asks for the history in pages, so a long one holds nothing up. It can still be more than the service accepts, and then the app's shortening policy has to act first.
 - Some services can't be told how much was heard, so the model may remember a little more than the person heard.
 - The core has no clock, so the host decides how long to wait before reconnecting, and when to give up.
 - Usage arrives as reports. Each one says whether it is an addition or a running total, whether it counts tokens or seconds, and whether it is the last. A connection lost in the middle of a reply can lose its report, and the log then says that the usage is unknown.
@@ -141,7 +143,7 @@ A function has a name, a description, a JSON Schema for its input, an optional t
 
 Spending is policy. Before each model call the core asks, and obeys "no", "wait", or "yes, up to this many tokens or seconds". Afterwards it reports the usage, and says so when the provider gave none. It holds no prices, totals or groups.
 
-Replies that a live service starts by itself are not approved one by one. The core asks before the session opens, and a limit that came with that yes covers the whole session. When the reported usage reaches the limit, the core closes the session. Reports arrive after the fact, so a session can go somewhat over. A limit in seconds needs no report: the core asks the host to say when the time is up. No experiment has tried this yet.
+Replies that a live service starts by itself are not approved one by one. The core asks before the session opens, and a limit that came with that yes covers the whole session. When the reported usage reaches the limit, the core closes the session. Reports arrive after the fact, so a session can go somewhat over. A limit in seconds needs no report: the core asks the host to say when the time is up. A limit in tokens worked in an experiment, and went over by at most 40 tokens in 1,400 with made-up services. A limit in seconds has not been tried.
 
 The ready-made policy holds the prices and the budget. It refuses, with a helpful message, when a money limit is set and the price is unknown. One policy given to several agents is one shared budget, so it sets money aside when it says yes. When a call's cost stays unknown, it keeps that money set aside, so a run of unknown costs cannot pass the budget unseen. A budget that runs out during a reply lets the reply finish, unless the app chose the strict setting.
 
@@ -151,11 +153,12 @@ The ready-made policy holds the prices and the budget. It refuses, with a helpfu
 - **It holds the reasons too:** policy answers, retries, failures, swaps, cache misses, and what the app added. A run can be explained from its log alone, with no second recording. The exception is a game whose app doesn't store its states, because the log holds only their numbers.
 - **Each entry is one piece of JSON with an id.** The core hands entries out in order and does not compress them. The app may do what it likes with them.
 - **It is self-contained.** It refers to no shared file for instructions or function lists.
+- **Proposed: work started by a conversation shares its log.** A live conversation can start a job, or hand a task to an agent that takes turns. Their entries go into the same log, with one numbering, and name the function call that started them. A restart then finds from one log what is still running, and which results the conversation has not been told about. The cost is that every restart reads everybody's entries, and that a fork would copy work that is still running. An agent shared between conversations keeps a log of its own.
 - **The format version is written once, at the top,** and again only if a newer Brainshard carries on an old log. The core must be able to read old logs, because it rebuilds from them.
 - **The format is published,** and kept stable from version 1.0, once real apps have used it.
 - **Large content is stored by the host.** Images, sound, video and files carry a media type, and the entry holds only an id.
 
-A store does four things: append in order, say when an entry is safe, return many entries by id, and read back from a point. A file of JSON lines and rows in a database both fit. The ready-made ones are **proposed** to be a JSONL file for native programs, and for web pages the page's own memory, as UTF-8 bytes, with the browser's database as the saved copy. The database is too slow to read from on every model call. See "Measurements". With no store chosen, the log is kept in memory.
+A store does four things: append in order, say when an entry is safe, return many entries by id or by range, and read back from a point. A file of JSON lines and rows in a database both fit. The ready-made ones are **proposed** to be a JSONL file for native programs, and for web pages the page's own memory, as UTF-8 bytes, with the browser's database as the saved copy. The database is too slow to read from on every model call. See "Measurements". With no store chosen, the log is kept in memory.
 
 **Playing a run back** without a real model means giving the core the same inputs again. The log explains a run, but it does not hold the exact bytes that arrived, or when. **Proposed:** the kit can save those beside the log when the developer asks for it. Every input passes through the host, so the core needs no change.
 
@@ -223,7 +226,7 @@ Each rule needs a test. The first four also need a property test over random ord
 
 The goal is 6 to 10 MiB for one session, the whole engine included. It is what the design is held to, not a point at which anything is dropped. The core's own share, beyond any conversation text, is proposed to stay under 1 MiB.
 
-A game that decides several times a second fills a log quickly, so the core can't keep the whole log in memory, and a restart can't afford to go slower and slower as the log grows. The core lets go of what has ended and been saved.
+A game that decides several times a second fills a log quickly, so the core can't keep the whole log in memory, and a restart can't afford to go slower and slower as the log grows. The core lets go of what has ended and been saved. A rough core that did this restored 30,000 entries in 12 ms, in time that grew evenly with the log, and held 0.7 MB. See "Measurements".
 
 For scale, at about four characters a token, a million tokens of conversation is about 4 MB of text. Providers return some reasoning encrypted, which takes more bytes per token.
 
@@ -233,7 +236,8 @@ For scale, at about four characters a token, a million tokens of conversation is
 |---|---|---|
 | Time a list-only core adds to each model call, at about 4 MB, native and in a browser | Under 10 ms | Met with the text in memory as bytes. A file met it on fast cores only. JavaScript strings narrowly missed it in Chrome, and the browser's database missed it by far |
 | The core's own memory, beyond conversation text | Under 1 MiB | Met by a prototype that only builds the request: 64 KB for a list of 4,000 entries, plus buffers. The real core will hold more |
-| Time one save adds to each model call | None set | Not measured in a real loop. Adding one entry to a file, and waiting until it was safe, took 0.4 ms on one server, and 0.9 ms at the 99th percentile |
+| Time one save adds to each model call | None set | 0.48 ms, and 0.98 ms at the 99th percentile, over 401 calls in a loop on one server with a fast local disk. The longest was 34 ms. During a conversation the median was 0.8 to 1.8 ms, from only 30 calls |
+| Restoring a log of 30,000 entries (3.1 MB), natively | None set | 12 ms, and 0.7 MB of memory. Writing out the history took another 18 ms, in steps of at most 0.08 ms |
 | The core's own share of a game's decision, with a state of 4 KB | Under 0.25 ms at the 99th percentile | Met by a rough core: 0.024 ms on a server, and 0.10 to 0.12 ms in Chrome on a laptop. Phones were not measured |
 | Size of the live core alone in a web page, with rough connectors for two services | None set | 217 KB, or 71 KB compressed with Brotli |
 | Size of the real protocol connectors, and of the whole library | None set | Not measured yet |
@@ -242,6 +246,8 @@ For scale, at about four characters a token, a million tokens of conversation is
 The row about a game comes from [the game experiment](https://github.com/brainshards/brainshard/issues/7), with made-up models. That core kept its whole log in memory, which cost about 0.67 KB a decision. It also paused once for about 8 ms, probably while the list was being moved to grow.
 
 The browser figure, the size and the last row come from [the embedding experiment](https://github.com/brainshards/brainshard/issues/11), with made-up services. With a worker, the page's own thread was held for at most 0.4 ms at a time; without one, 7.7 ms. Two steps got slower as the log grew, and must not in the real core. Telling a new OpenAI session the history took 3.5 ms for 1,000 replies and 30 ms for 3,000. Restoring took 45 ms for 3,000.
+
+The rows about a save and about restoring come from [the voice assistant](https://github.com/brainshards/brainshard/issues/20), which joined all three ways in, with made-up services. Its core kept no log in memory and read the history in pages, which removed both slowdowns. One remained: an agent with 400 rounds behind it took 5.4 ms to build one request in a single step, so the real core has to build requests in pages too.
 
 The first two rows come from a prototype in Blood v0.0.28: 4,000 made-up entries, 4.1 MB of text, asked for 64 KB at a time. Median times to build one request:
 
@@ -272,7 +278,9 @@ One native library and one WASM build, each complete. Developers use bindings th
 | Android arm64 | Builds for it, but not as a static library | Waits for Blood |
 | Windows arm64 | Builds for it only | Later |
 
-In WebAssembly, a fault in the core ends the whole instance, and every conversation in it. So each conversation gets an instance of its own. It starts at about 1.1 MB, nearly all of it stack, which is over the core's 1 MiB before it has done anything. A build with a 128 KB stack started at 192 KB and ran the same. A message from a service must never be able to cause a fault: in the experiment, two huge sound sizes could.
+In WebAssembly, a fault in the core ends the whole instance, and every conversation in it. So each conversation gets an instance of its own. It starts at about 1.1 MB, nearly all of it stack, which is over the core's 1 MiB before it has done anything. A build with a 128 KB stack started at 192 KB and ran the same. A message from a service must never be able to cause a fault: in the experiment, two huge sound sizes could. With that fixed, about 76,000 deliberately damaged messages caused none. Whatever the core can't read is logged, and the real core needs a cap on that, or a faulty service could fill the log. Ids and links from a service are not trusted: ids are escaped before they go into an address, and the app can refuse a link.
+
+In the native library, a fault of the kind Blood catches, such as a number overflow, ends only that conversation. In Python it arrived as an error, and the other conversations carried on. The lost one's memory can't be freed, about 5.7 KB. Running out of stack or memory was not tried.
 
 Android waits until Blood can build a library that an Android app can include. We build no workaround.
 
@@ -288,7 +296,7 @@ Five more programs test that the kit fits into any host. They are listed in [aro
 
 ## Open
 
-- **What a "no" does in the middle of a live session,** other than a limit being reached, which closes it.
+- **Whether a "no" in the middle of a live session can do more** than refuse one function, or close the session when a limit is reached. Both of those worked in an experiment: a refused function gives the model a result that says so, and the talk goes on.
 - **World models.** They should fit the live kind, but nobody has tried one here.
 - **What each Blood release costs to follow.**
 
