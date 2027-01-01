@@ -145,6 +145,15 @@ The app can mark an entry *temporary*. The core places each provider's cache mar
 - Hints, such as "temporary", never fail. The log says when one had no effect.
 - Fields that only one provider has pass straight through, but may not replace a field the core builds.
 
+### A model inside the app
+
+**Proposed,** for programs such as games that carry a small model and need an answer within milliseconds:
+
+- **The app can run the model itself.** The core then asks for an answer with the view and the functions allowed, and builds no web request. The app returns a function call or text. Brainshard still hosts no model.
+- **The functions on offer can be narrowed for each call.** The full list stays fixed, and the app names which of them are allowed this time. The core refuses any other.
+- **A late answer is dropped.** The app cancels the call when its deadline passes, and decides what to do instead. Stopping the model's own computation is the app's job.
+- **Target:** the core's own share of a decision stays under 0.25 ms at the 99th percentile, with a view of a few kilobytes and the log in memory. This has not been measured.
+
 ### Answers the app's code can read
 
 This is an ordinary function call, not a feature of its own. The app gives the model a function such as `set_answer(retire_at, chance)`, and the core checks the arguments against its schema as it does for any call. **Proposed:** the app can require that a function is called, and can say that a call to it ends the turn.
