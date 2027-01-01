@@ -1,0 +1,373 @@
+/// A small game around one core: a fake host, two kinds of fake model and a scripted clock that jumps to what is next.
+/// A player walks along a line to coins that move, raises a shield against a hazard that comes and goes, and shoots.
+/// Made up, not recorded: the messages of both models.
+namespace sim
+
+pub enum What {
+    Tell(brainshard.In),
+    Saved(u64),
+    /// The model gets this / the host gets this.
+    Up { conn: u64, text: str }, Down { conn: u64, text: str },
+    Think, Frame, Coin,
+    JobEnd { call: u64, stamp: u64 },
+}
+pub struct Event { at: u64, what: What }
+pub struct Action { call: u64, name: str, stamp: u64, from: u64 = 0, to: u64 = 0, began: u64 = 0 }
+/// An action that started: when, and how old the state was that it answers.
+pub struct Started { call: u64, name: str, args: str, at: u64, state: u64, age: u64 }
+
+/// The same numbers as Dice in the kill tests, which a build leaves out.
+pub struct Luck { s: u64 }
+@overflow(wrap) fn Luck.next(mut d: Luck) -> u64 { d.s = d.s * 6364136223846793005u64 + 1442695040888963407u64; d.s >> 33 }
+pub fn Luck.pick(mut d: Luck, n: u64) -> u64 { d.next() % n }
+
+pub struct Game {
+    core: brainshard.Core,
+    mode: brainshard.Mode,
+    tools: Vec<brainshard.Tool>,
+    now: u64 = 0,
+    events: Vec<Event> = [],
+    // Settings, in ms. A flow model starts its next thought when the last is out.
+    save_ms: u64 = 5, net_ms: u64 = 10, think_ms: u64 = 60, every_ms: u64 = 100, coin_ms: u64 = 700,
+    /// Ticks at which the model takes 400 ms more.
+    slow: Vec<u64> = [],
+    /// A flow model that does not say which state it looked at.
+    vague: bool = false,
+    script: bool = false,
+    // The store.
+    disk: Vec<str> = [], saving: Vec<Saving> = [], bad_save: u64 = 0,
+    // The field. Coin 999 is none.
+    x: u64 = 0, coin: u64 = 40, coins: u64 = 0, dice: Luck, stamps: u64 = 0,
+    jobs: Vec<Action> = [], births: Vec<u64> = [],
+    started: Vec<Started> = [], changed: u64 = 0, stopped: u64 = 0, overlap: u64 = 0, most: u64 = 0,
+    // The model.
+    conn: u64 = 0, up: bool = false, asked: Vec<u64> = [], hung: Vec<u64> = [],
+    frame: str = "", frame_state: u64 = 0, seen: u64 = 0, thinking: bool = false, thoughts: u64 = 0,
+    last: Map<str, u64>,
+    plan: Vec<str> = [],
+    sends: u64 = 0, biggest: u64 = 0, last_input: str = "",
+    paused: bool = false,
+    ended: str = "", wrong: Vec<str> = [],
+}
+
+pub fn Game.new(mode: brainshard.Mode) -> Game {
+    let tools: Vec<brainshard.Tool> = [
+        brainshard.Tool { name: "walk" }, brainshard.Tool { name: "shield" }, brainshard.Tool { name: "shoot" }, brainshard.Tool { name: "look", safe: true },
+    ]
+    let g = Game {
+        core: brainshard.Core { kind: .OpenAI, tools: tools.clone(), play: brainshard.Play { mode } }, mode, tools,
+        dice: Luck { s: 99 }, last: Map.new<str, u64>(),
+    }
+    g.later(0, .Frame)
+    g.later(700, .Coin)
+    g
+}
+pub fn Game.later(mut g: Game, ms: u64, move what: What) { g.events.push(Event { at: g.now + ms, what }) }
+pub fn Game.feed(mut g: Game, move i: brainshard.In) { for o in g.core.step(i) { g.act(o) } }
+pub fn Game.saved_line(g: Game, start: str) -> bool { g.disk.find_index({ l => l.contains(start) }) is .Some(_) }
+
+fn speed() -> u64 { 20 }
+fn Game.pos(g: Game) -> u64 {
+    for a in g.jobs { if a.name == "walk" {
+        let gone = (g.now - a.began) / speed()
+        return if a.to > a.from { std.num.min(a.to, a.from + gone) } else { a.from - std.num.min(gone, a.from - a.to) }
+    } }
+    g.x
+}
+fn apart(a: u64, b: u64) -> u64 { if a > b { a - b } else { b - a } }
+fn Game.hazard(g: Game) -> bool { g.now % 3000 >= 1500 && g.now % 3000 < 2500 }
+/// The state is about 120 bytes: the size is measured in `bench`, not here.
+fn Game.state(g: Game) -> str { "{\"t\":${g.now},\"x\":${g.pos()},\"coin\":${g.coin},\"hazard\":${g.hazard()},\"coins\":${g.coins},\"map\":\"....#....#....#....\"}" }
+
+fn Game.act(mut g: Game, o: brainshard.Out) {
+    if !g.ended.is_empty() { g.wrong.push("something after the end") }
+    match o {
+        .Save { n, json } => {
+            if n != g.disk.len() + g.saving.len() + 1 { g.wrong.push("save $n out of order") }
+            // In order, also when a test changes how long a save takes.
+            let at = g.now + g.save_ms
+            if !g.saving.is_empty() { at = std.num.max(at, g.saving[g.saving.len() - 1].at) }
+            g.saving.push(Saving { at, n, json: json.clone() })
+            let ms = at - g.now
+            g.later(ms, .Saved(n))
+        }
+        .Connect(n) => {
+            if !g.saved_line("\"conn\":$n,") { g.wrong.push("connected before its entry was saved") }
+            g.conn = n
+            g.later(30, .Tell(.Connected(n)))
+        }
+        .Hangup(n) => { g.hung.push(n); if n == g.conn { g.conn = 0; g.up = false } }
+        .Send { conn, text } => {
+            g.sends += 1
+            g.biggest = std.num.max(g.biggest, text.len())
+            if g.mode == .Calls && !g.saved_line("\"Asked\":{\"ask\":$conn,") { g.wrong.push("asked before its entry was saved") }
+            if g.mode == .Calls && g.asked.contains(conn) { g.wrong.push("asked twice") }
+            if g.mode == .Calls { g.asked.push(conn) }
+            if g.mode == .Flow && conn != g.conn { g.wrong.push("sent on a dead connection") }
+            let ms = g.net_ms
+            g.later(ms, .Up { conn, text: text.clone() })
+        }
+        .Run { call, name, args } => {
+            if !g.saved_line("\"call\":$call,\"ext\"") { g.wrong.push("ran before its entry was saved") }
+            if name != "look" && g.started.find_index({ s => s.call == call }) is .Some(_) { g.wrong.push("ran twice: $call") }
+            g.start(call, name, args)
+        }
+        .Change { call, of, args } => {
+            if !g.saved_line("\"call\":$call,\"ext\"") { g.wrong.push("changed before its entry was saved") }
+            let .Some(i) = g.jobs.find_index({ a => a.call == of }) else { g.wrong.push("changed what was not running"); return }
+            g.changed += 1
+            if g.jobs[i].name == "walk" {
+                g.x = g.pos()
+                g.stamps += 1
+                let to = number(args, "to")
+                g.jobs[i].from = g.x
+                g.jobs[i].to = to
+                g.jobs[i].began = g.now
+                g.jobs[i].stamp = g.stamps
+                let stamp = g.stamps
+                let ms = apart(g.x, to) * speed()
+                g.later(ms, .JobEnd { call: of, stamp })
+            }
+            g.later(0, .Tell(.Result { call, json: "{}", when: .Idle }))
+        }
+        .CancelRun(n) => {
+            if g.jobs.find_index({ a => a.call == n && a.name == "walk" }) is .Some(_) { g.x = g.pos() }
+            let before = g.jobs.len()
+            g.jobs.retain({ a => a.call != n })
+            g.stopped += before - g.jobs.len()
+        }
+        .Ended(why) => g.ended = why.clone(),
+        .Play { .. } => g.wrong.push("played sound in a game"),
+        // A failed save stops all sound, in a game too.
+        .StopSound => {}
+    }
+}
+fn number(json: str, path: str) -> u64 {
+    let v = try { std.json.Value.parse(json)? } catch { std.json.Bad { .. } => return 0 }
+    brainshard.num(v, path)
+}
+
+fn Game.start(mut g: Game, call: u64, name: str, args: str) {
+    // Which state did the model look at? The answer stands before its calls in the log.
+    let state: u64 = 0
+    let i = g.core.log.len()
+    let found = false
+    while i > 0 {
+        i -= 1
+        if g.core.log[i] is .Called { call: n, .. } { if n == call { found = true } }
+        if found { if g.core.log[i] is .Answered { state: s, .. } { state = s; break } }
+    }
+    let age = if state > 0 && state <= g.births.len() { g.now - g.births[state - 1] } else { 0 }
+    g.started.push(Started { call, name: name.clone(), args: args.clone(), at: g.now, state, age })
+    g.stamps += 1
+    let stamp = g.stamps
+    let from = g.pos()
+    let to = if name == "walk" { number(args, "to") } else { 0 }
+    let ms = match name { "walk" => apart(from, to) * speed(), "shield" => 800, "look" => 300, _ => 200 }
+    // A second walk takes over from the first, which then ends where it stands.
+    if name == "walk" { g.x = from; if g.jobs.find_index({ a => a.name == "walk" }) is .Some(i) { let c = g.jobs[i].call; let _ = g.jobs.try_remove(i); g.later(0, .Tell(.Result { call: c, json: "{\"taken_over\":true}", when: .Idle })) } }
+    g.jobs.push(Action { call, name: name.clone(), stamp, from, to, began: g.now })
+    if g.jobs.len() > 1 { g.overlap += 1 }
+    g.most = std.num.max(g.most, g.jobs.len())
+    g.later(ms, .JobEnd { call, stamp })
+}
+
+/// What the model wants, given what it was shown. It has nothing else, so a wrong frame shows.
+fn Game.decide(mut g: Game, frame: str) -> Vec<str> {
+    if g.script { return if g.plan.is_empty() { [] } else { [g.plan.try_remove(0) ?? ""] } }
+    let v = try { std.json.Value.parse(frame)? } catch { std.json.Bad { .. } => { g.wrong.push("a frame that is not JSON: $frame"); return [] } }
+    let out: Vec<str> = []
+    let coin = brainshard.num(v, "now.coin")
+    let t = brainshard.num(v, "now.t")
+    let walk: u64 = 0
+    let to: u64 = 0
+    let busy: Vec<str> = []
+    for r in brainshard.each(v, "running") {
+        busy.push(brainshard.txt(r, "name"))
+        if brainshard.txt(r, "name") == "walk" { walk = brainshard.num(r, "call"); to = brainshard.num(r, "args.to") }
+    }
+    if coin == 999 { if walk != 0 { out.push(j("{'name':'stop','args':{'call':$walk}}")) } }
+    else if walk == 0 { if coin != brainshard.num(v, "now.x") { out.push(j("{'name':'walk','args':{'to':$coin}}")) } }
+    else if to != coin { out.push(j("{'name':'change','args':{'call':$walk,'args':{'to':$coin}}}")) }
+    if v.encode().contains("\"hazard\":true") && !busy.contains("shield") { out.push(j("{'name':'shield','args':{}}")) }
+    if !busy.contains("shoot") { out.push(j("{'name':'shoot','args':{}}")) }
+    if t % 1000 == 0 { out.push(j("{'name':'look','args':{}}")) }
+    // A model that talks all the time knows what it has just said, though no frame shows it yet.
+    if g.mode == .Flow {
+        let fresh: Vec<str> = []
+        for c in out {
+            let name = c[9..14].clone()
+            if g.now >= (g.last.lookup(name) ?? 0) { g.last.insert(name, g.now + 200); fresh.push(c.clone()) }
+        }
+        return fresh
+    }
+    out
+}
+fn Game.think_time(mut g: Game) -> u64 { g.thoughts += 1; let n = g.thoughts; g.think_ms + if g.slow.contains(n) { 400 } else { 0 } }
+const USAGE: str = "\"usage\":{\"input\":100,\"output\":10}"
+
+fn Game.model_gets(mut g: Game, conn: u64, text: str) {
+    let v = try { std.json.Value.parse(text)? } catch { std.json.Bad { .. } => { g.wrong.push("not JSON: $text"); return } }
+    let net = g.net_ms
+    if brainshard.has(v, "setup") { g.up = true; g.later(net, .Down { conn, text: "{\"ready\":true}" }); return }
+    let input = brainshard.txt(v, "input")
+    g.last_input = input.clone()
+    if g.mode == .Flow {
+        // Each state takes the place of the last one.
+        g.frame = input
+        g.frame_state = brainshard.num(v, "state")
+        if !g.thinking { g.thinking = true; g.later(0, .Think) }
+        return
+    }
+    // Called once, and remembers nothing.
+    let calls = g.decide(input)
+    let ms = g.think_time() + net
+    g.later(ms, .Down { conn, text: "{\"calls\":[${std.text.join(calls, ",")}],$USAGE}" })
+}
+/// One thought of a continuous model: each call goes out by itself, as it comes to mind.
+fn Game.think(mut g: Game) {
+    if !g.up || g.frame_state == g.seen { g.thinking = false; return }
+    g.seen = g.frame_state
+    let frame = g.frame.clone()
+    let state = g.seen
+    let conn = g.conn
+    let ms = g.think_time()
+    let n: u64 = 0
+    let about = if g.vague { "" } else { "\"state\":$state," }
+    for c in g.decide(frame) {
+        let at = ms + n * 10 + g.net_ms
+        g.later(at, .Down { conn, text: "{$about\"calls\":[$c],$USAGE}" })
+        n += 1
+    }
+    g.later(ms + n * 10, .Think)
+}
+
+/// Does the next thing. False if nothing is left.
+fn Game.next(mut g: Game, until: u64) -> bool {
+    let best: u64 = 0
+    if g.events.is_empty() { return false }
+    for i in 0..g.events.len() { if g.events[i].at < g.events[best].at { best = i } }
+    if g.events[best].at > until { return false }
+    let e = g.events.try_remove(best) ?? Event { at: 0, what: .Think }
+    g.now = std.num.max(g.now, e.at)
+    match e.what {
+        .Tell(i) => { if i is .Connected(n) { if n != g.conn { return true } }; g.feed(i.clone()) }
+        .Saved(n) => {
+            if g.saving.is_empty() || g.saving[0].n != n { return true }
+            if n == g.bad_save { g.saving = []; g.feed(.SaveFailed); return true }
+            g.disk.push(g.saving[0].json.clone())
+            let _ = g.saving.try_remove(0)
+            g.feed(.Saved(n))
+        }
+        .Up { conn, text } => if g.mode == .Calls || conn == g.conn { g.model_gets(conn, text) },
+        .Down { conn, text } => if g.mode == .Calls || conn == g.conn { g.feed(.Message { conn, text: text.clone() }) },
+        .Think => g.think(),
+        .Frame => {
+            if !g.paused && g.ended.is_empty() {
+                // A State fed before Open would be numbered all the same.
+                g.births.push(g.now)
+                let s = g.state()
+                g.feed(.State(s))
+            }
+            let ms = g.every_ms
+            g.later(ms, .Frame)
+        }
+        .Coin => {
+            g.coin = if g.dice.pick(5) == 0 { 999 } else { g.dice.pick(100) }
+            let ms = g.coin_ms
+            g.later(ms, .Coin)
+        }
+        .JobEnd { call, stamp } => if g.jobs.find_index({ a => a.call == call && a.stamp == stamp }) is .Some(i) {
+            let a = g.jobs[i].name.clone()
+            if a == "walk" { g.x = g.jobs[i].to; if g.x == g.coin { g.coins += 1 } }
+            let _ = g.jobs.try_remove(i)
+            let json = if a == "walk" { "{\"at\":${g.x}}" } else { "{\"ok\":true}" }
+            g.feed(.Result { call, json, when: .Idle })
+        },
+    }
+    true
+}
+pub fn Game.run(mut g: Game, ms: u64) { let end = g.now + ms; while g.next(end) {}; g.now = end }
+/// No more states: everything that is under way comes to its end by itself.
+pub fn Game.settle(mut g: Game) { g.paused = true; g.run(6000) }
+pub fn Game.close(mut g: Game) { g.feed(.Close); let ms = g.save_ms + 1000; g.run(ms); if g.ended.is_empty() { g.wrong.push("closed, but never ended") } }
+/// The connection goes, or the call under way fails.
+pub fn Game.drop(mut g: Game) {
+    let n = if g.mode == .Flow { g.conn } else if g.asked.is_empty() { 0 } else { g.asked[g.asked.len() - 1] }
+    if n == 0 { return }
+    if g.mode == .Flow { g.conn = 0; g.up = false }
+    g.events.retain({ e => match e.what { .Up { conn, .. } => conn != n, .Down { conn, .. } => conn != n, _ => true } })
+    g.feed(.Dropped(n))
+}
+/// The program dies, and the game with it. `landed` of the saves on their way reached the disk.
+pub fn Game.kill(mut g: Game, landed: u64) {
+    let i: u64 = 0
+    for s in move std.mem.take(mut g.saving) { if i < landed { g.disk.push(s.json.clone()) }; i += 1 }
+    g.x = g.pos()
+    g.jobs = []
+    g.events = []
+    g.conn = 0
+    g.up = false
+    g.thinking = false
+    g.ended = ""
+    g.frame_state = 0
+    g.seen = 0
+    g.last = Map.new<str, u64>()
+    let log = read(g.disk)
+    if log.len() != g.disk.len() { g.wrong.push("the log cannot be read back") }
+    let play = brainshard.Play { mode: g.mode, behind: g.core.play.behind, recent: g.core.play.recent }
+    g.core = brainshard.restore_play(play, g.tools.clone(), log)
+    // State numbers go on from the log, so births must line up with them.
+    let n = g.core.play.state
+    while g.births.len() > n { let _ = g.births.pop() ?? 0 }
+    while g.births.len() < n { let t = g.now; g.births.push(t) }
+    g.later(0, .Frame)
+    g.later(300, .Coin)
+}
+
+pub fn Game.ran(g: Game, call: u64) -> u64 { let n: u64 = 0; for s in g.started { if s.call == call { n += 1 } }; n }
+/// How many entries of the log hold this.
+pub fn Game.count(g: Game, part: str) -> u64 { let n: u64 = 0; for l in g.disk { if l.contains(part) { n += 1 } }; n }
+
+/// What must hold for any game's log when nothing is going on.
+pub fn Game.faults(g: Game) -> Vec<str> {
+    let bad = g.wrong.clone()
+    let log = read(g.disk)
+    if log.len() != g.disk.len() { bad.push("the log cannot be read back") }
+    if g.saving.is_empty() && log != g.core.log { bad.push("the log on disk is not the core's") }
+    let called: Map<u64, str> = Map.new<u64, str>()
+    let done: Map<u64, str> = Map.new<u64, str>()
+    let asked: Map<u64, u64> = Map.new<u64, u64>()
+    let answered: Map<u64, str> = Map.new<u64, str>()
+    let used: Map<u64, bool> = Map.new<u64, bool>()
+    for r in log {
+        match r {
+            .Called { call, name, .. } => { if called.contains(call) { bad.push("call $call twice") }; called.insert(call, name.clone()) }
+            .Returned { call, how, .. } => {
+                if !called.contains(call) { bad.push("call $call: a result before the call") }
+                if done.contains(call) { bad.push("call $call: two results") }
+                done.insert(call, how.clone())
+            }
+            .Asked { ask, state } => { if asked.contains(ask) { bad.push("ask $ask twice") }; asked.insert(ask, state) }
+            .Answered { ask, state, how } => if ask != 0 {
+                if answered.contains(ask) { bad.push("ask $ask: two endings") }
+                if (asked.lookup(ask) ?? 0) != state { bad.push("ask $ask: answered about another state") }
+                answered.insert(ask, how.clone())
+            },
+            .Used { reply, .. } => used.insert(reply, true),
+            _ => {}
+        }
+    }
+    for c in called.keys_view() {
+        let how = done.lookup(c) ?? ""
+        if how.is_empty() { bad.push("call $c: no result") }
+        if how == "late" && g.ran(c) != 0 { bad.push("call $c: late, and ran") }
+    }
+    for a in asked.keys_view() {
+        if !answered.contains(a) { bad.push("ask $a: no ending") }
+        if !used.contains(a) { bad.push("ask $a: no usage") }
+    }
+    for s in g.started { if !called.contains(s.call) { bad.push("call ${s.call} ran and is not in the log") } }
+    if !g.jobs.is_empty() { bad.push("actions nobody waits for are still running") }
+    bad
+}

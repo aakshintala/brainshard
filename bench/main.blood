@@ -1,0 +1,125 @@
+/// Times the core's own share of a game's decision, from outside. Saves come at once; only calls of `step` are timed.
+/// bench MODE STATE_BYTES DECISIONS WINDOWS | bench restore MODE DECISIONS
+namespace bench
+
+fn state_of(bytes: u64, t: u64) -> str {
+    let s = "{\"t\":$t,\"units\":["
+    let i: u64 = 0
+    while s.len() + 60 < bytes {
+        if i > 0 { s.push(",") }
+        s.push("{\"id\":$i,\"kind\":\"orc\",\"x\":${(t + i * 7) % 100},\"y\":${i % 100},\"hp\":${(t + i) % 50}}")
+        i += 1
+    }
+    s.push("]}")
+    s
+}
+pub struct Run { core: brainshard.Core, conn: u64 = 0, spent: u64 = 0, worst_step: u64 = 0, requests: u64 = 0, disk: u64 = 0 }
+
+/// One input, timed, and the saves and results that follow from it, timed too.
+fn Run.feed(mut r: Run, move i: brainshard.In, mut ran: Vec<u64>) {
+    let t = std.perf.now_ns()
+    let outs = r.core.step(i)
+    let took = std.perf.now_ns() - t
+    r.spent += took
+    r.worst_step = std.num.max(r.worst_step, took)
+    let last: u64 = 0
+    for o in outs {
+        match o {
+            .Save { n, json } => { last = n; r.disk += json.len() + 1 }
+            .Send { conn, text } => { r.conn = conn; r.requests = text.len() }
+            .Connect(n) => { r.conn = n }
+            .Run { call, .. } => ran.push(call),
+            .Change { call, .. } => ran.push(call),
+            _ => {}
+        }
+    }
+    if last != 0 { r.feed(.Saved(last), mut ran) }
+}
+fn at(v: [u64], per_10k: u64) -> u64 { v[std.num.min(v.len() - 1, v.len() * per_10k / 10000)] }
+fn us(ns: u64) -> str { let d = (ns % 1000) / 100; "${ns / 1000}.$d" }
+fn rss_kb() -> u64 needs { std.sys.Fs } {
+    let s = try { std.sys.Fs.read_text("/proc/self/status")? } catch { std.sys.IoError { .. } | std.Malformed { .. } => return 0 }
+    for l in s.lines() { if l.starts_with("VmRSS:") { return std.num.parse_u64(l[6..l.len() - 3].trim()) ?? 0 } }
+    0
+}
+fn new_run(mode: brainshard.Mode) -> Run {
+    let tools: Vec<brainshard.Tool> = [brainshard.Tool { name: "walk" }, brainshard.Tool { name: "shoot" }]
+    let r = Run { core: brainshard.Core { kind: .OpenAI, tools, play: brainshard.Play { mode } } }
+    let ran: Vec<u64> = []
+    r.feed(.Open, mut ran)
+    if mode == .Flow {
+        let conn = r.conn
+        r.feed(.Connected(conn), mut ran)
+        r.feed(.Message { conn, text: "{\"ready\":true}" }, mut ran)
+    }
+    r.feed(.Say { text: "stay near the wall and save your shots for the big ones", cut: false }, mut ran)
+    r
+}
+/// A state, its answer with two calls, one of them a change of a walk that is running, and the results of two.
+fn decide(mut r: Run, mode: brainshard.Mode, n: u64, move state: str, mut walk: u64) {
+    let ran: Vec<u64> = []
+    r.feed(.State(state), mut ran)
+    let conn = r.conn
+    let about = if mode == .Flow { "\"state\":$n," } else { "" }
+    let first = if n % 10 == 1 || walk == 0 { "{\"name\":\"walk\",\"args\":{\"to\":$n}}" } else { "{\"name\":\"change\",\"args\":{\"call\":$walk,\"args\":{\"to\":$n}}}" }
+    r.feed(.Message { conn, text: "{$about\"calls\":[$first,{\"name\":\"shoot\",\"args\":{\"at\":${n % 9}}}],\"usage\":{\"input\":900,\"output\":30}}" }, mut ran)
+    for i in 0..ran.len() {
+        // A walk goes on for ten decisions.
+        if i == 0 && (n % 10 == 1 || walk == 0) { let old = walk; walk = ran[0]; if old != 0 { let none: Vec<u64> = []; r.feed(.Result { call: old, json: "{\"at\":5}", when: .Idle }, mut none) }; continue }
+        let none: Vec<u64> = []
+        r.feed(.Result { call: ran[i], json: "{\"ok\":true}", when: .Idle }, mut none)
+    }
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    provide { std.sys.Host } {
+        let a = std.os.args()
+        if a[0] == "restore" {
+            let mode: brainshard.Mode = if a[1] == "flow" { .Flow } else { .Calls }
+            let n = std.num.parse_u64(a[2])?
+            let r = new_run(mode)
+            let walk: u64 = 0
+            for i in 1..=n { decide(mut r, mode, i, state_of(1000, i), mut walk) }
+            let log = r.core.log.clone()
+            let entries = log.len()
+            let tools = r.core.tools.clone()
+            let t = std.perf.now_ns()
+            let c = brainshard.restore_play(brainshard.Play { mode }, tools, log)
+            let ms = (std.perf.now_ns() - t) / 1000000
+            std.sys.Stdio.write_out("restore ${a[1]} decisions $n entries $entries: $ms ms (${c.log.len() - entries} endings added)\n")?
+            return
+        }
+        let mode: brainshard.Mode = if a[0] == "flow" { .Flow } else { .Calls }
+        let size = std.num.parse_u64(a[1])?
+        let n = std.num.parse_u64(a[2])?
+        let windows = std.num.parse_u64(a[3])?
+        let clock: Vec<u64> = []
+        for _ in 0..10000 { let t = std.perf.now_ns(); clock.push(std.perf.now_ns() - t) }
+        clock.sort()
+        std.sys.Stdio.write_out("${a[0]}, state $size bytes; two clock reads take ${at(clock, 5000)} ns; RSS at start ${rss_kb()} KB\n")?
+        let r = new_run(mode)
+        let walk: u64 = 0
+        let all: Vec<u64> = Vec.with_capacity<u64>(n)
+        let per = n / windows
+        for w in 0..windows {
+            let some: Vec<u64> = Vec.with_capacity<u64>(per)
+            let top: u64 = 0
+            let top_log: u64 = 0
+            r.worst_step = 0
+            for i in 0..per {
+                let k = w * per + i + 1
+                let s = state_of(size, k)
+                r.spent = 0
+                let before = r.core.log.len()
+                decide(mut r, mode, k, s, mut walk)
+                some.push(r.spent)
+                all.push(r.spent)
+                if r.spent > top { top = r.spent; top_log = before }
+            }
+            some.sort()
+            std.sys.Stdio.write_out("  decisions to ${(w + 1) * per}: p50 ${us(at(some, 5000))} p99 ${us(at(some, 9900))} p99.9 ${us(at(some, 9990))} max ${us(top)} us (at entry $top_log); entries ${r.core.log.len()}, log ${r.disk / 1024} KB, RSS ${rss_kb()} KB\n")?
+        }
+        all.sort()
+        std.sys.Stdio.write_out("  all $n: p50 ${us(at(all, 5000))} p99 ${us(at(all, 9900))} max ${us(all[all.len() - 1])} us; request ${r.requests} bytes; log bytes a decision ${r.disk / n}; calls kept ${r.core.calls.len()}\n")?
+    }
+}

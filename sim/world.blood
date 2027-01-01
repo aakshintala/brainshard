@@ -88,6 +88,7 @@ fn World.act(mut w: World, o: brainshard.Out) {
         }
         .CancelRun(n) => w.jobs.retain({ x => x.call != n }),
         .Ended(why) => w.ended = why.clone(),
+        .Change { .. } => w.wrong.push("changed a function in a conversation"),
     }
 }
 

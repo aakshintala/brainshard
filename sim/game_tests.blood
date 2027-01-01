@@ -1,0 +1,280 @@
+/// A game on the live core. Each test runs on both kinds of model unless its name says otherwise.
+namespace sim
+
+fn play(mode: brainshard.Mode) -> Game { let g = Game.new(mode); g.feed(.Open); g }
+/// A game whose model says what the test tells it to, one line per answer, and nothing else happens by itself.
+fn scripted(mode: brainshard.Mode) -> Game { let g = play(mode); g.script = true; g.run(250); g }
+fn Game.say(mut g: Game, call: str) { g.plan.push(j(call)) }
+fn done(mut g: Game) { g.settle(); none(g.faults()); g.close(); none(g.faults()) }
+fn Game.call_of(g: Game, name: str) -> u64 { let n: u64 = 0; for r in g.core.log { if r is .Called { call, name: x, .. } { if x == name { n = call } } }; n }
+fn Game.how(g: Game, call: u64) -> str { for r in g.core.log { if r is .Returned { call: c, how, .. } { if c == call { return how.clone() } } }; "" }
+fn Game.json_of(g: Game, call: u64) -> str { for r in g.core.log { if r is .Returned { call: c, json, .. } { if c == call { return json.clone() } } }; "" }
+fn both() -> Vec<brainshard.Mode> { [brainshard.Mode.Flow, .Calls] }
+fn name_of(m: brainshard.Mode) -> str { if m == .Flow { "flow" } else { "calls" } }
+
+// 2. One interface, two kinds of model.
+test "g2: a minute of play, several actions a second that overlap" {
+    for m in both() {
+        let g = play(m)
+        g.run(10000)
+        let early = g.biggest
+        g.run(50000)
+        g.settle()
+        dbg("${name_of(m)}: actions ${g.started.len()} overlapping ${g.overlap} at once ${g.most} changed ${g.changed} stopped ${g.stopped} coins ${g.coins} sends ${g.sends} entries ${g.disk.len()} biggest request ${g.biggest}")
+        assert g.started.len() > 180 && g.overlap > 60 && g.most >= 3
+        assert g.changed > 5 && g.stopped > 3 && g.coins > 10
+        // The state is replaced, not appended: a request after a minute is no bigger than after ten seconds.
+        assert g.biggest < early + 100
+        none(g.faults())
+        g.close()
+        none(g.faults())
+    }
+}
+test "g2: the frame holds the newest state only, with orders, results and what is running" {
+    for m in both() {
+        let g = scripted(m)
+        g.feed(.Say { text: "stay left", cut: false })
+        g.say("{'name':'look','args':{}}")
+        g.run(600)
+        g.say("{'name':'walk','args':{'to':90}}")
+        g.run(400)
+        let v = std.json.Value.parse(g.last_input)?
+        assert brainshard.each(v, "orders").len() == 1 && g.last_input.contains("stay left")
+        assert brainshard.each(v, "lately").len() == 1 && g.last_input.contains("look")
+        assert brainshard.each(v, "running").len() == 1 && brainshard.num(v, "running") == 0
+        assert g.last_input.split("\"t\":").len() == 2
+        assert brainshard.num(v, "now.t") + 120 > g.now
+        done(mut g)
+    }
+}
+test "g2: what the core keeps besides the log does not grow" {
+    for m in both() {
+        let g = play(m)
+        g.run(120000)
+        assert g.core.calls.len() < 20 && g.core.play.lines.len() < 30 && g.core.play.shown.len() < 5 && g.core.held.len() < 20 && g.core.pending.is_empty()
+        done(mut g)
+    }
+}
+test "g2: no result is lost from the frames when the window is tiny" {
+    for m in both() {
+        let g = scripted(m)
+        g.core.play.recent = 0
+        g.say("{'name':'look','args':{}}")
+        while g.started.is_empty() { g.run(10) }
+        // It ends while the model is busy with something that takes long.
+        g.slow = []
+        for i in g.thoughts + 1..g.thoughts + 20 { g.slow.push(i) }
+        g.core.play.behind = 100
+        let seen = false
+        for _ in 0..200 { g.run(10); if g.last_input.contains("look {}: ") { seen = true } }
+        assert seen
+        // Once an answer has taken it in, it goes.
+        for _ in 0..3 { g.say("{'name':'shoot','args':{}}"); g.run(700) }
+        for l in g.core.play.lines { assert !l.text.starts_with("look") }
+        done(mut g)
+    }
+}
+
+// 3. Changing and stopping what is still running.
+test "g3: the model changes an action that is running" {
+    for m in both() {
+        let g = scripted(m)
+        g.say("{'name':'walk','args':{'to':90}}")
+        g.run(500)
+        let walk = g.call_of("walk")
+        assert g.jobs.len() == 1 && g.pos() > 5 && g.pos() < 40
+        g.say("{'name':'change','args':{'call':$walk,'args':{'to':3}}}")
+        g.run(300)
+        assert g.jobs.len() == 1 && g.jobs[0].to == 3 && g.changed == 1
+        // The model is shown the new aim.
+        assert g.last_input.contains("\"args\":{\"to\":3}")
+        g.run(2500)
+        assert g.json_of(walk) == "{\"at\":3}" && g.ran(walk) == 1
+        assert g.how(g.call_of("change")) == "done"
+        done(mut g)
+    }
+}
+test "g3: the model stops an action that is running" {
+    for m in both() {
+        let g = scripted(m)
+        g.say("{'name':'walk','args':{'to':90}}")
+        g.run(500)
+        let walk = g.call_of("walk")
+        g.say("{'name':'stop','args':{'call':$walk}}")
+        g.run(300)
+        assert g.jobs.is_empty() && g.pos() < 40 && g.stopped == 1
+        assert g.how(walk) == "stopped" && g.how(g.call_of("stop")) == "done"
+        // A result that crosses with the stop does not count.
+        g.feed(.Result { call: walk, json: "{}", when: .Idle })
+        done(mut g)
+    }
+}
+test "g3: a change or a stop of what has ended, and a change overtaken by the end" {
+    for m in both() {
+        let g = scripted(m)
+        g.say("{'name':'shoot','args':{}}")
+        g.run(900)
+        let shot = g.call_of("shoot")
+        g.say("{'name':'stop','args':{'call':$shot}}")
+        g.run(300)
+        assert g.json_of(g.call_of("stop")).contains("not running")
+        g.say("{'name':'change','args':{'call':999,'args':{}}}")
+        g.run(300)
+        assert g.json_of(g.call_of("change")).contains("not running")
+        // The change waits for its save while the action ends.
+        g.say("{'name':'shield','args':{}}")
+        while g.jobs.is_empty() { g.run(10) }
+        let shield = g.call_of("shield")
+        g.say("{'name':'change','args':{'call':$shield,'args':{}}}")
+        while !g.plan.is_empty() { g.run(5) }
+        g.save_ms = 900
+        g.run(1000)
+        assert g.changed == 0 && g.how(g.call_of("change")) == "too late"
+        done(mut g)
+    }
+}
+test "g3: an action stopped before its save came never starts" {
+    for m in both() {
+        let g = scripted(m)
+        g.core.play.behind = 100
+        g.save_ms = 400
+        g.say("{'name':'walk','args':{'to':90}}")
+        while g.call_of("walk") == 0 { g.run(5) }
+        g.feed(.StopNow)
+        g.run(2000)
+        assert g.started.is_empty() && g.how(g.call_of("walk")) == "stopped"
+        done(mut g)
+    }
+}
+test "g3: the app stops everything, and an answer already on its way starts nothing" {
+    for m in both() {
+        let g = scripted(m)
+        g.core.play.behind = 100
+        g.say("{'name':'walk','args':{'to':90}}")
+        g.run(500)
+        g.say("{'name':'shoot','args':{}}")
+        let n = g.thoughts
+        while g.thoughts == n { g.run(5) }
+        g.feed(.StopNow)
+        assert g.jobs.is_empty()
+        g.run(400)
+        assert g.call_of("shoot") != 0 && g.how(g.call_of("shoot")) == "late" && g.ran(g.call_of("shoot")) == 0
+        // And the game goes on.
+        g.say("{'name':'shoot','args':{}}")
+        g.run(400)
+        assert g.ran(g.call_of("shoot")) == 1
+        done(mut g)
+    }
+}
+
+// 4. Late answers.
+test "g4: an answer to a replaced state starts nothing, and the log says so" {
+    for m in both() {
+        let g = scripted(m)
+        g.say("{'name':'shoot','args':{}}")
+        g.slow = [g.thoughts + 1]
+        g.run(900)
+        let shot = g.call_of("shoot")
+        assert shot != 0 && g.ran(shot) == 0 && g.how(shot) == "late"
+        assert g.count("\"how\":\"late\"") >= 2
+        if m == .Calls { assert g.hung.len() == 1 }
+        // The next answer is in time.
+        g.say("{'name':'look','args':{}}")
+        g.run(400)
+        assert g.ran(g.call_of("look")) == 1
+        done(mut g)
+    }
+}
+test "g4: the app says how old is too old" {
+    for m in both() {
+        for behind in [0u64, 2, 5] {
+            let g = play(m)
+            g.core.play.behind = behind
+            g.think_ms = 250
+            g.run(20000)
+            let late = g.count("\"Answered\"") - g.count("\"how\":\"used\"")
+            dbg("${name_of(m)}, thinks 250 ms, a state each 100 ms, behind $behind: actions ${g.started.len()} late answers $late")
+            // A FINDING: with no slack, a model slower than the states never gets to act.
+            if behind == 0 { assert g.started.is_empty() && late > 30 }
+            if behind == 5 { assert g.started.len() > 30 && late == 0 }
+            for s in g.started { assert s.age <= (behind + 1) * 100 + 30 }
+            done(mut g)
+        }
+    }
+}
+test "g4: a continuous model that does not say what it saw" {
+    let g = play(.Flow)
+    g.vague = true
+    g.think_ms = 250
+    g.run(20000)
+    // A FINDING: every answer is late, and the core cannot know it.
+    assert g.started.len() > 30 && g.count("\"how\":\"late\"") == 0
+    done(mut g)
+}
+test "g4: an order that cuts in" {
+    for m in both() {
+        let g = scripted(m)
+        g.core.play.behind = 100
+        g.say("{'name':'shoot','args':{}}")
+        let n = g.thoughts
+        while g.thoughts == n { g.run(5) }
+        g.feed(.Say { text: "hold your fire", cut: true })
+        g.run(500)
+        assert g.started.is_empty() && g.last_input.contains("hold your fire")
+        done(mut g)
+    }
+}
+
+// Things that go wrong.
+test "g: a lost connection or a failed call, and answers nobody can read" {
+    for m in both() {
+        let g = play(m)
+        for _ in 0..5 { g.run(1037); g.drop() }
+        g.run(2000)
+        let conn = g.core.conn
+        g.feed(.Message { conn, text: "not json" })
+        g.feed(.Message { conn: 9999999, text: "{\"calls\":[{\"name\":\"shoot\",\"args\":{}}]}" })
+        let before = g.started.len()
+        g.run(2000)
+        assert g.started.len() > before + 5
+        if m == .Flow { assert g.count("Dropped") == 5 } else { assert g.count("\"how\":\"failed\"") >= 1 }
+        done(mut g)
+    }
+}
+test "g: a failed save stops the game" {
+    for m in both() {
+        for n in 1..25 {
+            let g = play(m)
+            g.bad_save = n
+            g.run(5000)
+            none(g.wrong)
+            assert g.ended == "failed: could not save" && g.jobs.is_empty() && g.disk.len() == n - 1
+            for s in g.started { assert g.saved_line("\"call\":${s.call},\"ext\"") }
+        }
+    }
+}
+
+// 6. Save first.
+fn mean_age(g: Game) -> u64 { let t: u64 = 0; for s in g.started { t += s.age }; t / std.num.max(1, g.started.len()) }
+test "g6: what save first costs" {
+    for m in both() {
+        let free: u64 = 0
+        for save in [0u64, 1, 5, 20, 50, 100] {
+            for behind in [0u64, 3] {
+                let g = play(m)
+                g.save_ms = save
+                g.core.play.behind = behind
+                g.run(60000)
+                g.settle()
+                let age = mean_age(g)
+                let worst: u64 = 0
+                for s in g.started { worst = std.num.max(worst, s.age) }
+                dbg("${name_of(m)} save $save ms behind $behind: from state to action mean $age worst $worst ms, actions ${g.started.len()}, coins ${g.coins}, late ${g.count("\"how\":\"late\"")}")
+                if save == 0 && behind == 3 { free = age }
+                // An ordinary model waits twice, before the call and before the action. A continuous one waits once.
+                if behind == 3 && save <= 20 { let times: u64 = if m == .Flow { 1 } else { 2 }; assert age + 6 >= free + save * times && age <= free + save * times + 20 }
+                none(g.faults())
+            }
+        }
+    }
+}

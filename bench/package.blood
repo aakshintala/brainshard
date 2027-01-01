@@ -1,0 +1,7 @@
+Package {
+    name: "bench"
+    version: "0.0.0"
+    entry: "bench.main"
+    caps: [.Fs, .Env, .Stdio]
+    deps: [Dep { name: "brainshard", source: .Path { path: "../core" }, caps: [] }]
+}

@@ -1,0 +1,188 @@
+/// Throwaway: a game on the live core. The app hands in its full state again and again; each replaces the last.
+/// A model either takes states all the time on one connection (Flow), or is called once per answer (Calls).
+/// Both get the same frame. A call to an ordinary model is a `conn` of its own, so a cancel is a Hangup,
+/// a failure is a Dropped, and an answer names what it answers without the model's help.
+namespace brainshard
+
+@derive(Copy, Eq) pub enum Mode { Talk, Flow, Calls }
+pub struct Line { at: u64, text: str }
+pub struct Shown { state: u64, at: u64 }
+pub struct Play {
+    mode: Mode,
+    /// The app's choice: an answer may be to a state this many states old. Older is late.
+    behind: u64 = 0,
+    /// The app's choice: how many lines of what happened stay, besides those no answer has taken in yet.
+    recent: u64 = 12,
+    /// The newest state and its number. No other state is kept.
+    state: u64 = 0, now: str = "",
+    /// Answers to states before this one are late whatever `behind` says: the app has stepped in since.
+    floor: u64 = 0,
+    /// What the model was shown, and how much of the log that covered.
+    shown: Vec<Shown> = [], told: u64 = 0,
+    lines: Vec<Line> = [], orders: Vec<str> = [],
+}
+
+fn Core.on_state(mut c: Core, move text: str) {
+    if c.play.mode == .Talk { return }
+    c.play.state += 1
+    c.play.now = text
+    c.calls.retain({ k => !k.done })
+    if !c.ready { return }
+    if c.play.mode == .Calls && c.conn != 0 {
+        if !c.late(c.asked()) { return }
+        c.give_up("late", true)
+    }
+    c.show()
+}
+fn Core.late(c: Core, state: u64) -> bool { state < c.play.floor || c.play.state - std.num.min(state, c.play.state) > c.play.behind }
+/// The state the call under way is about.
+fn Core.asked(c: Core) -> u64 { let n = c.play.shown.len(); if n == 0 { 0 } else { c.play.shown[n - 1].state } }
+
+/// Show the model the newest state, and everything it needs beside it.
+fn Core.show(mut c: Core) {
+    // After a restart the numbers go on, but the state itself is gone until the app hands in the next.
+    if !c.ready || c.play.now.is_empty() { return }
+    let state = c.play.state
+    let behind = c.play.behind
+    if c.play.mode == .Calls {
+        c.play.shown = []
+        let ask = c.id()
+        let _ = c.note(.Asked { ask, state })
+        c.conn = ask
+        c.up = true
+    }
+    c.play.shown.retain({ s => s.state + behind >= state })
+    c.play.shown.push(Shown { state, at: c.log.len() })
+    let input = q(c.frame())
+    let conn = c.conn
+    let names: Vec<str> = []
+    for t in c.tools { names.push(q(t.name)) }
+    let text = if c.play.mode == .Calls { "{\"tools\":[${std.text.join(names, ",")}],\"input\":$input}" } else { "{\"state\":$state,\"input\":$input}" }
+    c.after_save(0, .Send { conn, text })
+}
+fn Core.frame(mut c: Core) -> str {
+    while c.play.lines.len() > c.play.recent && c.play.lines[0].at <= c.play.told { let _ = c.play.lines.try_remove(0) }
+    let orders: Vec<str> = []
+    for o in c.play.orders { orders.push(q(o)) }
+    let lately: Vec<str> = []
+    for l in c.play.lines { lately.push(q(l.text)) }
+    let running: Vec<str> = []
+    for k in c.calls { if !k.done && k.of == 0 { running.push("{\"call\":${k.n},\"name\":${q(k.name)},\"args\":${k.args}}") } }
+    "{\"orders\":[${std.text.join(orders, ",")}],\"lately\":[${std.text.join(lately, ",")}],\"running\":[${std.text.join(running, ",")}],\"now\":${c.play.now}}"
+}
+
+/// The call under way ends without an answer that counts.
+fn Core.give_up(mut c: Core, how: str, tell: bool) {
+    if c.play.mode != .Calls || c.conn == 0 { return }
+    let ask = c.conn
+    let state = c.asked()
+    // Usage first: a crash between the two then leaves the call open, and restore ends it.
+    let _ = c.note(.Used { reply: ask, input: 0, output: 0, known: false })
+    let _ = c.note(.Answered { ask, state, how: how.clone() })
+    if tell { c.emit(.Hangup(ask)) }
+    c.conn = 0
+    c.up = false
+}
+
+/// An answer, or one piece of a continuous model's output.
+fn Core.on_decision(mut c: Core, conn: u64, text: str) {
+    let flow = c.play.mode == .Flow
+    if conn == 0 || conn >= c.next || (flow && (conn != c.conn || !c.up)) { return }
+    let v = try { std.json.Value.parse(text)? } catch { std.json.Bad { .. } => std.json.Value.Null }
+    if flow && has(v, "ready") { c.on_ready(); c.show(); return }
+    // A call that was given up already has its ending. Its answer can still cross with the Hangup.
+    let crossed = !flow && conn != c.conn
+    // A continuous model that does not say what it looked at is taken to have seen the newest.
+    let state = if !flow { if crossed { 0 } else { c.asked() } } else if has(v, "state") { num(v, "state") } else { c.play.state }
+    let late = crossed || c.late(state)
+    let how = if late { "late" } else if !v.is_object() { "unreadable" } else { "used" }
+    let ask = if flow { 0 } else { conn }
+    let _ = c.note(.Used { reply: ask, input: num(v, "usage.input"), output: num(v, "usage.output"), known: has(v, "usage") })
+    if !crossed { let _ = c.note(.Answered { ask, state, how }) }
+    if !flow && !crossed { c.conn = 0; c.up = false }
+    if !late { if c.play.shown.find_index({ s => s.state == state }) is .Some(i) { c.play.told = c.play.shown[i].at } }
+    for f in each(v, "calls") {
+        let args = if dig(f, "args") is .Some(a) { a.encode() } else { "{}" }
+        if late { c.too_late(txt(f, "name"), args) } else { c.on_call("", txt(f, "name"), args) }
+    }
+    if !flow && !crossed && c.play.state > state { c.show() }
+}
+/// It never runs, and the log says why.
+fn Core.too_late(mut c: Core, name: str, args: str) {
+    let n = c.id()
+    let _ = c.note(.Called { call: n, ext: "", name: name.clone(), args: args.clone() })
+    let _ = c.note(.Returned { call: n, how: "late", json: "null", when: .Silent })
+}
+
+fn steers(name: str) -> bool { name == "stop" || name == "change" }
+/// `stop {call}` and `change {call, args}` are calls like any other, about an action still running.
+fn Core.steer(mut c: Core, n: u64, name: str, args: str) {
+    let (of, next) = aim(args)
+    if c.calls.find_index({ k => k.n == of && k.of == 0 && k.n != n && !k.done }) is .None {
+        c.on_result(n, "{\"error\":\"it is not running\"}", .Silent)
+        return
+    }
+    if name == "stop" {
+        // Nothing starts here, so it does not wait for a save.
+        c.end_call(of, "stopped", "{\"stopped\":\"by you\"}", true)
+        c.on_result(n, "{}", .Silent)
+        return
+    }
+    if c.calls.find_index({ k => k.n == n }) is .Some(i) { c.calls[i].of = of }
+    c.after_save(0, .Change { call: n, of, args: next })
+}
+/// Which call it is about, and the new arguments.
+fn aim(args: str) -> (u64, str) {
+    let v = try { std.json.Value.parse(args)? } catch { std.json.Bad { .. } => return (0, "{}") }
+    (num(v, "call"), if dig(v, "args") is .Some(a) { a.encode() } else { "{}" })
+}
+fn Core.end_call(mut c: Core, n: u64, how: str, json: str, tell: bool) {
+    let .Some(i) = c.calls.find_index({ k => k.n == n && !k.done }) else { return }
+    c.calls[i].done = true
+    if tell { c.emit(.CancelRun(n)) }
+    let at = c.note(.Returned { call: n, how: how.clone(), json: json.clone(), when: .Silent })
+    c.ended(i, at, how, json)
+    c.end_changes(n)
+}
+/// Changes to an action that is over came too late.
+fn Core.end_changes(mut c: Core, n: u64) {
+    let moot: Vec<u64> = []
+    for k in c.calls { if k.of == n && !k.done { moot.push(k.n) } }
+    for m in moot { c.end_call(m, "too late", "null", false) }
+}
+/// What a result means for the next frames. Writes nothing, so a restore can use it too.
+fn Core.ended(mut c: Core, i: u64, at: u64, how: str, json: str) {
+    if c.play.mode == .Talk { return }
+    let of = c.calls[i].of
+    if of != 0 {
+        if how == "done" {
+            let args = aim(c.calls[i].args).1
+            if c.calls.find_index({ k => k.n == of }) is .Some(t) { c.calls[t].args = args }
+        }
+        return
+    }
+    if steers(c.calls[i].name) { return }
+    c.play.lines.push(Line { at, text: "${c.calls[i].name} ${c.calls[i].args}: $json" })
+}
+
+/// The app steps in: whatever the model was thinking about is out of date.
+fn Core.step_in(mut c: Core) {
+    c.play.floor = c.play.state + 1
+    c.give_up("stopped", true)
+}
+fn Core.stop_actions(mut c: Core) {
+    c.step_in()
+    let open: Vec<u64> = []
+    for k in c.calls { if !k.done && k.of == 0 { open.push(k.n) } }
+    for n in open { c.end_call(n, "stopped", "{\"stopped\":\"by the app\"}", true) }
+}
+fn Core.order(mut c: Core, text: str, cut: bool) {
+    let _ = c.note(.AppSaid { text: text.clone(), cut })
+    c.play.orders.push(text.clone())
+    if cut { c.step_in() }
+}
+
+/// Carry on a game from any start of its log. Follow it with Open, then a State.
+pub fn restore_play(move play: Play, move tools: Vec<Tool>, move log: Vec<Rec>) -> Core {
+    restore_into(Core { kind: .OpenAI, tools, play }, log)
+}

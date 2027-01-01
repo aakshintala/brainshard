@@ -1,0 +1,110 @@
+/// The game killed at random points, restored from what was saved, and carried on.
+namespace sim
+
+pub struct Toll { kills: u64 = 0, actions: u64 = 0, unknown: u64 = 0, again: u64 = 0, late: u64 = 0, crash: u64 = 0, changed: u64 = 0, stopped: u64 = 0, moot: u64 = 0 }
+
+fn game_lives(mode: brainshard.Mode, seed: u64, mut t: Toll) {
+    let d = Luck { s: seed * 7919 + 17 }
+    let g = Game.new(mode)
+    g.dice = Luck { s: seed + 1 }
+    g.save_ms = d.pick(8) * d.pick(20)
+    g.net_ms = 1 + d.pick(30)
+    g.think_ms = 20 + d.pick(200)
+    g.every_ms = 60 + d.pick(200)
+    g.core.play.behind = d.pick(5)
+    g.core.play.recent = d.pick(10)
+    for _ in 0..8 { g.slow.push(d.pick(120)) }
+    g.feed(.Open)
+    for _ in 0..2 + d.pick(3) {
+        for _ in 0..1 + d.pick(5) {
+            g.run(d.pick(1500))
+            match d.pick(6) { 0 => g.feed(.StopNow), 1 => g.feed(.Say { text: "mind the gap", cut: d.pick(2) == 0 }), 2 => g.drop(), _ => {} }
+        }
+        g.run(d.pick(700))
+        let orders = g.count("AppSaid")
+        let landed = d.pick(g.saving.len() + 1)
+        g.kill(landed)
+        t.kills += 1
+        assert g.core.play.orders.len() >= orders
+        g.feed(.Open)
+    }
+    // It still plays, if this model can keep up with these states at all.
+    g.core.play.behind = 9
+    let before = g.started.len()
+    g.run(4000)
+    assert g.started.len() > before
+    g.settle()
+    let bad = g.faults()
+    if !bad.is_empty() { bad.push("${name_of(mode)} seed $seed") }
+    none(bad)
+    for s in g.started { if s.name == "look" && g.ran(s.call) > 1 { t.again += 1 } }
+    g.close()
+    none(g.faults())
+    t.actions += g.started.len()
+    t.unknown += g.count("\"how\":\"unknown\"")
+    t.late += g.count("\"how\":\"late\"")
+    t.crash += g.count("\"how\":\"crash\"")
+    t.changed += g.changed
+    t.stopped += g.stopped
+    t.moot += g.count("\"how\":\"too late\"")
+}
+fn game_many(mode: brainshard.Mode, n: u64) {
+    let t = Toll { kills: 0 }
+    for seed in 0..n { game_lives(mode, seed, mut t) }
+    dbg("${name_of(mode)}: kills ${t.kills} actions ${t.actions} unknown ${t.unknown} safe ones run again ${t.again} late ${t.late} asks lost in a crash ${t.crash} changed ${t.changed} stopped ${t.stopped} changes overtaken ${t.moot}")
+    // The runs must really have met what they are about.
+    assert t.kills > n && t.actions > n * 10 && t.unknown > n / 2 && t.again > 5 && t.late > n && t.changed > n / 2 && t.stopped > n / 2
+    assert mode == .Flow || t.crash > n / 4
+}
+test "gd: killed at random, continuous model" { game_many(.Flow, 300) }
+test "gd: killed at random, ordinary model" { game_many(.Calls, 300) }
+
+test "gd: every start of a game's log is valid" {
+    for m in both() {
+        let w = play(m)
+        w.core.play.behind = 2
+        w.slow = [7, 15]
+        w.run(3300)
+        w.feed(.Say { text: "stay left", cut: true })
+        w.run(900)
+        w.feed(.StopNow)
+        w.run(900)
+        w.drop()
+        w.run(900)
+        w.settle()
+        w.close()
+        assert w.disk.len() > 100 && w.changed > 0 && w.stopped > 0
+        for n in 0..=w.disk.len() {
+            let x = Game.new(m)
+            x.disk = w.disk.slice(0, n)
+            // What had run by then is what the log's start could have let run.
+            for s in w.started { if x.saved_line("\"call\":${s.call},\"ext\"") { x.started.push(s.clone()) } }
+            x.kill(0)
+            let before = x.started.len()
+            x.feed(.Open)
+            x.run(1000)
+            assert x.started.len() > before
+            x.settle()
+            none(x.faults())
+            x.close()
+            none(x.faults())
+        }
+    }
+}
+test "gd: a safe action that was changed runs again with its new arguments" {
+    for m in both() {
+        let g = scripted(m)
+        g.say("{'name':'look','args':{'at':1}}")
+        while g.jobs.is_empty() { g.run(5) }
+        let look = g.call_of("look")
+        g.say("{'name':'change','args':{'call':$look,'args':{'at':2}}}")
+        while g.how(g.call_of("change")).is_empty() { g.run(5) }
+        g.run(20)
+        assert g.changed == 1 && g.jobs.len() == 1
+        g.kill(0)
+        g.feed(.Open)
+        g.run(50)
+        assert g.ran(look) == 2 && g.started[1].args == "{\"at\":2}"
+        done(mut g)
+    }
+}
