@@ -88,7 +88,7 @@ A reply with no function call would end the turn. **Proposed:** before it ends, 
 - The log says what caused an interruption: a person, the app, a function's result, the service itself, a lost connection or a crash. On some services, sending text is enough to cause one.
 - A slow function runs beside the conversation and does not block it. Whether the model goes on talking meanwhile is the model's choice.
 - After a lost connection, a service may carry on with the reply by itself, with a piece missing. The log marks the gap, also after a crash. No message says that a reply is a continuation, so the mark is the core's best guess. If the reply had already been stopped, it stays stopped.
-- The log notes when a text or a result was handed to the service. What was saved but not handed over is sent after a reconnect or a restart.
+- The log notes when a text or a result was handed to the service. What was saved but not handed over is sent after a reconnect or a restart. A crash between handing something over and noting it means it is sent again, so the model may see the same text or result twice. We accept that, because losing a result is worse. The function itself does not run again.
 - A service that starts with an empty memory gets the conversation as text, with only what was heard of each reply. Results for calls it doesn't know go as text too.
 - Some services can't be told how much was heard, so the model may remember a little more than the person heard.
 - The core has no clock, so the host decides how long to wait before reconnecting, and when to give up.
@@ -99,7 +99,7 @@ A reply with no function call would end the turn. **Proposed:** before it ends, 
 
 The core asks:
 
-- before each model call, retries included;
+- before each model call, retries included. Replies that a live service starts by itself are the exception: there the core asks once, before the session opens;
 - before each function runs;
 
 **Proposed**, in the same form:
@@ -128,6 +128,8 @@ A function has a name, a description, a JSON Schema for its input, an optional t
 ### Spending
 
 Spending is policy. Before each model call the core asks, and obeys "no", "wait", or "yes, up to this many tokens or seconds". Afterwards it reports the usage, and says so when the provider gave none. It holds no prices, totals or groups.
+
+Replies that a live service starts by itself are not approved one by one. The core asks before the session opens, and a limit that came with that yes covers the whole session. When the reported usage reaches the limit, the core closes the session. Reports arrive after the fact, so a session can go somewhat over. A limit in seconds needs no report: the core asks the host to say when the time is up. No experiment has tried this yet.
 
 The ready-made policy holds the prices and the budget. It refuses, with a helpful message, when a money limit is set and the price is unknown. One policy given to several agents is one shared budget, so it sets money aside when it says yes. A budget that runs out during a reply lets the reply finish, unless the app chose the strict setting.
 
@@ -260,6 +262,7 @@ Five more programs test that the kit fits into any host. They are listed in [aro
 
 ## Open
 
+- **What a "no" does in the middle of a live session,** other than a limit being reached, which closes it.
 - **World models.** They should fit the live kind, but nobody has tried one here.
 - **What each Blood release costs to follow.**
 
