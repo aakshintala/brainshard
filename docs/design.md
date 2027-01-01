@@ -147,12 +147,18 @@ The app can mark an entry *temporary*. The core places each provider's cache mar
 
 ### A model inside the app
 
-**Proposed,** for programs such as games that carry a small model and need an answer within milliseconds:
+**Proposed,** for programs such as games that carry a small model and need answers at the speed a person plays:
 
 - **The app can run the model itself.** The core then asks for an answer with the view and the functions allowed, and builds no web request. The app returns a function call or text. Brainshard still hosts no model.
 - **The functions on offer can be narrowed for each call.** The full list stays fixed, and the app names which of them are allowed this time. The core refuses any other.
 - **A late answer is dropped.** The app cancels the call when its deadline passes, and decides what to do instead. Stopping the model's own computation is the app's job.
 - **Target:** the core's own share of a decision stays under 0.25 ms at the 99th percentile, with a view of a few kilobytes and the log in memory. This has not been measured.
+
+**A game that doesn't wait for turns** is the live kind, with game state in place of sound:
+
+- **The history is a log of activity that favours what is recent.** The full game state is replaced at every decision. What happened stays as short lines, and the app decides which older ones to shorten or drop. Standing orders from a person stay.
+- **Proposed: an action does not end the turn.** Actions can take time and overlap. The model can be asked again while they run, and can change or stop them. Their results arrive with the next game state, so no extra model call is needed just to read them.
+- **Proposed: one interface for two kinds of model:** one that takes input and gives output continuously, and an ordinary one called again every fraction of a second.
 
 ### Answers the app's code can read
 
