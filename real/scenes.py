@@ -263,9 +263,10 @@ async def late(r):
         raise Stuck("the model never called get_weather")
     await r.calm()
     await r.reply(await r.speak("hello"), "another turn")
-    await r.reply(await r.speak("first"), "one more turn")
+    n = await r.speak("first")
     early = not r.host.all("Returned", call=r.called("get_weather")[0]["call"])
-    n = len(r.began())
+    await r.reply(n, "one more turn")
+    n += 1  # The result can come, and be answered, while the last reply is still played.
     await r.until("the late result", lambda: r.host.all("Returned", call=r.called("get_weather")[0]["call"]))
     await r.reply(n, "what it says of the late result")
     # News in mid-reply. Its outcome is held back until a long reply has begun.
@@ -305,10 +306,11 @@ async def drop(r):
             r.net.on_sent = None
             r.loop.call_soon(lambda: (r.net.lose(), done.set()))
     r.net.on_sent = sent
-    await r.reply(await r.speak("weather"), "the answer")
+    n = await r.speak("weather")
+    await r.reply(n, "the answer")
     if not r.called("get_weather"):
         raise Stuck("the model never called get_weather")
-    n = len(r.began())
+    n += 1
     await asyncio.wait_for(done.wait(), 20)
     await r.ready()
     await r.reply(n, "what it says of the result, after the second loss")

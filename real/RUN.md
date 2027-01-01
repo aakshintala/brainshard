@@ -94,6 +94,10 @@ exit 0
 - `waited in vain for …`: look at the end of `recording.jsonl` for the last thing that the service said.
 - Ctrl-C is safe at any time. What was under way stays set aside.
 
+`python3 probe.py <key file> <ledger> <out folder> <result file>` was added after the first run. It tells two of the recorded histories to new sessions in three forms, five times each, and costs money too.
+
+The recordings of the paid run are in `recordings/`, with sound, ids and keys taken out. `late-1` and `drop-1` stopped early because those two scenes counted replies too late; `scenes.py` is corrected, and `late-2` and `drop-2` are the repeats.
+
 `python3 scenes.py check ../../out/talk-1` holds a log against its recording again, for nothing (not the sums of the ledger).
 
 ## 6. Afterwards
