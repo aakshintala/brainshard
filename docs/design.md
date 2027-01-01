@@ -234,10 +234,14 @@ For scale, at about four characters a token, a million tokens of conversation is
 | Time a list-only core adds to each model call, at about 4 MB, native and in a browser | Under 10 ms | Met with the text in memory as bytes. A file met it on fast cores only. JavaScript strings narrowly missed it in Chrome, and the browser's database missed it by far |
 | The core's own memory, beyond conversation text | Under 1 MiB | Met by a prototype that only builds the request: 64 KB for a list of 4,000 entries, plus buffers. The real core will hold more |
 | Time one save adds to each model call | None set | Not measured in a real loop. Adding one entry to a file, and waiting until it was safe, took 0.4 ms on one server, and 0.9 ms at the 99th percentile |
-| The core's own share of a game's decision, with a state of 4 KB | Under 0.25 ms at the 99th percentile | Met by a rough core: 0.024 ms on a server. Phones and browsers were not measured |
-| Size of the real protocol connectors | None set | Not measured yet |
+| The core's own share of a game's decision, with a state of 4 KB | Under 0.25 ms at the 99th percentile | Met by a rough core: 0.024 ms on a server, and 0.10 to 0.12 ms in Chrome on a laptop. Phones were not measured |
+| Size of the live core alone in a web page, with rough connectors for two services | None set | 217 KB, or 71 KB compressed with Brotli |
+| Size of the real protocol connectors, and of the whole library | None set | Not measured yet |
+| The longest a live conversation holds up the program it is in | None set | One call into the core took at most 0.16 ms in Python, 3.5 ms in Node and 5.0 ms in Chrome |
 
 The row about a game comes from [the game experiment](https://github.com/brainshards/brainshard/issues/7), with made-up models. That core kept its whole log in memory, which cost about 0.67 KB a decision. It also paused once for about 8 ms, probably while the list was being moved to grow.
+
+The browser figure, the size and the last row come from [the embedding experiment](https://github.com/brainshards/brainshard/issues/11), with made-up services. With a worker, the page's own thread was held for at most 0.4 ms at a time; without one, 7.7 ms. Two steps got slower as the log grew, and must not in the real core. Telling a new OpenAI session the history took 3.5 ms for 1,000 replies and 30 ms for 3,000. Restoring took 45 ms for 3,000.
 
 The first two rows come from a prototype in Blood v0.0.28: 4,000 made-up entries, 4.1 MB of text, asked for 64 KB at a time. Median times to build one request:
 
@@ -257,7 +261,7 @@ The machine was shared, the text was synthetic and the file was already cached b
 
 ## Where it runs
 
-One native library and one WASM build, each complete. Developers use bindings that feel natural in their language, and never need to build Brainshard or install Blood. TypeScript, Python, C and Rust come first, beside the native Blood API. The aim is to test every platform we claim. Support in Blood v0.0.28:
+One native library and one WASM build, each complete. Developers use bindings that feel natural in their language, and never need to build Brainshard or install Blood. One small set of exported functions served both Python and JavaScript in an experiment. TypeScript, Python, C and Rust come first, beside the native Blood API. The aim is to test every platform we claim. Support in Blood v0.0.28:
 
 | Platform | In Blood | Our tests |
 |---|---|---|
@@ -267,6 +271,8 @@ One native library and one WASM build, each complete. Developers use bindings th
 | iOS | Builds for it | In the simulator, once the loop runs |
 | Android arm64 | Builds for it, but not as a static library | Waits for Blood |
 | Windows arm64 | Builds for it only | Later |
+
+In WebAssembly, a fault in the core ends the whole instance, and every conversation in it. So each conversation gets an instance of its own. It starts at about 1.1 MB, nearly all of it stack, which is over the core's 1 MiB before it has done anything. A build with a 128 KB stack started at 192 KB and ran the same. A message from a service must never be able to cause a fault: in the experiment, two huge sound sizes could.
 
 Android waits until Blood can build a library that an Android app can include. We build no workaround.
 
