@@ -326,11 +326,24 @@ They are samples, not products. If one of them needs a change to the core that s
 
 Every line of test code has to pay for itself many times over.
 
-- **One harness, many cases.** A case is data: a row in a table, or a recording. It is not another copy of a test function. Adding one should add no code, or almost none, for the compiler.
-- **The harness does the multiplying.** It runs each case straight through, then again from every start of its log, as if the program had been killed there, and checks the rules each time. A new check in the harness covers every case already written.
-- **Tests go only through the core's outer door:** inputs in, requests and events out. They never look inside. If the door changes, the harness is adapted and the cases stay as they are.
-- **The harness grows when a case needs it.** It is not designed in full beforehand.
+- **Few harnesses, many cases.** A case is data: a row in a table, or a recording. It is not another copy of a test function. Adding one should add no code, or almost none, for the compiler.
+- **There are three harnesses, split by what they drive,** and they share case files where they can:
+  1. *The core,* in a made-up world with its own clock, network, store and crashes. Most cases live here.
+  2. *Each service connector:* recorded messages in, their meaning out, and damaged messages.
+  3. *The finished library,* in Python and in a web page: a few of the core's cases, to prove the wiring.
+- **The harness does the multiplying.** The core's harness runs each case straight through, then again from every start of its log, as if the program had been killed there, and checks the rules each time. A new check in the harness covers every case already written.
+- **Tests of the core go only through its outer door:** inputs in, requests and events out. They never look inside. If the door changes, the harness is adapted and the cases stay as they are.
+- **A harness grows when a case needs it.** It is not designed in full beforehand.
 - **The time to compile the tests is one of the figures measured on every merge.**
+
+**Driving the core by hand.** A small command-line program puts the core in the same made-up world, so that an agent building it can try it. The agent sends a message, plays the model's reply, delays a save, kills the core and restarts it, and sees every request and the log. It reads its steps from a file or from standard input, and needs no key, network or socket. A session can be saved as a case. Runs against real services are separate, and have a spending limit.
+
+**Model checking.** For small cases, a program tries every order of events and every point to crash, on the real core, and the limits it used are written down. It starts once the core runs functions. A separate written model is added only if the rules about jobs need one.
+
+### CI
+
+- **Every pull request** runs everything that can block a merge, with fixed random seeds. The same checks run on `main`, so nothing that blocks is first seen after a merge. The aim is under 5 minutes. If it gets slower, the tests are made faster before any are skipped.
+- **Every night,** once there is something to run: new random seeds, deeper model checking and more damaged messages. What fails becomes a case.
 
 Five more programs test that the kit fits into any host. They are listed in [around-the-core.md](around-the-core.md).
 
