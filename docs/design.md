@@ -80,9 +80,12 @@ A reply with no function call would end the turn. **Proposed:** before it ends, 
 ### Live
 
 - Sound goes straight between the model and the device, past the core but not past the host. The host can copy it to the store on its way; the log then points to it, with timing.
-- When someone interrupts, the log keeps what was played, not everything that was generated. The host tells the core how much was played. Services don't say which words that covers, so the log marks the text as approximate.
-- A slow function runs beside the conversation and does not silence it.
-- Usage arrives as reports. Each one says whether it is an addition or a running total, whether it counts tokens or seconds, and whether it is the last.
+- When a reply is interrupted, the log keeps what was played, not everything that was generated. The host tells the core how much was played, counted across every spoken part of the reply. Services don't say which words that covers, so the log marks the text as approximate.
+- A reply being finished and a reply having been heard are separate facts. A service can finish a reply while most of it is still waiting to be played, so it can still be interrupted after that.
+- The log says what caused an interruption: a person, the app, or a function's result. On some services, sending text is enough to cause one.
+- A slow function runs beside the conversation and does not block it. Whether the model goes on talking meanwhile is the model's choice.
+- After a lost connection, a service may carry on with the reply by itself, with a piece missing. The log marks the gap.
+- Usage arrives as reports. Each one says whether it is an addition or a running total, whether it counts tokens or seconds, and whether it is the last. A connection lost in the middle of a reply can lose its report, and the log then says that the usage is unknown.
 - The app can say "stop now" at any time. The host stops the sound first. Some services have no way to cancel, so telling the service is best effort.
 
 ## The policy
