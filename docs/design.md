@@ -79,12 +79,19 @@ A reply with no function call would end the turn. **Proposed:** before it ends, 
 
 ### Live
 
+- The service starts replies by itself, so the core cannot save first or ask the policy before each one. Both happen before the session opens. After that, the core logs each reply as it begins, and reports its usage when the service gives it.
+- The core tells the host when the session is ready. The host sends no sound from the microphone before that.
 - Sound goes straight between the model and the device, past the core but not past the host. The host can copy it to the store on its way; the log then points to it, with timing.
-- When a reply is interrupted, the log keeps what was played, not everything that was generated. The host tells the core how much was played, counted across every spoken part of the reply. Services don't say which words that covers, so the log marks the text as approximate.
-- A reply being finished and a reply having been heard are separate facts. A service can finish a reply while most of it is still waiting to be played, so it can still be interrupted after that.
-- The log says what caused an interruption: a person, the app, or a function's result. On some services, sending text is enough to cause one.
+- When a reply is interrupted, the log keeps what was played, not everything that was generated. The host tells the core how much was played, counted across every spoken part of the reply. Services don't say which words that covers, so the log marks the text as approximate. When the log says that the time is exact, that is about the time only.
+- A reply being finished and a reply having been heard are separate facts. A service can finish a reply while most of it is still waiting to be played, so it can still be interrupted after that. The log has separate entries for a reply that began, was finished and was heard, and now and then notes how much has been heard so far.
+- Playing sound does not wait for a save, because that would delay every reply. A crash can therefore lose the last stretch that was heard. The log then gives what it knows and says that it is not exact.
+- The log says what caused an interruption: a person, the app, a function's result, the service itself, a lost connection or a crash. On some services, sending text is enough to cause one.
 - A slow function runs beside the conversation and does not block it. Whether the model goes on talking meanwhile is the model's choice.
-- After a lost connection, a service may carry on with the reply by itself, with a piece missing. The log marks the gap.
+- After a lost connection, a service may carry on with the reply by itself, with a piece missing. The log marks the gap, also after a crash. No message says that a reply is a continuation, so the mark is the core's best guess. If the reply had already been stopped, it stays stopped.
+- The log notes when a text or a result was handed to the service. What was saved but not handed over is sent after a reconnect or a restart.
+- A service that starts with an empty memory gets the conversation as text, with only what was heard of each reply. Results for calls it doesn't know go as text too.
+- Some services can't be told how much was heard, so the model may remember a little more than the person heard.
+- The core has no clock, so the host decides how long to wait before reconnecting, and when to give up.
 - Usage arrives as reports. Each one says whether it is an addition or a running total, whether it counts tokens or seconds, and whether it is the last. A connection lost in the middle of a reply can lose its report, and the log then says that the usage is unknown.
 - The app can say "stop now" at any time. The host stops the sound first. Some services have no way to cancel, so telling the service is best effort.
 
