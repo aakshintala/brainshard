@@ -148,7 +148,7 @@ The ready-made policy holds the prices and the budget. It refuses, with a helpfu
 ## The log
 
 - **It is the full record,** and it is only ever added to. What the model is sent is a separate *view* of it.
-- **It holds the reasons too:** policy answers, retries, failures, swaps, cache misses, and what the app added. A run can be explained from its log alone, with no second recording.
+- **It holds the reasons too:** policy answers, retries, failures, swaps, cache misses, and what the app added. A run can be explained from its log alone, with no second recording. The exception is a game whose app doesn't store its states, because the log holds only their numbers.
 - **Each entry is one piece of JSON with an id.** The core hands entries out in order and does not compress them. The app may do what it likes with them.
 - **It is self-contained.** It refers to no shared file for instructions or function lists.
 - **The format version is written once, at the top,** and again only if a newer Brainshard carries on an old log. The core must be able to read old logs, because it rebuilds from them.
