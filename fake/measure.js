@@ -42,9 +42,9 @@ export async function extra(module, memory = null) {
   const g = new Core(module, Mode.GameFlow, [["walk", false]]);
   g.step(In.Open); g.step(In.Saved, 1); g.step(In.Connected, 1); g.step(In.Message, 1, 0, '{"ready":true}'); g.step(In.Saved, 2);
   const state = JSON.stringify({ units: Array.from({ length: 92 }, (_, i) => ({ id: i, kind: "orc", x: i * 7 % 100, y: i, hp: 50 })) });
-  const took = [];
-  for (let i = 0; i < 20000; i++) { const t = performance.now(), o = g.step(In.State, 0, 0, state); took.push(performance.now() - t); if (o[0][0] !== "send") throw new Error("no frame"); }
-  r.game = { bytes: state.length, first_1000: ps(took.slice(0, 1000)), all: ps(took) };
+  const took = [], kb = [pages(g)];
+  for (let i = 0; i < 20000; i++) { const t = performance.now(), o = g.step(In.State, 0, 0, state); took.push(performance.now() - t); if (o[0][0] !== "send") throw new Error("no frame"); if (i === 0 || i % 5000 === 4999) kb.push(pages(g)); }
+  r.game = { bytes: state.length, memory_kb: kb, first_1000: ps(took.slice(0, 1000)), all: ps(took) };
   return r;
 }
 if (typeof process !== "undefined" && process.argv?.[1]?.endsWith("measure.js")) {

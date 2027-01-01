@@ -6,7 +6,7 @@ const TOOLS = [["weather", false], ["look", true]];
 
 export class Host {
   constructor(module, mode, script, name, tell = null) {
-    Object.assign(this, { module, mode, name, tell, end: script.end, now: 0, disk: [], heard: new Map(), last: 0, wrong: [], ended: "", done: false, calls: 0, longest: 0, spent: 0, net: [], token: 0, linked: null });
+    Object.assign(this, { module, mode, name, tell, end: script.end, now: 0, disk: [], heard: new Map(), last: 0, wrong: [], ended: "", done: false, calls: 0, turn: 0, longest: 0, spent: 0, net: [], token: 0, linked: null });
     this.events = script.events.filter((e) => ["say", "stop", "kill", "close"].includes(e.do));
     this.core = new Core(module, mode, TOOLS);
     this.forget();
@@ -127,6 +127,7 @@ export function run(host, dial, speed = 1) {
     let timer = 0;
     const go = () => {
       clearTimeout(timer);
+      const began = performance.now();
       try {
         for (;;) {
           for (const [op, t, data] of host.takeNet()) {
@@ -140,7 +141,7 @@ export function run(host, dial, speed = 1) {
           if (!host.ready()) return; // The network calls again.
           host.tick();
         }
-      } catch (e) { fail(e); }
+      } catch (e) { fail(e); } finally { host.turn = Math.max(host.turn, performance.now() - began); }
     };
     go();
   });
@@ -155,6 +156,6 @@ export function gaps() {
   const all = []; let at = performance.now();
   const beat = () => { const n = performance.now(); all.push(n - at); at = n; };
   const timer = setInterval(beat, 10);
-  return () => { clearInterval(timer); all.sort((a, b) => a - b); const r = (x) => Math.round(x * 100) / 100; return { gap_ms: r(all.at(-1)), gap_p99_ms: r(all[Math.floor(all.length * 0.99)]), beats: all.length }; };
+  return () => { clearInterval(timer); all.sort((a, b) => a - b); const r = (x) => Math.round(x * 100) / 100; return { gap_ms: r(all.at(-1)), gap_p50_ms: r(all[all.length >> 1]), gap_p99_ms: r(all[Math.floor(all.length * 0.99)]), beats: all.length }; };
 }
-export const sums = (h) => ({ world_s: h.now / 1e3, calls: h.calls, longest_call_us: Math.round(h.longest * 1e3), mean_call_us: Math.round(h.spent / h.calls * 1e4) / 10, wrong: h.wrong, ended: h.ended });
+export const sums = (h) => ({ world_s: h.now / 1e3, calls: h.calls, longest_call_us: Math.round(h.longest * 1e3), longest_turn_us: Math.round(h.turn * 1e3), mean_call_us: Math.round(h.spent / h.calls * 1e4) / 10, wrong: h.wrong, ended: h.ended });

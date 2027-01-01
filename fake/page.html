@@ -5,7 +5,10 @@ import { Host, run, webSocket, gaps, sums } from "./host.js";
 import { extra } from "./measure.js";
 // Each way in turn would take minutes, so the two kinds of one way run side by side, and ?way= picks the way.
 const ask = new URLSearchParams(location.search), way = ask.get("way"), speed = Number(ask.get("speed") ?? 1);
-const url = `ws://${location.host}/ws`, result = { way, runs: [], logs: {} };
+const url = `ws://${location.host}/ws`, result = { way, runs: [], logs: {}, hidden_at_start: document.hidden, hidden_changes: 0 };
+document.addEventListener("visibilitychange", () => result.hidden_changes++);
+let heard = 0; // The longest the page spent on one message from a worker.
+const began = performance.now();
 try {
   const bytes = await (await fetch("/out/brainshard.wasm")).arrayBuffer(), script = await (await fetch("script.json")).json(), module = await load(bytes);
   if (way === "extra") result.extra = await extra(module);
@@ -19,7 +22,7 @@ try {
         const w = new Worker("worker.js", { type: "module" });
         ({ log, sums: s } = await new Promise((done, fail) => {
           w.onerror = (e) => fail(new Error(e.message));
-          w.onmessage = ({ data: m }) => { if (m.up) w.postMessage({ bytes, mode, script, name, url, speed }); else if (m.outs) told += m.outs.length; else if (m.error) fail(new Error(m.error)); else done(m); };
+          w.onmessage = (e) => { const t = performance.now(), m = e.data; if (m.up) w.postMessage({ bytes, mode, script, name, url, speed }); else if (m.outs) told += m.outs.length; else if (m.error) fail(new Error(m.error)); else done(m); heard = Math.max(heard, performance.now() - t); };
         }));
       } else {
         const h = new Host(module, mode, script, name, (o) => { told += o.length; });
@@ -32,6 +35,7 @@ try {
     result.gaps = stop();
   }
 } catch (e) { result.error = String(e.stack ?? e); }
+result.wall_ms = Math.round(performance.now() - began); result.longest_message_us = Math.round(heard * 1e3);
 result.hidden = document.hidden; result.isolated = crossOriginIsolated;
 document.getElementById("p").textContent = JSON.stringify(result, null, 1);
 await fetch("/result?" + way, { method: "POST", body: JSON.stringify(result) });
