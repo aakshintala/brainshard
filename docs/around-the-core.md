@@ -47,7 +47,7 @@ Three words used below:
 
 If one of these is wrong, part of the above changes.
 
-1. Blood can produce a library that is small and dependable on every platform we name. Android is the least certain.
+1. Blood can produce a library that is small and dependable on every platform we name. Android waits until Blood supports it.
 2. One design can serve all three ways of waiting. This has not been built or measured.
 3. models.dev stays open, accurate enough and in a format we can rely on.
 4. Checking what a script could do before it runs will reduce the need for a reviewer model. This is untested.

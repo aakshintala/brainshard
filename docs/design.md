@@ -232,12 +232,16 @@ One native library and one WASM build, each complete. Developers use bindings th
 | Web page, in Chrome and Safari | Builds for it | Every change |
 | Windows x86-64 | Experimental | Every change; failures don't block at first |
 | iOS | Builds for it | In the simulator, once the loop runs |
-| Android arm64 | Builds for it, but not as a static library | In the emulator, once the loop runs |
+| Android arm64 | Builds for it, but not as a static library | Waits for Blood |
 | Windows arm64 | Builds for it only | Later |
+
+Android waits until Blood can build a library that an Android app can include. We build no workaround.
 
 Brainshard follows each Blood release. The version in use is written in the repo.
 
 ## Proving it
+
+Throwaway experiments come before the real core. Each one answers a question that is still open, and the answer goes into this document. The first is one small live core that runs both a conversation and a game. Their code is never merged: it is deleted at the end, and the real core is written fresh. The open questions are tracked on [the map](https://github.com/brainshards/brainshard/issues/4).
 
 Three small example programs, outside the library, are built alongside it: a coding agent without a screen, an agent in a web page, and a live agent that uses a computer. If one of them needs a change to the core that serves only that program, the design is wrong.
 
@@ -245,7 +249,6 @@ Five more programs test that the kit fits into any host. They are listed in [aro
 
 ## Open
 
-- **How an Android app includes the library,** given that Blood builds no static library for it. This is the biggest risk to running anywhere, so it is tried early.
 - **World models.** They should fit the live kind, but nobody has tried one here.
 - **What each Blood release costs to follow.**
 
