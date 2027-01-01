@@ -1,0 +1,140 @@
+/// Reading what the two services send.
+namespace brainshard
+
+pub fn dig(v: std.json.Value, path: str) -> std.json.Value {
+    let at = v.clone()
+    for k in path.split(".") {
+        at = try { if k == "0" { at.at(0)? } else { at.get(k)? } } catch { NotFound { .. } => return .Null }
+    }
+    at
+}
+pub fn txt(v: std.json.Value, path: str) -> str { dig(v, path).as_str() ?? "" }
+pub fn num(v: std.json.Value, path: str) -> u64 { dig(v, path).as_u64() ?? 0 }
+pub fn has(v: std.json.Value, path: str) -> bool { !dig(v, path).is_null() }
+
+/// Both send 24 kHz, 16 bits, one channel.
+fn ms_of(bytes: u64) -> u64 { bytes / 48 }
+
+fn Core.on_message(mut c: Core, text: str) {
+    let v = try { std.json.Value.parse(text)? } catch { std.json.Bad { .. } => return }
+    match c.kind { .OpenAI => c.openai(v), .Gemini => c.gemini(v) }
+}
+
+fn Core.begin(mut c: Core, ext: str, continues: u64) -> u64 {
+    let n = c.id()
+    c.making = n
+    c.asked_reply = false
+    c.ignore = false
+    let _ = c.note(.ReplyBegan { reply: n, continues })
+    c.replies.push(Reply { n, ext: ext.clone() })
+    n
+}
+fn Core.part(mut c: Core, item: str) -> Option<(u64, u64)> {
+    let n = c.making
+    let .Some(i) = c.find_reply(n) else { return .None }
+    if c.replies[i].parts.find_index { p => p.item == item } is .Some(j) { return .Some((i, j)) }
+    c.replies[i].parts.push(Part { item: item.clone() })
+    .Some((i, c.replies[i].parts.len() - 1))
+}
+fn Core.sound(mut c: Core, item: str, bytes: u64) {
+    let .Some(at) = c.part(item) else { return }
+    // Cut, or being cut: more sound must not reach the speaker.
+    if !c.replies[at.0].cut.is_empty() || !c.stopping.is_empty() { return }
+    let ms = ms_of(bytes)
+    if ms == 0 { return }
+    c.replies[at.0].parts[at.1].ms += ms
+    let reply = c.making
+    c.emit(.Play { reply, ms })
+}
+fn Core.words(mut c: Core, item: str, s: str) {
+    if c.part(item) is .Some(at) { c.replies[at.0].parts[at.1].text.push(s) }
+}
+fn Core.person_starts(mut c: Core) {
+    c.untouched = false
+    c.speaking = true
+    c.person = c.id()
+    let turn = c.person
+    let _ = c.note(.PersonBegan { turn })
+}
+
+fn Core.openai(mut c: Core, v: std.json.Value) {
+    match txt(v, "type") {
+        "session.updated" => c.on_ready(),
+        "input_audio_buffer.speech_started" => { c.person_starts(); c.stop_sound("person") }
+        "input_audio_buffer.speech_stopped" => { c.speaking = false }
+        "conversation.item.input_audio_transcription.completed" => {
+            let turn = c.person
+            let _ = c.note(.PersonSaid { turn, text: txt(v, "transcript") })
+        }
+        "response.created" => { let _ = c.begin(txt(v, "response.id"), 0) }
+        "response.output_audio.delta" => c.sound(txt(v, "item_id"), num(v, "delta.audio_bytes")),
+        "response.output_audio_transcript.delta" => c.words(txt(v, "item_id"), txt(v, "delta")),
+        "response.function_call_arguments.done" => c.on_call(txt(v, "call_id"), txt(v, "name"), txt(v, "arguments")),
+        "response.done" => {
+            let n = c.making
+            if n == 0 { return }
+            let why = txt(v, "response.status_details.reason")
+            let how = txt(v, "response.status")
+            // The service can know about an interruption first.
+            if how == "cancelled" && why == "turn_detected" { c.stop_sound("person") }
+            let _ = c.note(.Used { reply: n, input: num(v, "response.usage.input_tokens"), output: num(v, "response.usage.output_tokens"), known: has(v, "response.usage") })
+            c.made(n, if why.is_empty() { how } else { "$how: $why" })
+        }
+        "error" => {
+            if txt(v, "error.code") == "conversation_already_has_active_response" { c.asked_reply = false; c.want_reply = true }
+        }
+        _ => {}
+    }
+}
+
+fn Core.gemini(mut c: Core, v: std.json.Value) {
+    if has(v, "setupComplete") { c.on_ready() }
+    if has(v, "sessionResumptionUpdate.newHandle") {
+        c.handle = txt(v, "sessionResumptionUpdate.newHandle")
+        let handle = c.handle.clone()
+        let _ = c.note(.Handle { handle })
+    }
+    match txt(v, "voiceActivity.type") {
+        "ACTIVITY_START" => c.person_starts(),
+        "ACTIVITY_END" => { c.speaking = false }
+        _ => {}
+    }
+    if has(v, "serverContent.inputTranscription.text") {
+        if c.person == 0 { c.person_starts() }
+        let turn = c.person
+        let _ = c.note(.PersonSaid { turn, text: txt(v, "serverContent.inputTranscription.text") })
+    }
+    let bytes = num(v, "serverContent.modelTurn.parts.0.inlineData.data.audio_bytes")
+    let said = txt(v, "serverContent.outputTranscription.text")
+    if (bytes > 0 || !said.is_empty()) && c.making == 0 {
+        // Nobody asked for this one: it is the cut-off reply, carried on by the service.
+        let from = if c.untouched && c.resumed { c.lost } else { 0 }
+        c.lost = 0
+        let _ = c.begin("", from)
+    }
+    if !said.is_empty() { c.words("g", said) }
+    if bytes > 0 { c.sound("g", bytes) }
+    if has(v, "toolCall.functionCalls.0") {
+        c.on_call(txt(v, "toolCall.functionCalls.0.id"), txt(v, "toolCall.functionCalls.0.name"), dig(v, "toolCall.functionCalls.0.args").encode())
+    }
+    let gone = txt(v, "toolCallCancellation.ids.0")
+    if !gone.is_empty() {
+        if c.calls.find_index { k => k.ext == gone && !k.done } is .Some(i) {
+            c.calls[i].done = true
+            let n = c.calls[i].n
+            c.emit(.CancelRun(n))
+            let _ = c.note(.Returned { call: n, how: "cancelled by the service", json: "null", when: .Silent })
+        }
+    }
+    if has(v, "serverContent.interrupted") {
+        // It does not say why. The core knows what it sent last; a person is the other choice.
+        let why = if c.speaking { "person" } else { "app or result" }
+        c.stop_sound(why)
+    }
+    if has(v, "serverContent.turnComplete") {
+        let n = c.making
+        if has(v, "usageMetadata") { let _ = c.note(.Used { reply: n, input: num(v, "usageMetadata.promptTokenCount"), output: num(v, "usageMetadata.responseTokenCount"), known: true }) }
+        if n != 0 { c.made(n, if c.stopping.is_empty() && !c.ignore { "completed" } else { "cancelled" }) }
+        c.ignore = false
+    }
+}
