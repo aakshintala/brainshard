@@ -64,6 +64,18 @@ The core has no clock, file, network or thread. The *host* (the kit, or the app 
 
 Each is a first-class interface. Work that takes minutes runs as a job: the core records its id, waits without running, and checks on it later or is told that it has finished. Video usually works this way, and images and transcripts sometimes do, so each call says whether it is a job. Services delete results, some within an hour, so the core also records when a result must be collected by, if the service says.
 
+### One call
+
+- One interface covers text, images, speech in both directions and video. What differs between kinds of model stays in the part that speaks each service's protocol.
+- One call can take several requests: upload a file, start, look up, check, cancel and collect. The host sends each request at most once.
+- The app or the host gives each call a name that is unique to the account, because the core has no source of random numbers. It is the key or the id of our own in rule 5. Where a service reports back to a web address, the address can hold the name. A start whose reply was lost can then still be matched to its job.
+- **A call ends as done, failed, cancelled, lost or unknown.** *Lost* means that the result was made, and can no longer be had. *Unknown* means that nobody here knows whether it was made or paid for.
+- A call that is not a job can't be asked about later. If its reply is cut off by a crash or a lost connection, its outcome is unknown.
+- **Cancelling is a request.** It can be refused, come too late, or still cost money. Only what the service then says about the job ends the call. Some services delete a finished job when asked to cancel it, which can destroy a result that was paid for.
+- **The ending and the cost are separate entries.** The cost can come after the result, and a failure can cost money. Until the service gives a figure, the cost is an estimate or unknown, never zero. When nothing was started, the ending is logged before the cost of zero. The other way round, a crash between the two could start a job whose cost already reads zero.
+- After a crash, the log holds all but the last stretch of a text, and the id of each sound or preview. Progress is not logged. The host stores large content safely before it tells the core about it.
+- A link to a result can expire while the job is still there. The core then asks for a new one.
+
 ### One round of turn-taking
 
 `step` runs one round and returns control to the app, which an interactive app needs. `send` repeats `step` until the work is done. The fixed rules live inside the step, so both keep them.
@@ -131,12 +143,12 @@ Spending is policy. Before each model call the core asks, and obeys "no", "wait"
 
 Replies that a live service starts by itself are not approved one by one. The core asks before the session opens, and a limit that came with that yes covers the whole session. When the reported usage reaches the limit, the core closes the session. Reports arrive after the fact, so a session can go somewhat over. A limit in seconds needs no report: the core asks the host to say when the time is up. No experiment has tried this yet.
 
-The ready-made policy holds the prices and the budget. It refuses, with a helpful message, when a money limit is set and the price is unknown. One policy given to several agents is one shared budget, so it sets money aside when it says yes. A budget that runs out during a reply lets the reply finish, unless the app chose the strict setting.
+The ready-made policy holds the prices and the budget. It refuses, with a helpful message, when a money limit is set and the price is unknown. One policy given to several agents is one shared budget, so it sets money aside when it says yes. When a call's cost stays unknown, it keeps that money set aside, so a run of unknown costs cannot pass the budget unseen. A budget that runs out during a reply lets the reply finish, unless the app chose the strict setting.
 
 ## The log
 
 - **It is the full record,** and it is only ever added to. What the model is sent is a separate *view* of it.
-- **It holds the reasons too:** policy answers, retries, failures, swaps, cache misses, and what the app added. A run can be explained from its log alone, with no second recording.
+- **It holds the reasons too:** policy answers, retries, failures, swaps, cache misses, and what the app added. A run can be explained from its log alone, with no second recording. The exception is a game whose app doesn't store its states, because the log holds only their numbers.
 - **Each entry is one piece of JSON with an id.** The core hands entries out in order and does not compress them. The app may do what it likes with them.
 - **It is self-contained.** It refers to no shared file for instructions or function lists.
 - **The format version is written once, at the top,** and again only if a newer Brainshard carries on an old log. The core must be able to read old logs, because it rebuilds from them.
@@ -201,9 +213,9 @@ Each rule needs a test. The first four also need a property test over random ord
 
 1. **Save first.** Nothing with an outside effect starts until the entry that leads to it is saved: functions, jobs, model calls and opening a live session. For model calls this adds one save to each call; that cost has to be measured.
 2. **Never repeat a function by surprise.** If a crash leaves a call without a result, its outcome is recorded as unknown and the model is told. The core runs it again only if it is marked safe to repeat.
-3. **Every turn ends,** as done, cancelled, failed or unknown, even when the host cannot do what it was asked. If a save fails, the turn ends as failed: the app is told, and nothing that waits on that save starts. That ending is not in the log, because the store could not take it; a rebuild finds the turn still open and carries on under rules 2, 4 and 5.
+3. **Every turn ends,** as done, cancelled, failed or unknown, even when the host cannot do what it was asked. A single call can also end as lost. If a save fails, the turn ends as failed: the app is told, and nothing that waits on that save starts. A single call ends as unknown instead if its request had already been sent. That ending is not in the log, because the store could not take it; a rebuild finds the turn still open and carries on under rules 2, 4 and 5.
 4. **Any start of the log is a valid state.** Rebuilding from the first *n* entries gives an agent that can carry on, for every *n*.
-5. **Never pay for a job twice when it can be avoided.** The intent is saved before a job starts, and its id as soon as it is known. After a restart the core checks on that job. If the id was never saved, the core looks the job up by an id of our own, where the provider allows that. If it can't, the job starts again only when the provider treats the same key as the same job and the key is still valid. Otherwise its outcome is unknown. The host never resends a start by itself.
+5. **Never pay for a job twice when it can be avoided.** The intent is saved before a job starts, and its id as soon as it is known. After a restart the core checks on that job. If the id was never saved, the core looks the job up by an id of our own, where the provider allows that. Finding nothing proves little, because the start may still be on its way: the job starts again only if the provider refuses a name that was used before. If the core can't look the job up, it starts again only when the provider treats the same key as the same job and the key is still valid. The core checks that after the save, just before sending, and doesn't trust a key if the clock has gone back. Otherwise its outcome is unknown. A call that the app has cancelled is never started again. The host never resends a start by itself.
 6. **Every function call gets a result,** in the view and in the log, including calls that were refused, cancelled or cut off.
 7. **A "no" is obeyed,** and so is a limit that came with a "yes".
 
