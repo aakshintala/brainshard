@@ -7,7 +7,13 @@ namespace brainshard
 /// What the app wants done with a function's late result.
 @derive(Copy, Eq, std.Json) pub enum When { Idle, Interrupt, Silent }
 
-@derive(Eq) pub struct Tool { name: str, safe: bool = false }
+/// `about` and `schema` (JSON Schema, as JSON text) are for a real service. A made-up one needs neither.
+@derive(Eq) pub struct Tool { name: str, safe: bool = false, about: str = "", schema: str = "" }
+
+/// What a real service is told when a session opens. Without it, only the bare message that made-up services take.
+/// `most` is the output limit of one reply and `keep` the most the service may reread for one, both in tokens: together
+/// they bound what one reply can cost. 0 is no limit.
+pub struct Setup { instructions: str = "", voice: str = "", hear: str = "", effort: str = "", most: u64 = 0, keep: u64 = 0, silence_ms: u64 = 500 }
 
 pub enum In {
     Open,
@@ -122,6 +128,7 @@ pub struct Turn { n: u64, item: str }
 pub struct Core {
     kind: Kind,
     tools: Vec<Tool>,
+    setup: Option<Setup> = .None,
     /// The log, when nobody else keeps it. Empty when `joined`.
     log: Vec<Rec> = [],
     /// Part of a program with one log for everything. The log is then the host's, the policy is asked,
@@ -163,6 +170,8 @@ pub struct Core {
     broken: bool = false,
     want_reply: bool = false,
     asked_reply: bool = false,
+    /// Counts our requests for a reply, so that an error can name the one it is about.
+    asks: u64 = 0,
     calls: Vec<Call> = [],
     person: u64 = 0,
     turns: Vec<Turn> = [],
@@ -332,7 +341,7 @@ fn Core.on_connected(mut c: Core) {
     // Opening is saved already, or there would be no connection. These need no further save.
     if c.play.mode != .Talk { c.emit(.Send { conn: n, text: "{\"setup\":{}}" }); return }
     match c.kind {
-        .OpenAI => c.emit(.Send { conn: n, text: "{\"type\":\"session.update\",\"session\":{\"type\":\"realtime\"}}" }),
+        .OpenAI => c.emit(.Send { conn: n, text: if c.setup is .Some(s) { openai_setup(s, c.tools) } else { "{\"type\":\"session.update\",\"session\":{\"type\":\"realtime\"}}" } }),
         .Gemini => {
             let r = if c.handle.is_empty() { "{}" } else { "{\"handle\":${q(c.handle)}}" }
             c.emit(.Send { conn: n, text: "{\"setup\":{\"sessionResumption\":$r}}" })
@@ -663,7 +672,8 @@ fn Core.maybe_ask(mut c: Core) {
     c.want_reply = false
     c.asked_reply = true
     c.untouched = false
-    c.send(match c.kind { .OpenAI => "{\"type\":\"response.create\"}", .Gemini => "{\"clientContent\":{\"turnComplete\":true}}" })
+    c.asks += 1
+    c.send(match c.kind { .OpenAI => if c.setup is .Some(_) { "{\"type\":\"response.create\",\"event_id\":\"ask_${c.asks}\"}" } else { "{\"type\":\"response.create\"}" }, .Gemini => "{\"clientContent\":{\"turnComplete\":true}}" })
 }
 
 fn Core.close(mut c: Core, why: str) {

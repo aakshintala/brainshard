@@ -68,6 +68,19 @@ pub fn odd_fields(v: std.json.Value, want: str) -> str {
     }
     ""
 }
+fn limit_text(n: u64) -> str { if n == 0 { "\"inf\"" } else { "$n" } }
+/// Everything a session is set up with, in OpenAI's words. Sound is 24 kHz, 16 bits, one channel, both ways.
+/// The service notices by itself when a person starts and stops, and then starts or stops its reply.
+pub fn openai_setup(s: Setup, tools: Vec<Tool>) -> str {
+    let all: Vec<str> = []
+    for t in tools { all.push("{\"type\":\"function\",\"name\":${q(t.name)},\"description\":${q(t.about)},\"parameters\":${if t.schema.is_empty() { "{\"type\":\"object\",\"properties\":{}}" } else { t.schema }}}") }
+    let sound = "{\"type\":\"audio/pcm\",\"rate\":24000}"
+    let hear = if s.hear.is_empty() { "null" } else { "{\"model\":${q(s.hear)}}" }
+    let effort = if s.effort.is_empty() { "" } else { ",\"reasoning\":{\"effort\":${q(s.effort)}}" }
+    let keep = if s.keep == 0 { "" } else { ",\"truncation\":{\"type\":\"retention_ratio\",\"retention_ratio\":0.8,\"token_limits\":{\"post_instructions\":${s.keep}}}" }
+    let turns = "{\"type\":\"server_vad\",\"threshold\":0.5,\"prefix_padding_ms\":300,\"silence_duration_ms\":${s.silence_ms},\"create_response\":true,\"interrupt_response\":true}"
+    "{\"type\":\"session.update\",\"session\":{\"type\":\"realtime\",\"instructions\":${q(s.instructions)},\"output_modalities\":[\"audio\"],\"max_output_tokens\":${limit_text(s.most)}$effort$keep,\"tools\":[${std.text.join(all, ",")}],\"tool_choice\":\"auto\",\"audio\":{\"input\":{\"format\":$sound,\"turn_detection\":$turns,\"transcription\":$hear},\"output\":{\"format\":$sound,\"voice\":${q(s.voice)}}}}}"
+}
 fn odd_openai(v: std.json.Value) -> str {
     match txt(v, "type") {
         "input_audio_buffer.speech_started" => odd_fields(v, "item_id:!word"),
@@ -79,7 +92,8 @@ fn odd_openai(v: std.json.Value) -> str {
         "error" => "the service says: ${start_of(txt(v, "error.code"))}",
         "session.updated" | "input_audio_buffer.speech_stopped" | "response.created" => "",
         // Known, and of no use here.
-        "session.created" | "rate_limits.updated" | "input_audio_buffer.committed" | "conversation.item.added" | "conversation.item.done"
+        "conversation.item.input_audio_transcription.failed" => "nobody could write down what the person said: ${start_of(txt(v, "error.code"))}",
+        "session.created" | "conversation.created" | "input_audio_buffer.cleared" | "input_audio_buffer.timeout_triggered" | "conversation.item.created" | "conversation.item.deleted" | "rate_limits.updated" | "input_audio_buffer.committed" | "conversation.item.added" | "conversation.item.done"
         | "conversation.item.truncated" | "conversation.item.input_audio_transcription.delta" | "response.output_item.added" | "response.output_item.done"
         | "response.content_part.added" | "response.content_part.done" | "response.output_audio.done" | "response.output_audio_transcript.done"
         | "response.function_call_arguments.delta" => "",
@@ -187,13 +201,16 @@ fn Core.openai(mut c: Core, v: std.json.Value) {
             let why = txt(v, "response.status_details.reason")
             let how = txt(v, "response.status")
             if how.is_empty() { how = "unreadable" }
+            if why.is_empty() { why = txt(v, "response.status_details.error.code") }
             // The service can know about an interruption first.
             if how == "cancelled" && why == "turn_detected" { c.stop_sound("person") }
             let _ = c.note(.Used { reply: n, input: tokens(v, "response.usage.input_tokens"), output: tokens(v, "response.usage.output_tokens"), known: has(v, "response.usage") })
             c.made(n, if why.is_empty() { how } else { "$how: $why" })
         }
         "error" => {
+            // It is asked for again when the running one is done. Any other fault in our request would only come again.
             if txt(v, "error.code") == "conversation_already_has_active_response" { c.asked_reply = false; c.want_reply = true }
+            else if txt(v, "error.event_id") == "ask_${c.asks}" { c.asked_reply = false }
         }
         _ => {}
     }

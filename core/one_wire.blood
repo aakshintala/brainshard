@@ -3,12 +3,14 @@
 /// the names of a stream's messages.
 namespace brainshard.one
 
-@derive(Copy, Eq, std.Json) pub enum Service { Plain, Runway, Fal, Kling, Bedrock, Gemini, Luma, Deepgram, Transcribe }
+@derive(Copy, Eq, std.Json) pub enum Service { Plain, Runway, Fal, Kling, Bedrock, Gemini, Luma, Deepgram, Transcribe, OpenAI }
 @derive(Copy, Eq, std.Json) pub enum Want { Text, Picture, Speech, Words, Clip }
 
 /// What the app asks for. `file` is large content the host already holds, or 0.
 /// `job` and `stream` are the app's choice where the service offers one.
-@derive(Eq, std.Json) pub struct Ask { service: Service, want: Want, text: str = "", file: u64 = 0, job: bool = false, stream: bool = false }
+@derive(Eq, std.Json) pub struct Ask { service: Service, want: Want, text: str = "", file: u64 = 0, job: bool = false, stream: bool = false,
+    /// For a real service: which model, and fields only it has, as the inside of a JSON object.
+    @std.Json(omit_empty) model: Option<str> = .None, @std.Json(omit_empty) extra: Option<str> = .None }
 
 /// What can be relied on for this one call. It follows from the service and the ask, not from the kind of model.
 @derive(Copy, Eq) pub struct Way {
@@ -34,7 +36,7 @@ pub const HOUR: u64 = 3600000
 /// None: the service cannot do this, so nothing is sent.
 pub fn way_of(a: Ask) -> Option<Way> {
     let w = match a.service {
-        .Plain => Way { job: false },
+        .Plain | .OpenAI => Way { job: false },
         .Runway => Way { job: true, poll_ms: 5000, cancel: true, costs: true, upload: true },
         .Fal => Way { job: true, poll_ms: 2000, push_ms: HOUR, cancel: true },
         .Kling => Way { job: true, poll_ms: 5000, find: true },
@@ -46,6 +48,7 @@ pub fn way_of(a: Ask) -> Option<Way> {
     }
     let fits = match a.service {
         .Plain => a.want != .Clip,
+        .OpenAI => a.want == .Picture,
         .Deepgram | .Transcribe => a.want == .Words,
         .Gemini => a.want != .Words,
         _ => a.want == .Clip || a.want == .Picture,
@@ -60,12 +63,20 @@ pub fn way_of(a: Ask) -> Option<Way> {
 fn take_of(a: Ask, s: Step) -> str {
     match s {
         .Collect => "*",
+        .Start if a.service == .OpenAI => "data.0.b64_json",
         .Start | .Check => if a.want == .Speech && s == .Start && !a.job { "*" } else if a.want == .Picture || a.want == .Clip { "output.b64" } else { "" },
         _ => "",
     }
 }
 
+/// Where a call that is answered at once goes, below the service's own address.
+fn answer_path(a: Ask) -> str { if a.service == .OpenAI { "images/generations" } else { "answers" } }
+
 fn start_body(a: Ask, name: str, file: str) -> str {
+    if a.service == .OpenAI {
+        let extra = a.extra ?? ""
+        return "{\"model\":${brainshard.q(a.model ?? "")},\"prompt\":${brainshard.q(a.text)},\"n\":1${if extra.is_empty() { "" } else { ",$extra" }}}"
+    }
     let extra = match a.service {
         .Kling => ",\"external_task_id\":${brainshard.q(name)}",
         .Bedrock => ",\"clientRequestToken\":${brainshard.q(name)}",
@@ -94,6 +105,8 @@ pub struct News {
     /// The service deletes the result at this time. 0: it does not say.
     by: u64 = 0,
     cost: Option<u64> = .None, estimate: Option<u64> = .None,
+    /// Tokens in and out, from a service that gives no price.
+    used: Option<(u64, u64)> = .None,
     /// What made no sense in it.
     odd: str = "",
 }
@@ -113,7 +126,7 @@ fn read_job(a: Ask, v: std.json.Value) -> News {
         .Luma => ("id", "state", "assets.url", "failure_reason"),
         .Deepgram => ("request_id", "status", "", "err_msg"),
         .Transcribe => ("name", "status", "TranscriptFileUri", "FailureReason"),
-        .Plain => ("id", "status", "url", "error"),
+        .Plain | .OpenAI => ("id", "status", "url", "error"),
     }
     n.job = brainshard.txt(v, id)
     n.why = brainshard.txt(v, error)
@@ -144,6 +157,7 @@ fn read_job(a: Ask, v: std.json.Value) -> News {
 
 /// One message of a stream, or the whole reply to a blocking call.
 fn read_answer(a: Ask, v: std.json.Value) -> News {
+    if a.service == .OpenAI { return read_openai(v) }
     let n = News { cost: maybe(v, "usage.cost"), odd: brainshard.odd_fields(v, "type:!word usage:object usage.cost:count delta:text code:text text:text") }
     match brainshard.txt(v, "type") {
         "response.output_text.delta" | "transcript.text.delta" => n.pieces.push(.Text(brainshard.txt(v, "delta"))),
@@ -158,5 +172,20 @@ fn read_answer(a: Ask, v: std.json.Value) -> News {
         }
         _ => if n.odd.is_empty() { n.odd = "no known type" }
     }
+    n
+}
+
+/// A picture from OpenAI, or its word on why there is none.
+fn read_openai(v: std.json.Value) -> News {
+    let n = News { odd: brainshard.odd_fields(v, "data:list error:object error.code:text error.message:text usage:object usage.input_tokens:count usage.output_tokens:count") }
+    if brainshard.has(v, "usage.output_tokens") { n.used = .Some((brainshard.tokens(v, "usage.input_tokens"), brainshard.tokens(v, "usage.output_tokens"))) }
+    if brainshard.has(v, "error") {
+        n.state = .Failed
+        let code = brainshard.txt(v, "error.code")
+        n.why = if code.is_empty() { brainshard.txt(v, "error.type") } else { code }
+        return n
+    }
+    for d in brainshard.each(v, "data") { let blob = brainshard.num(d, "b64_json.blob"); if blob != 0 { n.items.push(Item { blob }) } }
+    if n.items.is_empty() { n.odd = "no picture in it" } else { n.state = .Made }
     n
 }

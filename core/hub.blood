@@ -18,7 +18,7 @@ namespace brainshard.hub
 @derive(Copy, Eq) pub enum Does { App, Job, Agent, Stop }
 /// `news`: the call returns at once, and the outcome comes later as news. Otherwise it is the call's result.
 /// `ends`: the work is cancelled when the conversation closes or the service takes the call back.
-pub struct Tool { name: str, safe: bool = false, does: Does = .App, service: brainshard.one.Service = .Runway, want: brainshard.one.Want = .Clip, news: bool = false, ends: bool = false }
+pub struct Tool { name: str, safe: bool = false, does: Does = .App, service: brainshard.one.Service = .Runway, want: brainshard.one.Want = .Clip, news: bool = false, ends: bool = false, about: str = "", schema: str = "", model: str = "", extra: str = "" }
 
 pub struct Work {
     call: u64, tool: u64,
@@ -52,7 +52,7 @@ pub enum Out {
 }
 
 pub struct Hub {
-    name: str, tools: Vec<Tool>, agent_tools: Vec<brainshard.turns.Tool>,
+    name: str, tools: Vec<Tool>, agent_tools: Vec<brainshard.turns.Tool>, agent_model: brainshard.turns.Model = brainshard.turns.Model { wire: .Plain },
     live: brainshard.Core,
     works: Vec<Work> = [],
     n: u64 = 0, saved: u64 = 0, now: u64 = 0,
@@ -63,11 +63,12 @@ pub struct Hub {
 }
 
 fn q(s: str) -> str { std.json.encode<str>(s) }
+fn maybe(s: str) -> Option<str> { if s.is_empty() { .None } else { .Some(s.clone()) } }
 
 pub fn Hub.new(kind: brainshard.Kind, move name: str, move tools: Vec<Tool>, move agent_tools: Vec<brainshard.turns.Tool>) -> Hub {
     let live: Vec<brainshard.Tool> = []
     // What the core itself starts is looked up by its number, so asking for it again is safe.
-    for t in tools { live.push(brainshard.Tool { name: t.name.clone(), safe: t.safe || t.does != .App }) }
+    for t in tools { live.push(brainshard.Tool { name: t.name.clone(), safe: t.safe || t.does != .App, about: t.about.clone(), schema: t.schema.clone() }) }
     Hub { name, tools, agent_tools, live: brainshard.Core { kind, tools: live, joined: true } }
 }
 
@@ -117,7 +118,7 @@ fn Hub.line(mut h: Hub, line: str) {
         h.works[i].job = .Some(j)
     }
     if e.turns is .Some(r) {
-        let a = std.mem.take(mut h.works[i].agent) ?? brainshard.turns.Agent { tools: h.agent_tools.clone() }
+        let a = std.mem.take(mut h.works[i].agent) ?? brainshard.turns.Agent { tools: h.agent_tools.clone(), model: h.agent_model.clone() }
         a.replay(r, n)
         h.works[i].agent = .Some(a)
     }
@@ -310,9 +311,10 @@ fn Hub.run(mut h: Hub, call: u64, name: str, args: str) {
         if h.tools[t].does == .Job {
             h.works[i].job = .Some(brainshard.one.One { joined: true, n, saved, gate: n })
             let (service, want) = (h.tools[t].service, h.tools[t].want)
-            h.todo.push_back(.Job { of: call, i: .Open { ask: brainshard.one.Ask { service, want, text, job: service != .Plain }, name: "${h.name}-$call" } })
+            let (model, extra) = (maybe(h.tools[t].model), maybe(h.tools[t].extra))
+            h.todo.push_back(.Job { of: call, i: .Open { ask: brainshard.one.Ask { service, want, text, job: service != .Plain && service != .OpenAI, model, extra }, name: "${h.name}-$call" } })
         } else {
-            h.works[i].agent = .Some(brainshard.turns.Agent { tools: h.agent_tools.clone(), n, saved, gate: n })
+            h.works[i].agent = .Some(brainshard.turns.Agent { tools: h.agent_tools.clone(), model: h.agent_model.clone(), n, saved, gate: n })
             h.todo.push_back(.Agent { of: call, i: .Start(text) })
         }
     }

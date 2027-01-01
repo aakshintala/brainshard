@@ -142,7 +142,7 @@ fn Shop.describe(mut s: Shop, now: u64, i: u64) -> str {
         .Luma => "{'id':'$id','state':'${if good { "completed" } else if over { "failed" } else { "queued" }}','usage':{'credits_charged':${if billed { "$charge" } else { "null" }}}${if good { ",'assets':{'url':'$link'}" } else if over { ",'failure_reason':'$bad'" } else { "" }}}",
         .Deepgram => "{'request_id':'$id'${if good { ",'transcript':'words of $id'" } else if over { ",'status':'failed','err_msg':'$bad'" } else { "" }}}",
         .Transcribe => "{'name':'$id','status':'${if good { "COMPLETED" } else if over { "FAILED" } else { "IN_PROGRESS" }}'${if good { ",'TranscriptFileUri':'$link'" } else if over { ",'FailureReason':'$bad'" } else { "" }}}",
-        .Plain => "{}",
+        .Plain | .OpenAI => "{}",
     }
 }
 

@@ -4,7 +4,12 @@
 namespace brainshard.turns
 
 /// `needs` are the arguments that must be there: all the schema this rough core checks.
-pub struct Tool { name: str, safe: bool = false, needs: Vec<str> = [] }
+/// `about` and `schema` (JSON Schema, as JSON text) are for a real model.
+pub struct Tool { name: str, safe: bool = false, needs: Vec<str> = [], about: str = "", schema: str = "" }
+/// Which protocol the model speaks. Plain is that of the made-up one.
+@derive(Copy, Eq) pub enum Wire { Plain, Responses }
+/// The model and what it is told. `most` is the output limit of one reply when the policy gave none.
+pub struct Model { wire: Wire = .Plain, name: str = "", instructions: str = "", effort: str = "", most: u64 = 0 }
 
 pub enum In {
     Start(str),
@@ -40,9 +45,11 @@ pub enum In {
     Task { text: str },
     /// The policy said yes, and the model is about to be called. `limit` is in tokens; 0 is none.
     Asking { ask: u64, limit: u64, why: str },
-    Replied { ask: u64, text: str, calls: Vec<Want>, input: u64, output: u64, known: bool },
+    /// `raw` is the service's own list of what it put out, which goes back to it unchanged.
+    Replied { ask: u64, text: str, calls: Vec<Want>, input: u64, output: u64, known: bool, @std.Json(omit_empty) raw: Option<str> },
     /// `how` is unknown (it may have been paid for), failed, unreadable or not sent.
-    NoReply { ask: u64, how: str, why: str },
+    /// A reply that cannot be used may have been paid for: `used` is its tokens in and out, if it said.
+    NoReply { ask: u64, how: str, why: str, @std.Json(omit_empty) used: Option<Vec<u64>> },
     Approved { call: u64, why: str },
     /// `how` is done, refused, invalid, cancelled or unknown.
     Returned { call: u64, how: str, json: str },
@@ -57,6 +64,7 @@ pub struct Held { after: u64, out: Out }
 
 pub struct Agent {
     tools: Vec<Tool>,
+    model: Model = Model { wire: .Plain },
     n: u64 = 0, saved: u64 = 0, gate: u64 = 0, held: Vec<Held> = [], outs: Vec<Out> = [],
     next: u64 = 1,
     view: Vec<Seen> = [], open: Vec<Open> = [],
@@ -162,6 +170,11 @@ fn Agent.on_model_answer(mut a: Agent, yes: bool, limit: u64, why: str) {
 fn q(s: str) -> str { std.json.encode<str>(s) }
 fn Agent.on_page(mut a: Agent, recs: Vec<Rec>) {
     if recs.len() != a.view.len() { a.no_reply("not sent", "the host gave back other entries"); return }
+    if a.model.wire == .Responses {
+        let ask = a.ask
+        a.outs.push(.Send { ask, body: responses_body(a.model, a.tools, a.limit, recs) })
+        return
+    }
     let messages: str = ""
     for r in recs {
         if !messages.is_empty() { messages.push(",") }
@@ -183,6 +196,7 @@ fn Agent.on_page(mut a: Agent, recs: Vec<Rec>) {
 }
 
 fn Agent.on_reply(mut a: Agent, status: u64, text: str) {
+    if a.model.wire == .Responses { a.on_responses(status, text); return }
     if status < 200 || status >= 300 { a.no_reply("failed", "$status"); return }
     let v = try { std.json.Value.parse(text)? } catch { std.json.Bad { .. } => { a.no_reply("unreadable", "not JSON: ${brainshard.start_of(text)}"); return } }
     let odd = if !v.is_object() { "not an object" } else { brainshard.odd_fields(v, "text:!text calls:!list usage:object usage.input:count usage.output:count") }
@@ -199,7 +213,11 @@ fn Agent.on_reply(mut a: Agent, status: u64, text: str) {
     if !odd.is_empty() { a.no_reply("unreadable", "$odd: ${brainshard.start_of(text)}"); return }
     let ask = a.ask
     let said = brainshard.txt(v, "text")
-    let _ = a.note(.Replied { ask, text: said.clone(), calls: calls.clone(), input: brainshard.num(v, "usage.input"), output: brainshard.num(v, "usage.output"), known: brainshard.has(v, "usage.output") })
+    let _ = a.note(.Replied { ask, text: said.clone(), calls: calls.clone(), input: brainshard.num(v, "usage.input"), output: brainshard.num(v, "usage.output"), known: brainshard.has(v, "usage.output"), raw: .None })
+    a.go_on(said, calls)
+}
+/// The reply is written down. With no calls in it, it is the end.
+fn Agent.go_on(mut a: Agent, said: str, calls: Vec<Want>) {
     if calls.is_empty() { a.end("done", said); return }
     for w in calls {
         let bad = a.check(w)
@@ -213,9 +231,12 @@ fn Agent.check(a: Agent, w: Want) -> str {
     for need in a.tools[t].needs { if !brainshard.has(v, need) { return "the argument $need is missing" } }
     ""
 }
-fn Agent.no_reply(mut a: Agent, how: str, why: str) {
+fn Agent.no_reply(mut a: Agent, how: str, why: str) { a.no_use(how, why, .None, true) }
+/// `again` is false when asking once more would only bring the same.
+fn Agent.no_use(mut a: Agent, how: str, why: str, move used: Option<Vec<u64>>, again: bool) {
     let ask = a.ask
-    let _ = a.note(.NoReply { ask, how: how.clone(), why: why.clone() })
+    let _ = a.note(.NoReply { ask, how: how.clone(), why: why.clone(), used })
+    if !again { a.end("failed", "the model said no: $why"); return }
     if a.fails >= TRIES { a.end("failed", "the model could not be reached: $why"); return }
     let id = a.id()
     a.wait = id
@@ -247,7 +268,7 @@ fn Agent.cancel(mut a: Agent) {
     if a.ask != 0 && a.asking {
         let ask = a.ask
         a.outs.push(.Hangup(ask))
-        let _ = a.note(.NoReply { ask, how: "unknown", why: "cancelled" })
+        let _ = a.note(.NoReply { ask, how: "unknown", why: "cancelled", used: .None })
     }
     a.ask = 0
     a.ended = true
@@ -278,7 +299,7 @@ fn Agent.resume(mut a: Agent) {
     let _ = a.note(.Restarted)
     if a.asking {
         let ask = a.ask
-        let _ = a.note(.NoReply { ask, how: "unknown", why: "the program stopped" })
+        let _ = a.note(.NoReply { ask, how: "unknown", why: "the program stopped", used: .None })
     }
     if a.open.is_empty() { a.ask_model(); return }
     let all: Vec<Open> = []

@@ -5,22 +5,28 @@ namespace embed
 pub struct HubBox { hub: brainshard.hub.Hub, out: str = "" }
 
 /// `does` is app, job, agent or stop. `service` is runway, kling, bedrock, transcribe, fal, luma, gemini or plain.
-@derive(std.Json) pub struct HubTool { name: str, safe: bool = false, does: str = "app", service: str = "runway", want: str = "clip", news: bool = false, ends: bool = false }
-@derive(std.Json) pub struct AgentTool { name: str, safe: bool = false, needs: Vec<str> = [] }
-@derive(std.Json) pub struct Config { kind: str, name: str, tools: Vec<HubTool>, agent_tools: Vec<AgentTool> }
+@derive(std.Json) pub struct HubTool { name: str, safe: bool = false, does: str = "app", service: str = "runway", want: str = "clip", news: bool = false, ends: bool = false, about: str = "", schema: str = "", model: str = "", extra: str = "" }
+@derive(std.Json) pub struct AgentTool { name: str, safe: bool = false, needs: Vec<str> = [], about: str = "", schema: str = "" }
+/// Only for a real service: what the live session and the second agent are set up with. `schema` anywhere is JSON text.
+@derive(std.Json) pub struct LiveSetup { instructions: str, voice: str, hear: str = "", effort: str = "", most: u64 = 0, keep: u64 = 0, silence_ms: u64 = 500 }
+@derive(std.Json) pub struct AgentSetup { model: str, instructions: str, effort: str = "", most: u64 = 0 }
+@derive(std.Json) pub struct Config { kind: str, name: str, tools: Vec<HubTool>, agent_tools: Vec<AgentTool>, live: Option<LiveSetup> = .None, agent: Option<AgentSetup> = .None }
 
 fn hub_of(c: Config) -> Option<brainshard.hub.Hub> {
     let kind: brainshard.Kind = match c.kind { "openai" => .OpenAI, "gemini" => .Gemini, _ => return .None }
     let tools: Vec<brainshard.hub.Tool> = []
     for t in c.tools {
         let does: brainshard.hub.Does = match t.does { "app" => .App, "job" => .Job, "agent" => .Agent, "stop" => .Stop, _ => return .None }
-        let service: brainshard.one.Service = match t.service { "runway" => .Runway, "kling" => .Kling, "bedrock" => .Bedrock, "transcribe" => .Transcribe, "fal" => .Fal, "luma" => .Luma, "gemini" => .Gemini, "plain" => .Plain, _ => return .None }
+        let service: brainshard.one.Service = match t.service { "runway" => .Runway, "kling" => .Kling, "bedrock" => .Bedrock, "transcribe" => .Transcribe, "fal" => .Fal, "luma" => .Luma, "gemini" => .Gemini, "plain" => .Plain, "openai" => .OpenAI, _ => return .None }
         let want: brainshard.one.Want = match t.want { "clip" => .Clip, "picture" => .Picture, "text" => .Text, "words" => .Words, _ => return .None }
-        tools.push(brainshard.hub.Tool { name: t.name.clone(), safe: t.safe, does, service, want, news: t.news, ends: t.ends })
+        tools.push(brainshard.hub.Tool { name: t.name.clone(), safe: t.safe, does, service, want, news: t.news, ends: t.ends, about: t.about.clone(), schema: t.schema.clone(), model: t.model.clone(), extra: t.extra.clone() })
     }
     let agent: Vec<brainshard.turns.Tool> = []
-    for t in c.agent_tools { agent.push(brainshard.turns.Tool { name: t.name.clone(), safe: t.safe, needs: t.needs.clone() }) }
-    .Some(brainshard.hub.Hub.new(kind, c.name.clone(), tools, agent))
+    for t in c.agent_tools { agent.push(brainshard.turns.Tool { name: t.name.clone(), safe: t.safe, needs: t.needs.clone(), about: t.about.clone(), schema: t.schema.clone() }) }
+    let hub = brainshard.hub.Hub.new(kind, c.name.clone(), tools, agent)
+    if c.live is .Some(s) { hub.live.setup = .Some(brainshard.Setup { instructions: s.instructions.clone(), voice: s.voice.clone(), hear: s.hear.clone(), effort: s.effort.clone(), most: s.most, keep: s.keep, silence_ms: s.silence_ms }) }
+    if c.agent is .Some(s) { hub.agent_model = brainshard.turns.Model { wire: .Responses, name: s.model.clone(), instructions: s.instructions.clone(), effort: s.effort.clone(), most: s.most } }
+    .Some(hub)
 }
 
 /// The inputs of the conversation have the numbers they have in `lib.blood`.

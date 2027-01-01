@@ -74,6 +74,8 @@ pub enum In {
     Cost { amount: u64, sure: Sure, last: bool },
     Ended { how: How, why: str },
     Restarted,
+    /// What the service says it took, in tokens. What that costs is for the app to say: the core holds no prices.
+    Used { input: u64, output: u64 },
     /// The policy's yes. Its no is in Ended.
     Allowed { limit: u64, why: str },
     /// A reply, a piece or a notice that made no sense. `text` is how it began.
@@ -206,7 +208,7 @@ fn One.request(mut c: One, step: Step, until: u64) {
     let job = c.job.clone()
     let (verb, url) = match step {
         .Upload => ("POST", "uploads"),
-        .Start => ("POST", if c.way.job { "jobs" } else { "answers" }),
+        .Start => ("POST", if c.way.job { "jobs" } else { answer_path(c.ask) }),
         .Find => ("GET", "jobs?name=${c.name}"),
         .Check | .Told => ("GET", "jobs/$job"),
         .Cancel => if c.ask.service == .Runway { ("DELETE", "jobs/$job") } else { ("PUT", "jobs/$job/cancel") },
@@ -527,6 +529,7 @@ fn One.on_cancel_reply(mut c: One, status: u64, text: str) {
 }
 
 fn One.cost_news(mut c: One, n: News) {
+    if n.used is .Some(u) { c.note(.Used { input: u.0, output: u.1 }) }
     if n.cost is .Some(x) { c.cost_is(x, .Known, true) } else if n.estimate is .Some(x) { if c.sure == .Unknown || c.cost != x { c.cost_is(x, .Estimated, false) } }
 }
 fn One.cost_is(mut c: One, amount: u64, sure: Sure, last: bool) {
@@ -601,7 +604,7 @@ pub fn One.replay(mut c: One, r: Rec) {
             .Got { blob, .. } => { c.got += 1; if !c.blobs.contains(blob) { c.blobs.push(blob) } }
             .Cost { amount, sure, last } => { c.cost = amount; c.sure = sure; c.cost_last = last }
             .Ended { how, why } => { c.ended = true; c.how = how; c.why = why.clone() }
-            .Restarted | .Ignored { .. } => {}
+            .Restarted | .Ignored { .. } | .Used { .. } => {}
             .Allowed { .. } => { c.ok = true }
         }
 }

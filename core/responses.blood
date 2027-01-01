@@ -1,0 +1,75 @@
+/// Throwaway: taking turns with OpenAI's Responses API. Nothing is kept at the service: every request holds the whole task.
+namespace brainshard.turns
+
+fn responses_body(m: Model, tools: Vec<Tool>, limit: u64, recs: Vec<Rec>) -> str {
+    let input: Vec<str> = []
+    // A result names the call by the service's id, which is in the reply before it.
+    let names: Vec<Want> = []
+    for r in recs {
+        match r {
+            .Task { text } => input.push("{\"role\":\"user\",\"content\":${q(text)}}"),
+            .Replied { text, calls, raw, .. } => {
+                for w in calls { names.push(w.clone()) }
+                if raw is .Some(all) { if all.len() > 2 { input.push(all[1..all.len() - 1].clone()) }; continue }
+                if !text.is_empty() { input.push("{\"role\":\"assistant\",\"content\":${q(text)}}") }
+                for w in calls { input.push("{\"type\":\"function_call\",\"call_id\":${q(w.ext)},\"name\":${q(w.name)},\"arguments\":${q(w.args)}}") }
+            }
+            .Returned { call, json, .. } => if names.find_index({ w => w.call == call }) is .Some(i) { input.push("{\"type\":\"function_call_output\",\"call_id\":${q(names[i].ext)},\"output\":${q(json)}}") },
+            _ => {}
+        }
+    }
+    let all: Vec<str> = []
+    for t in tools { all.push("{\"type\":\"function\",\"name\":${q(t.name)},\"description\":${q(t.about)},\"parameters\":${if t.schema.is_empty() { "{\"type\":\"object\",\"properties\":{}}" } else { t.schema }},\"strict\":false}") }
+    let most = if limit != 0 { limit } else { m.most }
+    let cap = if most == 0 { "" } else { ",\"max_output_tokens\":$most" }
+    // Private reasoning has to come back to us to be sent again, because the service keeps nothing.
+    let effort = if m.effort.is_empty() { "" } else if m.effort == "none" { ",\"reasoning\":{\"effort\":\"none\"}" } else { ",\"reasoning\":{\"effort\":${q(m.effort)}},\"include\":[\"reasoning.encrypted_content\"]" }
+    "{\"model\":${q(m.name)},\"store\":false,\"instructions\":${q(m.instructions)}$effort$cap,\"tools\":[${std.text.join(all, ",")}],\"input\":[${std.text.join(input, ",")}]}"
+}
+
+fn Agent.on_responses(mut a: Agent, status: u64, text: str) {
+    let good = status >= 200 && status < 300
+    let v = try { std.json.Value.parse(text)? } catch { std.json.Bad { .. } => { a.no_reply(if good { "unreadable" } else { "failed" }, "$status, not JSON: ${brainshard.start_of(text)}"); return } }
+    if !good {
+        let code = brainshard.txt(v, "error.code")
+        if code.is_empty() { code = brainshard.txt(v, "error.type") }
+        // Too fast, too slow or broken there can pass. A wrong key, a bad field or an empty account cannot.
+        let passes = status >= 500 || status == 408 || status == 409 || (status == 429 && (code == "rate_limit_exceeded" || code == "slow_down" || code.is_empty()))
+        a.no_use("failed", "$status $code", .None, passes)
+        return
+    }
+    let known = brainshard.has(v, "usage.output_tokens")
+    let (input, output) = (brainshard.tokens(v, "usage.input_tokens"), brainshard.tokens(v, "usage.output_tokens"))
+    let used: Option<Vec<u64>> = if known { .Some([input, output]) } else { .None }
+    let odd = if !v.is_object() { "not an object" } else { brainshard.odd_fields(v, "status:!word output:!list usage:object usage.input_tokens:count usage.output_tokens:count") }
+    let state = brainshard.txt(v, "status")
+    if odd.is_empty() && state != "completed" {
+        let why = brainshard.txt(v, "incomplete_details.reason")
+        if why.is_empty() { why = brainshard.txt(v, "error.code") }
+        // Cut short, a call can lack half of its arguments. None of it is acted on.
+        a.no_use("failed", "$state: $why", used, state != "incomplete")
+        return
+    }
+    let said: str = ""
+    let calls: Vec<Want> = []
+    for o in brainshard.each(v, "output") {
+        match brainshard.txt(o, "type") {
+            "message" => for p in brainshard.each(o, "content") { said.push(brainshard.txt(p, if brainshard.txt(p, "type") == "refusal" { "refusal" } else { "text" })) },
+            "function_call" => {
+                let bad = brainshard.odd_fields(o, "call_id:!word name:!word arguments:!text")
+                let ext = brainshard.txt(o, "call_id")
+                if calls.find_index({ w => w.ext == ext }) is .Some(_) { bad = "two calls with one id" }
+                if !bad.is_empty() { odd = bad; break }
+                calls.push(Want { call: a.id(), ext, name: brainshard.txt(o, "name"), args: brainshard.txt(o, "arguments") })
+            }
+            "reasoning" => {}
+            _ => { odd = "an output of no known type: ${brainshard.start_of(brainshard.txt(o, "type"))}"; break }
+        }
+    }
+    if odd.is_empty() && calls.is_empty() && said.is_empty() { odd = "an empty reply" }
+    if !odd.is_empty() { a.no_use("unreadable", "$odd: ${brainshard.start_of(text)}", used, true); return }
+    let ask = a.ask
+    let raw = if brainshard.dig(v, "output") is .Some(x) { x.encode() } else { "[]" }
+    let _ = a.note(.Replied { ask, text: said.clone(), calls: calls.clone(), input, output, known, raw: .Some(raw) })
+    a.go_on(said, calls)
+}
