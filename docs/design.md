@@ -1,0 +1,252 @@
+# Design of the core
+
+This is how the core of Brainshard is meant to work. None of it is built yet. What surrounds it is in [around-the-core.md](around-the-core.md): the *kit*, which is the ready-made parts, and the *bindings*, which make both feel natural in each language.
+
+A statement with no mark is settled, and can still be reopened with a reason. **Proposed** marks what has been suggested but not agreed. "Open" at the end lists what nobody has decided.
+
+## What it is
+
+What SQLite is to data, Brainshard is to agents: a small, dependable library that a program carries inside it. The program (the *app*) gives it a model and some functions. Brainshard calls the model, runs the functions the model asks for, repeats until the work is done, and records everything.
+
+Three tests decide whether the core is right:
+
+1. It can power a coding agent.
+2. It is small enough to embed in a web page.
+3. It is general enough for anything else, such as a game engine or a small computer of the Raspberry Pi class.
+
+### What it is not
+
+- It has no user interface.
+- It does not host models. Whether a model runs on a remote service or on the same machine is the app's concern.
+- It is not a new language. Functions and policies are written in the app's own language.
+- It does not target microcontrollers.
+
+## Who decides
+
+**The app sets the policy. Brainshard enforces it.** The core asks at every point where a decision matters, never makes the decision itself, and holds to the answer.
+
+- With no policy, everything the model asks for runs. Handing the core a function is permission to use it.
+- A policy is a function the app writes. A ready-made one, outside the core, reads a list of rules.
+- Something belongs in the core only if it cannot be built as well outside it.
+
+| In the core | Outside, ready-made and replaceable |
+|---|---|
+| Calling models and speaking their protocols | The list of models, their abilities and prices |
+| Running functions and returning results | Retry rules |
+| Asking the policy and obeying it | Budgets in money, shared or not |
+| Order and content of the log | Where the log is stored |
+| Swapping a stretch of the conversation | When to shorten, and what the replacement says |
+| Placing cache markers | Which entries are temporary, and other caching rules |
+| Stopping, waiting, resuming | Waking up, and groups of agents |
+
+## Shape: a state machine
+
+The core has no clock, file, network or thread. The *host* (the kit, or the app itself) hands it one input, and it returns a list of requests and events.
+
+```text
+          inputs: message, model bytes, function result, "saved", policy answer, "the time is now"
+  host  ------------------------------------------------------------------------------------>  core
+        <------------------------------------------------------------------------------------
+          requests: save, fetch entries, send to model, run function, ask policy, wait until
+          events: turn started, text arrived, function finished, usage, turn ended
+```
+
+- **Requests carry an id,** and the answer names it. A late answer to a request that was cancelled, or made before a restart, is ignored.
+- **There are no callbacks into the app.** A new question for the app is one more kind of request through the same door.
+- **The core builds each model request and reads each reply.** The host only moves the bytes. In a web page the browser does the encryption; native programs start with Mbed TLS, client only.
+- **The compiler checks the boundary.** The package declares `caps: []`, so using a host service is a compile error. `std.perf.now_ns()` and `dbg()` get past that check, so a lint of our own has to ban them.
+
+## Three ways in
+
+1. **One call.** One request to one model, with no loop: text, image, video, speech to text, text to speech.
+2. **Taking turns.** Model calls repeated, with functions in between.
+3. **Live.** Input and output flow at once.
+
+Each is a first-class interface. A model that takes minutes (video, for example) runs as a job: the core records its id, waits without running, and checks on it later.
+
+### One round of turn-taking
+
+`step` runs one round and returns control to the app, which an interactive app needs. `send` repeats `step` until the work is done. The fixed rules live inside the step, so both keep them.
+
+1. Ask the app whether it wants to add anything. The app keeps its own queues, and decides what goes in and when.
+2. Ask the policy whether this model call may go ahead.
+3. Fetch the entries, build the request and send it.
+4. Read the reply. Check each function call: the function exists, and the arguments match its schema.
+5. Ask the policy about every call, then run the approved ones side by side.
+6. Return every result to the model in the order the calls were made.
+
+A reply with no function call would end the turn. **Proposed:** before it ends, the core asks once more for anything to add, and asks the policy whether to accept "done".
+
+### Live
+
+- Sound goes straight between the model and the device, past the core but not past the host. The host can copy it to the store on its way; the log then points to it, with timing.
+- When someone interrupts, the log keeps what was played, not everything that was generated.
+- A slow function runs beside the conversation and does not silence it.
+- Usage arrives as a continuous stream. The app can say "stop now" at any time.
+
+## The policy
+
+The core asks:
+
+- before each model call, retries included;
+- before each function runs;
+
+**Proposed**, in the same form:
+
+- before a result, or news from outside, reaches the model;
+- when something fails: try again, wait, switch model or give up;
+- on resume, when a function's result is unknown;
+- when the model says it is done.
+
+The answer to a function call is yes, no or wait. **Proposed:** "wait" parks the question under a number that is part of the saved state, so the answer can come minutes later or after a restart.
+
+### Functions
+
+A function has a name, a description, a JSON Schema for its input, an optional timeout, and the code to run. It may also declare:
+
+- **Effects,** as a list or as a small function of the arguments. The core knows no effect names; it carries them, remembers them and shows them to the policy.
+- **Safe to repeat.** The default is no. A function whose result is unknown is run again by the core only if it is marked safe.
+
+**Proposed,** for short scripts written by the model, which the kit runs:
+
+- **A function can say which of its inputs must be visible before a script runs.** The policy can check the others while the script runs.
+- **A call made by a script is still a function call.** The core asks the policy about it and logs it with its result. The result goes to the script, and the model sees only what the script returns. This is the one exception to rule 6 below.
+
+**Proposed:** a result can carry effects too, such as "this came from an untrusted page"; and if working out a call's effects fails, the call does not run.
+
+### Spending
+
+Spending is policy. Before each model call the core asks, and obeys "no", "wait", or "yes, up to this many tokens or seconds". Afterwards it reports the usage, and says so when the provider gave none. It holds no prices, totals or groups.
+
+The ready-made policy holds the prices and the budget. It refuses, with a helpful message, when a money limit is set and the price is unknown. One policy given to several agents is one shared budget, so it sets money aside when it says yes. A budget that runs out during a reply lets the reply finish, unless the app chose the strict setting.
+
+## The log
+
+- **It is the full record,** and it is only ever added to. What the model is sent is a separate *view* of it.
+- **It holds the reasons too:** policy answers, retries, failures, swaps, cache misses, and what the app added. A run can be explained from its log alone, with no second recording.
+- **Each entry is one piece of JSON with an id.** The core hands entries out in order and does not compress them. The app may do what it likes with them.
+- **It is self-contained.** It refers to no shared file for instructions or function lists.
+- **The format version is written once, at the top,** and again only if a newer Brainshard carries on an old log. The core must be able to read old logs, because it rebuilds from them.
+- **The format is published,** and kept stable from version 1.0, once real apps have used it.
+- **Large content is stored by the host.** Images, sound, video and files carry a media type, and the entry holds only an id.
+
+A store does four things: append in order, say when an entry is safe, return many entries by id, and read back from a point. A file of JSON lines and rows in a database both fit. The ready-made ones are **proposed** to be a JSONL file for native programs, and for web pages the page's own memory, as UTF-8 bytes, with the browser's database as the saved copy. The database is too slow to read from on every model call. See "Measurements". With no store chosen, the log is kept in memory.
+
+**Playing a run back** without a real model means giving the core the same inputs again. The log explains a run, but it does not hold the exact bytes that arrived, or when. **Proposed:** the kit can save those beside the log when the developer asks for it. Every input passes through the host, so the core needs no change.
+
+## What the model is sent
+
+- **The core keeps a list, not the text.** Each item is an id, a kind and a size. While building a request, the core asks the host for many entries at a time, writes that part, and lets the text go. It costs little more than keeping the text in the core when the host has the text in memory as bytes, or in a file on a fast processor. See "Measurements".
+- **The view grows at its end,** or changes in one explicit, recorded swap. This keeps the provider's cache useful.
+- **A swap replaces or removes any stretch of the view.** A note in its place is optional. The app or the model may choose what goes. The core never separates a function call from its result, and any note is written before the old entries leave the view.
+- **The core never shortens because of memory,** and never by itself. With no shortening policy, the app gets the provider's "too long" error.
+- **Private reasoning goes back unchanged** to the model that produced it, and to no other.
+
+### Caching
+
+The app can mark an entry *temporary*. The core places each provider's cache markers from that, so developers need not know how each provider caches. A game can add a large amount of live data for one turn and, on the next, replace it with a line saying what happened.
+
+### Differences between providers
+
+- Every known model protocol is in the box, behind one interface.
+- **If a model cannot do what was asked, the core refuses with a clear error before anything is sent.** The app can ask beforehand what a model supports.
+- Hints, such as "temporary", never fail. The log says when one had no effect.
+- Fields that only one provider has pass straight through, but may not replace a field the core builds.
+
+### A model inside the app
+
+**Proposed,** for programs such as games that carry a small model and need answers at the speed a person plays:
+
+- **The app can run the model itself.** The core then asks for an answer with the view and the functions allowed, and builds no web request. The app returns a function call or text. Brainshard still hosts no model.
+- **The functions on offer can be narrowed for each call.** The full list stays fixed, and the app names which of them are allowed this time. The core refuses any other.
+- **A late answer is dropped.** The app cancels the call when its deadline passes, and decides what to do instead. Stopping the model's own computation is the app's job.
+- **Target:** the core's own share of a decision stays under 0.25 ms at the 99th percentile, with a view of a few kilobytes and the log in memory. This has not been measured.
+
+**A game that doesn't wait for turns** is the live kind, with game state in place of sound:
+
+- **The history is a log of activity that favours what is recent.** The full game state is replaced at every decision. What happened stays as short lines, and the app decides which older ones to shorten or drop. Standing orders from a person stay.
+- **An action does not end the turn.** In a turn-based game it can. **Proposed:** actions can take time and overlap. The model can be asked again while they run, and can change or stop them. Their results arrive with the next game state, so no extra model call is needed just to read them.
+- **Proposed: one interface for two kinds of model:** one that takes input and gives output continuously, and an ordinary one called again every fraction of a second.
+
+### Answers the app's code can read
+
+This is an ordinary function call, not a feature of its own. The app gives the model a function such as `set_answer(retire_at, chance)`, and the core checks the arguments against its schema as it does for any call. **Proposed:** the app can require that a function is called, and can say that a call to it ends the turn.
+
+### Rewind and fork
+
+- **A rewind stays in the session, and in the same log.** It adds an entry saying "carry on from entry *n*". The view goes back to what it was at that point, including any stretch swapped out since. Nothing is erased: the abandoned entries stay in the log, and what they cost still counts.
+- **A fork is a new session with its own log.** It copies the entries up to the chosen point, because a log is self-contained. Both sessions can then carry on.
+
+Neither undoes what functions did. **Proposed:** a rewind stops what is still running and goes to a point where every function call has its result, and the app can add a note telling the model what was done after that point.
+
+## Rules the core must keep
+
+Each rule needs a test. The first four also need a property test over random orders of events, and a model check whose limits are written down.
+
+1. **Save first.** Nothing with an outside effect starts until the entry that leads to it is saved: functions, jobs, model calls and opening a live session. For model calls this adds one save to each call; that cost has to be measured.
+2. **Never repeat a function by surprise.** If a crash leaves a call without a result, its outcome is recorded as unknown and the model is told. The core runs it again only if it is marked safe to repeat.
+3. **Every turn ends,** as done, cancelled, failed or unknown, even when the host cannot do what it was asked. If a save fails, the turn ends as failed: the app is told, and nothing that waits on that save starts. That ending is not in the log, because the store could not take it; a rebuild finds the turn still open and carries on under rules 2, 4 and 5.
+4. **Any start of the log is a valid state.** Rebuilding from the first *n* entries gives an agent that can carry on, for every *n*.
+5. **Never pay for a job twice when it can be avoided.** The intent is saved before a job starts, and its id as soon as it is known. After a restart the core checks on that job. If the id was never saved, the job starts again only when the provider treats the same key as the same job. Otherwise its outcome is unknown.
+6. **Every function call gets a result,** in the view and in the log, including calls that were refused, cancelled or cut off.
+7. **A "no" is obeyed,** and so is a limit that came with a "yes".
+
+## Memory
+
+The goal is 6 to 10 MiB for one session, the whole engine included. It is what the design is held to, not a point at which anything is dropped. The core's own share, beyond any conversation text, is proposed to stay under 1 MiB.
+
+For scale, at about four characters a token, a million tokens of conversation is about 4 MB of text. Providers return some reasoning encrypted, which takes more bytes per token.
+
+## Measurements
+
+| Question | Pass line | Result |
+|---|---|---|
+| Time a list-only core adds to each model call, at about 4 MB, native and in a browser | Under 10 ms | Met with the text in memory as bytes. A file met it on fast cores only. JavaScript strings narrowly missed it in Chrome, and the browser's database missed it by far |
+| The core's own memory, beyond conversation text | Under 1 MiB | Met by a prototype that only builds the request: 64 KB for a list of 4,000 entries, plus buffers. The real core will hold more |
+| Time one save adds to each model call | None set | Not measured yet |
+| Size of the real protocol connectors | None set | Not measured yet |
+
+The first two rows come from a prototype in Blood v0.0.28: 4,000 made-up entries, 4.1 MB of text, asked for 64 KB at a time. Median times to build one request:
+
+| Where the text is | Time | Added by keeping only a list |
+|---|---|---|
+| Native, in the core | 4.6 ms | |
+| Native, in the app's memory | 4.6 ms | None measurable |
+| Native, in a JSONL file | 10.1 ms | 5.5 ms; 8 to 15 ms in a run that could land on slow cores |
+| Chrome, in the core | 6.0 ms | |
+| Chrome, in the page's memory as bytes | 7.0 ms | 1.0 ms |
+| Chrome, in the page's memory as strings | 17.8 ms | 11.8 ms |
+| Chrome, in the browser's database, one record per entry | 442 ms | About 430 ms, on a busy machine |
+
+With the file, the whole test program peaked at 2.8 MiB, against 7.0 MiB with the text in memory. An empty program took 2.1 MiB. In a web page the text stays in the page's memory, so the list makes the core smaller but not the page.
+
+The machine was shared, the text was synthetic and the file was already cached by the system. Reading from a cold disk, and database records that hold several entries, were not measured.
+
+## Where it runs
+
+One native library and one WASM build, each complete. Developers use bindings that feel natural in their language, and never need to build Brainshard or install Blood. TypeScript, Python, C and Rust come first, beside the native Blood API. The aim is to test every platform we claim. Support in Blood v0.0.28:
+
+| Platform | In Blood | Our tests |
+|---|---|---|
+| Linux x86-64 and arm64, macOS on Apple silicon | Supported | Every change |
+| Web page, in Chrome and Safari | Builds for it | Every change |
+| Windows x86-64 | Experimental | Every change; failures don't block at first |
+| iOS | Builds for it | In the simulator, once the loop runs |
+| Android arm64 | Builds for it, but not as a static library | In the emulator, once the loop runs |
+| Windows arm64 | Builds for it only | Later |
+
+Brainshard follows each Blood release. The version in use is written in the repo.
+
+## Proving it
+
+Three small example programs, outside the library, are built alongside it: a coding agent without a screen, an agent in a web page, and a live agent that uses a computer. If one of them needs a change to the core that serves only that program, the design is wrong.
+
+Five more programs test that the kit fits into any host. They are listed in [around-the-core.md](around-the-core.md).
+
+## Open
+
+- **How an Android app includes the library,** given that Blood builds no static library for it. This is the biggest risk to running anywhere, so it is tried early.
+- **World models.** They should fit the live kind, but nobody has tried one here.
+- **What each Blood release costs to follow.**
+
+What is open around the core is listed in [around-the-core.md](around-the-core.md).
