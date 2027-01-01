@@ -1,6 +1,6 @@
 # Brainshard: what goes around the core
 
-Ideas for what surrounds the core of Brainshard, as they stood on 31 December 2026. This is a draft to be corrected, not a plan, and nothing in it is built. **Proposed** marks a suggestion that has not been agreed. The premises are what the ideas rest on, and most are untested.
+Ideas for what surrounds the core of Brainshard, as they stood on 31 December 2026. This is a draft to be corrected, not a plan, and nothing in it is built beyond throwaway experiments. **Proposed** marks a suggestion that has not been agreed. The premises are what the ideas rest on, and most are untested.
 
 Three words used below:
 
@@ -17,7 +17,7 @@ Three words used below:
 - The kit is written once, in Blood. Every language gets access to both the core and the kit.
 - On the web, the same code runs as WebAssembly with a small piece of JavaScript.
 - TypeScript, Python, C and Rust come first, beside the native Blood API. The TypeScript package is published as plain JavaScript with its types, so a page with no build step can use it too.
-- The kit never blocks the program it lives in. From the first version it can wait in three ways: on its own background thread, inside the app's own event loop, or through the app's own network code.
+- The kit never blocks the program it lives in. From the first version it can wait in three ways: on a background thread, inside the app's own event loop, or through the app's own network code. The thread comes from the app's language, because a library written in Blood can't own one. In a web page it is a worker.
 - Five test programs prove this: a web page, a Python server running many agents, a game loop in C, a plug-in that is loaded and unloaded repeatedly, and a script on a small computer that is killed and resumed.
 
 ### What a developer gets without setting anything
@@ -48,10 +48,10 @@ Three words used below:
 If one of these is wrong, part of the above changes.
 
 1. Blood can produce a library that is small and dependable on every platform we name. Android waits until Blood supports it.
-2. One design can serve all three ways of waiting. This has not been built or measured.
+2. One design can serve all three ways of waiting. A rough live core did, in Python, Node and Chrome, with the same log every time ([the experiment](https://github.com/brainshards/brainshard/issues/11)). The code around it was written by hand for each language, so a kit written once in Blood is still untested.
 3. models.dev stays open, accurate enough and in a format we can rely on.
 4. Checking what a script could do before it runs will reduce the need for a reviewer model. This is untested.
-5. The whole kit stays small enough for a web page. We have not measured its size.
+5. The whole kit stays small enough for a web page. We have not measured its size. The live core alone is 71 KB compressed.
 6. A live conversation can be saved with enough timing to play it back faithfully. This is untested.
 
 ## Open questions
