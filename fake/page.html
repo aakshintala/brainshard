@@ -1,0 +1,38 @@
+<!doctype html><meta charset="utf-8"><title>Brainshard in a page</title><pre id="p">running</pre>
+<script type="module">
+import { Mode, load } from "../embed/brainshard.js";
+import { Host, run, webSocket, gaps, sums } from "./host.js";
+import { extra } from "./measure.js";
+// Each way in turn would take minutes, so the two kinds of one way run side by side, and ?way= picks the way.
+const ask = new URLSearchParams(location.search), way = ask.get("way"), speed = Number(ask.get("speed") ?? 1);
+const url = `ws://${location.host}/ws`, result = { way, runs: [], logs: {} };
+try {
+  const bytes = await (await fetch("/out/brainshard.wasm")).arrayBuffer(), script = await (await fetch("script.json")).json(), module = await load(bytes);
+  if (way === "extra") result.extra = await extra(module);
+  else if (way === "none") { const stop = gaps(); await new Promise((f) => setTimeout(f, 15000)); result.runs.push(stop()); }
+  else {
+    const stop = gaps();
+    await Promise.all(["openai", "gemini"].map(async (kind) => {
+      const mode = kind === "gemini" ? Mode.Gemini : Mode.OpenAI, name = `page-${way}-${kind}`;
+      let log, s, told = 0;
+      if (way === "worker") {
+        const w = new Worker("worker.js", { type: "module" });
+        ({ log, sums: s } = await new Promise((done, fail) => {
+          w.onerror = (e) => fail(new Error(e.message));
+          w.onmessage = ({ data: m }) => { if (m.up) w.postMessage({ bytes, mode, script, name, url, speed }); else if (m.outs) told += m.outs.length; else if (m.error) fail(new Error(m.error)); else done(m); };
+        }));
+      } else {
+        const h = new Host(module, mode, script, name, (o) => { told += o.length; });
+        // "own": the page's own socket, handing over bytes, not text.
+        await run(h, webSocket(url, way === "own"), speed);
+        log = h.disk; s = sums(h);
+      }
+      result.logs[kind] = log; result.runs.push({ kind, ...s, told });
+    }));
+    result.gaps = stop();
+  }
+} catch (e) { result.error = String(e.stack ?? e); }
+result.hidden = document.hidden; result.isolated = crossOriginIsolated;
+document.getElementById("p").textContent = JSON.stringify(result, null, 1);
+await fetch("/result?" + way, { method: "POST", body: JSON.stringify(result) });
+</script>

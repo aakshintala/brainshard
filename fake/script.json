@@ -1,0 +1,116 @@
+{
+ "plans": [
+  {
+   "talks": [
+    {
+     "text": "hello and good to hear from you",
+     "ms": 2600
+    }
+   ],
+   "asks": []
+  },
+  {
+   "talks": [
+    {
+     "text": "Old Thomas lived on a jagged rock where the sea never slept and for forty years his only company was the gulls and the steady beam of the lamp",
+     "ms": 20000
+    }
+   ],
+   "asks": []
+  },
+  {
+   "talks": [
+    {
+     "text": "let me look that up",
+     "ms": 1400
+    }
+   ],
+   "asks": [
+    {
+     "name": "weather",
+     "args": "{\"city\":\"Oslo\"}"
+    }
+   ]
+  },
+  {
+   "talks": [
+    {
+     "text": "the lamp went out one night — and he rowed across to the café to ask for oil",
+     "ms": 7000
+    }
+   ],
+   "asks": []
+  },
+  {
+   "talks": [
+    {
+     "text": "so he carried it home in the dark and lit it again before the first ship came",
+     "ms": 7000
+    }
+   ],
+   "asks": [
+    {
+     "name": "weather",
+     "args": "{\"city\":\"Bergen\"}"
+    }
+   ]
+  }
+ ],
+ "events": [
+  {
+   "at": 1000,
+   "do": "person",
+   "text": "hello",
+   "n": 600
+  },
+  {
+   "at": 5500,
+   "do": "person",
+   "text": "tell me a story",
+   "n": 800
+  },
+  {
+   "at": 9500,
+   "do": "person",
+   "text": "wait what is the weather",
+   "n": 800
+  },
+  {
+   "at": 18000,
+   "do": "person",
+   "text": "go on then",
+   "n": 800
+  },
+  {
+   "at": 19800,
+   "do": "drop",
+   "text": "",
+   "n": 0
+  },
+  {
+   "at": 25000,
+   "do": "person",
+   "text": "and then",
+   "n": 800
+  },
+  {
+   "at": 28500,
+   "do": "kill",
+   "text": "",
+   "n": 1
+  },
+  {
+   "at": 31500,
+   "do": "say",
+   "text": "the shop closes in ten minutes",
+   "n": 1
+  },
+  {
+   "at": 37000,
+   "do": "close",
+   "text": "",
+   "n": 0
+  }
+ ],
+ "end": 38100
+}

@@ -1,0 +1,46 @@
+/// Throwaway: the fake service of `sim`, for a server in another language to hold. Used by one thread.
+namespace fake
+
+@derive(std.Json) pub struct TalkOf { text: str, ms: u64 }
+@derive(std.Json) pub struct AskOf { name: str, args: str }
+@derive(std.Json) pub struct PlanOf { talks: Vec<TalkOf>, asks: Vec<AskOf> }
+@derive(std.Json) pub struct Event { at: u64, r#do: str, text: str, n: u64 }
+@derive(std.Json) pub struct Script { plans: Vec<PlanOf>, events: Vec<Event>, end: u64 }
+
+pub fn plans_of(s: Script) -> Vec<sim.Plan> {
+    let out: Vec<sim.Plan> = []
+    for p in s.plans {
+        let talks: Vec<sim.Talk> = []
+        for t in p.talks { talks.push(sim.Talk { text: t.text.clone(), ms: t.ms }) }
+        let asks: Vec<sim.Ask> = []
+        for a in p.asks { asks.push(sim.Ask { name: a.name.clone(), args: a.args.clone() }) }
+        out.push(sim.Plan { talks, asks })
+    }
+    out
+}
+fn text_of(b: [u8]) -> str { try { std.text.from_utf8_slice(b)? } catch { std.Malformed { .. } => "" } }
+
+@export("fk_create")
+pub fn create(gemini: u32, script: [u8]) -> u64 {
+    let s = try { std.json.decode<Script>(text_of(script))? } catch { std.json.Bad { .. } => return 0 }
+    let kind: brainshard.Kind = if gemini == 0 { .OpenAI } else { .Gemini }
+    std.hot.box_new<sim.Service>(sim.Service { kind, plans: plans_of(s) })
+}
+@export("fk_open") pub fn open(h: u64) { std.hot.with_box_mut<sim.Service, ()>(h, { mut s => s.on_open() }) }
+@export("fk_close") pub fn close(h: u64) { std.hot.with_box_mut<sim.Service, ()>(h, { mut s => s.on_close() }) }
+@export("fk_receive") pub fn receive(h: u64, text: [u8]) { let t = text_of(text); std.hot.with_box_mut<sim.Service, ()>(h, { mut s => s.receive(t) }) }
+@export("fk_person") pub fn person(h: u64, now: u64, text: [u8], ms: u64) {
+    let t = text_of(text)
+    std.hot.with_box_mut<sim.Service, ()>(h, { mut s => s.now = now; s.person(t, ms) })
+}
+/// What the service sends by now, as a JSON list of texts. Traps if it does not fit.
+@export("fk_tick")
+pub fn tick(h: u64, now: u64, mut out: [u8]) -> u64 {
+    let t = std.json.encode<Vec<str>>(std.hot.with_box_mut<sim.Service, Vec<str>>(h, { mut s => s.tick(now) }))
+    let from: [u8] = t
+    for i in 0..t.len() { out[i] = from[i] }
+    t.len()
+}
+@export("fk_errors")
+pub fn errors(h: u64) -> u64 { std.hot.with_box_mut<sim.Service, u64>(h, { mut s => s.errors.len() }) }
+@export("fk_free") pub fn free(h: u64) { std.hot.box_drop<sim.Service>(h) }

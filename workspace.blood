@@ -1,3 +1,3 @@
 Workspace {
-    members: ["core", "sim", "bench"]
+    members: ["core", "sim", "bench", "embed", "fake"]
 }

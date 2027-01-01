@@ -1,0 +1,30 @@
+/// The same script through `sim.World`, all in Blood: what every other host is compared with.
+/// native openai|gemini SCRIPT: the log goes to the output, one entry a line.
+namespace fake.native
+
+pub fn main() fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    provide { std.sys.Host } {
+        let a = std.os.args()
+        let s = std.json.decode<fake.Script>(std.sys.Fs.read_text(a[1])?)?
+        let w = sim.World.new(if a[0] == "gemini" { .Gemini } else { .OpenAI })
+        w.service.plans = fake.plans_of(s)
+        w.feed(.Open)
+        for e in s.events {
+            w.run(e.at - w.now)
+            match e.r#do {
+                "person" => w.person(e.text, e.n),
+                "drop" => w.drop(),
+                "say" => w.feed(.Say { text: e.text.clone(), cut: e.n != 0 }),
+                "stop" => w.feed(.StopNow),
+                "kill" => { w.kill(e.n); w.feed(.Open) }
+                "close" => w.feed(.Close),
+                _ => std.sys.Stdio.eprintln("unknown event ${e.r#do}"),
+            }
+        }
+        w.run(s.end - w.now)
+        for l in w.disk { std.sys.Stdio.write_out("$l\n")? }
+        for f in w.faults() { std.sys.Stdio.eprintln("fault: $f") }
+        for f in w.service.errors { std.sys.Stdio.eprintln("service error: $f") }
+        if w.ended.is_empty() { std.sys.Stdio.eprintln("never ended") }
+    }
+}

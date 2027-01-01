@@ -1,0 +1,158 @@
+/// Throwaway: the one exported layer, the same for a web page and for a shared library.
+/// It is a box with a core in it, and a translation of `In` and `Out` to bytes. It decides nothing.
+namespace embed
+
+/// A core, and what it has asked for that the caller has not taken yet.
+pub struct Box { core: brainshard.Core, out: str = "" }
+
+/// Answers that are not a length. 0 is never an answer: a shared library returns it after a trap.
+pub const BAD_HANDLE: i64 = -1
+pub const BUSY: i64 = -2
+pub const BAD_INPUT: i64 = -3
+/// The last answer did not fit and is still here. Take it first.
+pub const UNTAKEN: i64 = -4
+
+fn text_of(b: [u8]) -> Option<str> { try { .Some(std.text.from_utf8_slice(b)?) } catch { std.Malformed { .. } => .None } }
+
+/// Every input is a number for its kind, at most two numbers, and at most one text.
+fn input(kind: u32, a: u64, b: u64, move text: str) -> Option<brainshard.In> {
+    match kind {
+        0 => .Some(.Open),
+        1 => .Some(.Saved(a)),
+        2 => .Some(.SaveFailed),
+        3 => .Some(.Connected(a)),
+        4 => .Some(.Dropped(a)),
+        5 => .Some(.Message { conn: a, text }),
+        6 => .Some(.Played { reply: a, ms: b }),
+        7 => .Some(.SoundStopped { reply: a, ms: b }),
+        8 => {
+            let when: brainshard.When = match b { 0 => .Idle, 1 => .Interrupt, 2 => .Silent, _ => return .None }
+            .Some(.Result { call: a, json: text, when })
+        }
+        9 => .Some(.Say { text, cut: a != 0 }),
+        10 => .Some(.StopNow),
+        11 => .Some(.Close),
+        12 => .Some(.State(text)),
+        _ => .None,
+    }
+}
+
+fn q(s: str) -> str { std.json.encode<str>(s) }
+/// A JSON list of lists. Each starts with its name.
+fn output(outs: Vec<brainshard.Out>) -> str {
+    let t: str = "["
+    for o in outs {
+        if t.len() > 1 { t.push(",") }
+        match o {
+            .Save { n, json } => t.push("[\"save\",$n,${q(json)}]"),
+            .Connect(n) => t.push("[\"connect\",$n]"),
+            .Hangup(n) => t.push("[\"hangup\",$n]"),
+            .Send { conn, text } => t.push("[\"send\",$conn,${q(text)}]"),
+            .Play { reply, ms } => t.push("[\"play\",$reply,$ms]"),
+            .StopSound => t.push("[\"stop_sound\"]"),
+            .Run { call, name, args } => t.push("[\"run\",$call,${q(name)},${q(args)}]"),
+            .CancelRun(n) => t.push("[\"cancel_run\",$n]"),
+            .Change { call, of, args } => t.push("[\"change\",$call,$of,${q(args)}]"),
+            .Ended(why) => t.push("[\"ended\",${q(why)}]"),
+        }
+    }
+    t.push("]")
+    t
+}
+
+@derive(std.Json) pub struct ToolSpec { name: str, safe: bool }
+
+/// `mode` is 0 openai, 1 gemini, 2 a game on one connection, 3 a game with a call for each answer.
+/// An empty log is a new conversation.
+fn build(mode: u32, tools: str, log: str) -> Option<brainshard.Core> {
+    let specs = try { std.json.decode<Vec<ToolSpec>>(tools)? } catch { std.json.Bad { .. } => return .None }
+    let all: Vec<brainshard.Tool> = []
+    for s in specs { all.push(brainshard.Tool { name: s.name.clone(), safe: s.safe }) }
+    let recs: Vec<brainshard.Rec> = []
+    for l in log.lines() {
+        if l.is_empty() { continue }
+        recs.push(try { std.json.decode<brainshard.Rec>(l)? } catch { std.json.Bad { .. } => return .None })
+    }
+    let fresh = recs.is_empty()
+    match mode {
+        0 | 1 => {
+            let kind: brainshard.Kind = if mode == 0 { .OpenAI } else { .Gemini }
+            .Some(if fresh { brainshard.Core { kind, tools: all } } else { brainshard.restore(kind, all, recs) })
+        }
+        2 | 3 => {
+            let play = brainshard.Play { mode: if mode == 2 { .Flow } else { .Calls } }
+            .Some(if fresh { brainshard.Core { kind: .OpenAI, tools: all, play } } else { brainshard.restore_play(play, all, recs) })
+        }
+        _ => .None,
+    }
+}
+
+fn give(mut b: Box, mut out: [u8]) -> i64 {
+    let n = b.out.len()
+    if n > out.len() { return n.to_i64() }
+    let from: [u8] = b.out
+    for i in 0..n { out[i] = from[i] }
+    b.out = ""
+    n.to_i64()
+}
+
+/// A handle, or 0 if the tools or the log could not be read.
+@export("bs_create")
+pub fn create(mode: u32, tools: [u8], log: [u8]) -> u64 {
+    let .Some(t) = text_of(tools) else { return 0 }
+    let .Some(l) = text_of(log) else { return 0 }
+    let .Some(core) = build(mode, t, l) else { return 0 }
+    match move std.hot.try_box_new_shared<Box>(Box { core }) { .Ok(h) => h, .Err(_) => 0 }
+}
+
+/// Hand in one input. The answer is the length of what the core asks for, written to `out`.
+/// If it is longer than `out`, nothing was written: call `bs_take` with more room.
+@export("bs_step")
+pub fn step(h: u64, kind: u32, a: u64, b: u64, text: [u8], mut out: [u8]) -> i64 {
+    let .Some(t) = text_of(text) else { return BAD_INPUT }
+    let .Some(i) = input(kind, a, b, t) else { return BAD_INPUT }
+    match move std.hot.try_box_claim<Box>(h) {
+        .Busy => BUSY,
+        .Invalid => BAD_HANDLE,
+        .Claimed(x) => {
+            let bx = x
+            if !bx.out.is_empty() { let _ = std.hot.try_box_put<Box>(h, bx); return UNTAKEN }
+            bx.out = output(bx.core.step(i))
+            let n = give(mut bx, mut out)
+            let _ = std.hot.try_box_put<Box>(h, bx)
+            n
+        }
+    }
+}
+
+@export("bs_take")
+pub fn take(h: u64, mut out: [u8]) -> i64 {
+    match move std.hot.try_box_claim<Box>(h) {
+        .Busy => BUSY,
+        .Invalid => BAD_HANDLE,
+        .Claimed(x) => {
+            let bx = x
+            let n = give(mut bx, mut out)
+            let _ = std.hot.try_box_put<Box>(h, bx)
+            n
+        }
+    }
+}
+
+/// 1 when it is gone, 0 when there was nothing to free or it is in use.
+@export("bs_free")
+pub fn free(h: u64) -> u32 { if std.hot.try_box_drop<Box>(h) { 1 } else { 0 } }
+
+test "a handle cannot be used or freed from inside its own call" {
+    let none: Vec<u8> = []
+    let out: Vec<u8> = Vec.filled<u8>(4096, 0)
+    let h = create(0, std.bytes.of_str("[]"), none)
+    assert h != 0
+    let inner = std.hot.try_with_box_mut<Box, i64>(h, { mut _x => let o: Vec<u8> = [0]; step(h, 0, 0, 0, none, mut o) }) ?? 99
+    assert inner == BUSY
+    let freed = std.hot.try_with_box_mut<Box, u32>(h, { mut _x => free(h) }) ?? 99
+    assert freed == 0
+    assert step(h, 0, 0, 0, none, mut out) > 2
+    assert free(h) == 1
+    assert step(h, 0, 0, 0, none, mut out) == BAD_HANDLE
+}
