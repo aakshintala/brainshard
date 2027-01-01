@@ -38,7 +38,7 @@ Three words used below:
 
 - A managed platform or hosted service.
 - The server a web page needs to keep its model key secret. We let builders point Brainshard at theirs, and give a short example.
-- Deciding how teams of agents are organised.
+- Deciding how teams of agents are organised. One conversation handing a task to an agent of its own is not a team; see "The log" in [the design](design.md).
 - Deciding what an app's tests check, or when they fail. Tools for editing recordings are out too.
 - Publishing our own list of models.
 - Designing the scripting language here. It is its own project.
