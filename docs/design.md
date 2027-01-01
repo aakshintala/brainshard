@@ -80,9 +80,10 @@ A reply with no function call would end the turn. **Proposed:** before it ends, 
 ### Live
 
 - Sound goes straight between the model and the device, past the core but not past the host. The host can copy it to the store on its way; the log then points to it, with timing.
-- When someone interrupts, the log keeps what was played, not everything that was generated.
+- When someone interrupts, the log keeps what was played, not everything that was generated. The host tells the core how much was played. Services don't say which words that covers, so the log marks the text as approximate.
 - A slow function runs beside the conversation and does not silence it.
-- Usage arrives as a continuous stream. The app can say "stop now" at any time.
+- Usage arrives as reports. Each one says whether it is an addition or a running total, whether it counts tokens or seconds, and whether it is the last.
+- The app can say "stop now" at any time. The host stops the sound first. Some services have no way to cancel, so telling the service is best effort.
 
 ## The policy
 
