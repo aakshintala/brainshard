@@ -52,7 +52,7 @@ fn Core.show(mut c: Core) {
         c.up = true
     }
     c.play.shown.retain({ s => s.state + behind >= state })
-    c.play.shown.push(Shown { state, at: c.log.len() })
+    c.play.shown.push(Shown { state, at: c.n })
     let input = q(c.frame())
     let conn = c.conn
     let names: Vec<str> = []

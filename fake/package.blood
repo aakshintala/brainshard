@@ -2,7 +2,7 @@ Package {
     name: "fake"
     version: "0.0.0"
     caps: [.Fs, .Env, .Stdio]
-    ffi: Ffi { symbols: ["fk_*"] }
+    ffi: Ffi { symbols: ["fk_*", "sh_*"] }
     deps: [
         Dep { name: "brainshard", source: .Path { path: "../core" }, caps: [] }
         Dep { name: "sim", source: .Path { path: "../sim" }, caps: [] }

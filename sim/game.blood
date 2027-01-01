@@ -137,6 +137,7 @@ fn Game.act(mut g: Game, o: brainshard.Out) {
             g.stopped += before - g.jobs.len()
         }
         .Ended(why) => g.ended = why.clone(),
+        .Ready | .Fetch { .. } | .Ask { .. } => g.wrong.push("asked for something only a joined core asks for"),
         .Play { .. } => g.wrong.push("played sound in a game"),
         // A failed save stops all sound, in a game too.
         .StopSound => {}

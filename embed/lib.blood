@@ -54,6 +54,9 @@ fn output(outs: Vec<brainshard.Out>) -> str {
             .CancelRun(n) => t.push("[\"cancel_run\",$n]"),
             .Change { call, of, args } => t.push("[\"change\",$call,$of,${q(args)}]"),
             .Ended(why) => t.push("[\"ended\",${q(why)}]"),
+            .Ready => t.push("[\"ready\"]"),
+            .Fetch { conn, from, upto } => t.push("[\"fetch\",$conn,$from,$upto]"),
+            .Ask { q: n, what, args } => t.push("[\"ask\",$n,${q(what)},${q(args)}]"),
         }
     }
     t.push("]")

@@ -89,3 +89,64 @@ class Core:
 
     def __exit__(self, *_):
         self.free()
+
+
+# All three ways at once, with one log. The numbers of `hub_input` in hub.blood.
+START, YES, NO, LINES, CANCEL = range(20, 25)
+JOB_REPLY, JOB_BLOB, JOB_BROKE, JOB_PIECE, JOB_WOKE = range(30, 35)
+MODEL_REPLY, MODEL_BROKE, FN_RESULT, AGENT_WOKE = range(40, 44)
+
+
+class Hub:
+    """`log` is an old log as an iterable of byte strings of any size, or nothing. `good` is how much of it holds."""
+
+    def __init__(self, lib, config, log=()):
+        u32, u64, i64, size, text = ctypes.c_uint32, ctypes.c_uint64, ctypes.c_int64, ctypes.c_size_t, ctypes.c_char_p
+        lib.bs_hub_create.argtypes, lib.bs_hub_create.restype = [text, size], u64
+        lib.bs_hub_read.argtypes, lib.bs_hub_read.restype = [u64, text, size], i64
+        lib.bs_hub_step.argtypes, lib.bs_hub_step.restype = [u64, u64, u32, u64, u64, u64, text, size, text, size], i64
+        lib.bs_hub_take.argtypes, lib.bs_hub_take.restype = [u64, text, size], i64
+        lib.bs_hub_free.argtypes, lib.bs_hub_free.restype = [u64], u32
+        lib.bs_hub_held.argtypes, lib.bs_hub_held.restype = [u64], u64
+        c = json.dumps(config).encode()
+        self.lib, self.dead, self.good = lib, None, 0
+        self.handle = lib.bs_hub_create(c, len(c))
+        if not self.handle:
+            raise CoreError(0, "the configuration could not be read")
+        rest = b""
+        for piece in log:
+            # Cut after a whole line, so never inside a character. What is left over at the end is half an entry.
+            piece = rest + piece
+            cut = piece.rfind(b"\n") + 1
+            rest = piece[cut:]
+            if cut:
+                self.good = lib.bs_hub_read(self.handle, piece[:cut], cut)
+                if self.good <= 0:
+                    self._trap()
+                    raise CoreError(self.good, "the log is damaged in the middle")
+
+    _trap = Core._trap
+
+    def step(self, now, kind, of=0, a=0, b=0, text=b""):
+        if self.dead:
+            raise Trapped(*self.dead)
+        if isinstance(text, str):
+            text = text.encode(errors="replace")
+        buf = _buffer()
+        n = self.lib.bs_hub_step(self.handle, now, kind, of, a, b, text, len(text), buf, _room.size)
+        if n > _room.size:
+            buf = _buffer(n)
+            n = self.lib.bs_hub_take(self.handle, buf, _room.size)
+        if n <= 0:
+            if n == 0:
+                self._trap()
+            raise CoreError(n, _WHY.get(n, "no answer"))
+        return json.loads(ctypes.string_at(buf, n))
+
+    def held(self):
+        return self.lib.bs_hub_held(self.handle)
+
+    def free(self):
+        if self.handle and not self.dead:
+            self.lib.bs_hub_free(self.handle)
+        self.handle = 0

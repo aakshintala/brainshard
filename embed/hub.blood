@@ -1,0 +1,161 @@
+/// Throwaway: the one exported layer for all three ways at once, over `brainshard.hub`. Same rules as `lib.blood`:
+/// every input is a number for its kind, whose work it is about, two numbers and a text. It decides nothing.
+namespace embed
+
+pub struct HubBox { hub: brainshard.hub.Hub, out: str = "" }
+
+/// `does` is app, job, agent or stop. `service` is runway, kling, bedrock, transcribe, fal, luma, gemini or plain.
+@derive(std.Json) pub struct HubTool { name: str, safe: bool = false, does: str = "app", service: str = "runway", want: str = "clip", news: bool = false, ends: bool = false }
+@derive(std.Json) pub struct AgentTool { name: str, safe: bool = false, needs: Vec<str> = [] }
+@derive(std.Json) pub struct Config { kind: str, name: str, tools: Vec<HubTool>, agent_tools: Vec<AgentTool> }
+
+fn hub_of(c: Config) -> Option<brainshard.hub.Hub> {
+    let kind: brainshard.Kind = match c.kind { "openai" => .OpenAI, "gemini" => .Gemini, _ => return .None }
+    let tools: Vec<brainshard.hub.Tool> = []
+    for t in c.tools {
+        let does: brainshard.hub.Does = match t.does { "app" => .App, "job" => .Job, "agent" => .Agent, "stop" => .Stop, _ => return .None }
+        let service: brainshard.one.Service = match t.service { "runway" => .Runway, "kling" => .Kling, "bedrock" => .Bedrock, "transcribe" => .Transcribe, "fal" => .Fal, "luma" => .Luma, "gemini" => .Gemini, "plain" => .Plain, _ => return .None }
+        let want: brainshard.one.Want = match t.want { "clip" => .Clip, "picture" => .Picture, "text" => .Text, "words" => .Words, _ => return .None }
+        tools.push(brainshard.hub.Tool { name: t.name.clone(), safe: t.safe, does, service, want, news: t.news, ends: t.ends })
+    }
+    let agent: Vec<brainshard.turns.Tool> = []
+    for t in c.agent_tools { agent.push(brainshard.turns.Tool { name: t.name.clone(), safe: t.safe, needs: t.needs.clone() }) }
+    .Some(brainshard.hub.Hub.new(kind, c.name.clone(), tools, agent))
+}
+
+/// The inputs of the conversation have the numbers they have in `lib.blood`.
+fn hub_input(kind: u32, of: u64, a: u64, b: u64, move text: str) -> Option<brainshard.hub.In> {
+    match kind {
+        1 => .Some(.Saved(a)),
+        2 => .Some(.SaveFailed),
+        20 => .Some(.Start { live: a != 0 }),
+        21 => .Some(.Answer { of, q: a, yes: true, limit: b, why: text }),
+        22 => .Some(.Answer { of, q: a, yes: false, limit: 0, why: text }),
+        23 => .Some(.Lines { of, key: a, from: b, lines: text }),
+        24 => .Some(.Cancel(of)),
+        // A job's.
+        30 => .Some(.Job { of, i: .Reply { req: a, status: b, text, blob: 0 } }),
+        31 => .Some(.Job { of, i: .Reply { req: a, status: 200, text, blob: b } }),
+        32 => .Some(.Job { of, i: .Broke { req: a, sent: b != 0 } }),
+        33 => .Some(.Job { of, i: .Piece { req: a, text } }),
+        34 => .Some(.Job { of, i: .Woke(a) }),
+        // An agent's.
+        40 => .Some(.Agent { of, i: .Reply { ask: a, status: b, text } }),
+        41 => .Some(.Agent { of, i: .Broke { ask: a, sent: b != 0 } }),
+        42 => .Some(.Agent { of, i: .Result { call: a, json: text } }),
+        43 => .Some(.Agent { of, i: .Woke(a) }),
+        _ => if kind < 12 && kind != 0 { if input(kind, a, b, text) is .Some(i) { .Some(.Live(i)) } else { .None } } else { .None },
+    }
+}
+
+/// Each starts with its name, and then the work it is about, or 0.
+fn hub_output(outs: Vec<brainshard.hub.Out>) -> str {
+    let t: str = "["
+    for o in outs {
+        if t.len() > 1 { t.push(",") }
+        match o {
+            .Save { n, line } => t.push("[\"save\",$n,${q(line)}]"),
+            .Live(x) => { let all = output([x.clone()]); t.push(all[1..all.len() - 1]) }
+            .Over => t.push("[\"over\"]"),
+            .Job { of, o: x } => match x {
+                .Send { req, verb, url, body, take, .. } => t.push("[\"http\",$of,$req,${q(verb)},${q(url)},${q(body)},${q(take)}]"),
+                .Hangup(req) => t.push("[\"abort\",$of,$req]"),
+                .Wait { id, ms } => t.push("[\"wait\",$of,$id,$ms]"),
+                .MayStart => t.push("[\"ask_start\",$of]"),
+                .Cost { amount, sure } => t.push("[\"cost\",$of,$amount,${sure == .Known}]"),
+                .CancelSaid(how) => t.push("[\"cancel_said\",$of,${q(how)}]"),
+                .Ended { why, .. } => t.push("[\"job_ended\",$of,${q(why)}]"),
+                .Save { .. } | .Began(_) | .Text(_) | .Sound { .. } | .Preview(_) | .Progress(_) | .Made { .. } | .Got { .. } | .Over => t.push("[\"step\",$of]"),
+            },
+            .Agent { of, o: x } => match x {
+                .Ask { q: n, what, args } => t.push("[\"agent_ask\",$of,$n,${q(what)},${q(args)}]"),
+                .Fetch { ask, entries } => {
+                    t.push("[\"agent_fetch\",$of,$ask,[")
+                    for i in 0..entries.len() { if i > 0 { t.push(",") }; t.push("${entries[i]}") }
+                    t.push("]]")
+                }
+                .Send { ask, body } => t.push("[\"model\",$of,$ask,${q(body)}]"),
+                .Hangup(ask) => t.push("[\"abort\",$of,$ask]"),
+                .Run { call, name, args } => t.push("[\"agent_run\",$of,$call,${q(name)},${q(args)}]"),
+                .CancelRun(call) => t.push("[\"agent_cancel_run\",$of,$call]"),
+                .Wait { id, ms } => t.push("[\"agent_wait\",$of,$id,$ms]"),
+                .Ended { how, .. } => t.push("[\"agent_ended\",$of,${q(how)}]"),
+                .Save { .. } => t.push("[\"step\",$of]"),
+            },
+        }
+    }
+    t.push("]")
+    t
+}
+
+fn hub_give(mut b: HubBox, mut out: [u8]) -> i64 {
+    let n = b.out.len()
+    if n > out.len() { return n.to_i64() }
+    let from: [u8] = b.out
+    for i in 0..n { out[i] = from[i] }
+    b.out = ""
+    n.to_i64()
+}
+
+/// A handle, or 0 if the configuration cannot be read.
+@export("bs_hub_create")
+pub fn hub_create(config: [u8]) -> u64 {
+    let .Some(t) = text_of(config) else { return 0 }
+    let c = try { std.json.decode<Config>(t)? } catch { std.json.Bad { .. } => return 0 }
+    let .Some(hub) = hub_of(c) else { return 0 }
+    match move std.hot.try_box_new_shared<HubBox>(HubBox { hub }) { .Ok(h) => h, .Err(_) => 0 }
+}
+/// The next piece of an old log, before the first step. It must not cut a character in two.
+/// The answer is how many bytes so far were whole entries, or BAD_INPUT: the log is no good from there on.
+@export("bs_hub_read")
+pub fn hub_read(h: u64, piece: [u8]) -> i64 {
+    let .Some(t) = text_of(piece) else { return BAD_INPUT }
+    match move std.hot.try_box_claim<HubBox>(h) {
+        .Busy => BUSY,
+        .Invalid => BAD_HANDLE,
+        .Claimed(x) => {
+            let bx = x
+            let ok = bx.hub.read(t)
+            let n = bx.hub.good.to_i64()
+            let _ = std.hot.try_box_put<HubBox>(h, bx)
+            if ok { n } else { BAD_INPUT }
+        }
+    }
+}
+@export("bs_hub_step")
+pub fn hub_step(h: u64, now: u64, kind: u32, of: u64, a: u64, b: u64, text: [u8], mut out: [u8]) -> i64 {
+    let .Some(t) = text_of(text) else { return BAD_INPUT }
+    let .Some(i) = hub_input(kind, of, a, b, t) else { return BAD_INPUT }
+    match move std.hot.try_box_claim<HubBox>(h) {
+        .Busy => BUSY,
+        .Invalid => BAD_HANDLE,
+        .Claimed(x) => {
+            let bx = x
+            if !bx.out.is_empty() { let _ = std.hot.try_box_put<HubBox>(h, bx); return UNTAKEN }
+            bx.out = hub_output(bx.hub.step(now, i))
+            let n = hub_give(mut bx, mut out)
+            let _ = std.hot.try_box_put<HubBox>(h, bx)
+            n
+        }
+    }
+}
+@export("bs_hub_take")
+pub fn hub_take(h: u64, mut out: [u8]) -> i64 {
+    match move std.hot.try_box_claim<HubBox>(h) {
+        .Busy => BUSY,
+        .Invalid => BAD_HANDLE,
+        .Claimed(x) => {
+            let bx = x
+            let n = hub_give(mut bx, mut out)
+            let _ = std.hot.try_box_put<HubBox>(h, bx)
+            n
+        }
+    }
+}
+@export("bs_hub_free")
+pub fn hub_free(h: u64) -> u32 { if std.hot.try_box_drop<HubBox>(h) { 1 } else { 0 } }
+/// What it holds on to: work, open replies, open calls, entries not handed over, requests waiting for a save.
+@export("bs_hub_held")
+pub fn hub_held(h: u64) -> u64 {
+    std.hot.try_with_box_mut<HubBox, u64>(h, { mut x => x.hub.works.len() + x.hub.live.replies.len() + x.hub.live.calls.len() + x.hub.live.pending.len() + x.hub.live.held.len() + x.hub.live.log.len() }) ?? 0
+}

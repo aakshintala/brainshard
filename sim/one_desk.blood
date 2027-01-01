@@ -91,6 +91,7 @@ fn Desk.act(mut d: Desk, o: brainshard.one.Out) {
             d.events.push("ended ${name_how(how)}")
         }
         .Over => { d.over = true }
+        .MayStart => d.wrong.push("asked for something only a joined core asks for"),
     }
 }
 pub fn name_how(h: brainshard.one.How) -> str { match h { .Done => "done", .Failed => "failed", .Cancelled => "cancelled", .Lost => "lost", .Unknown => "unknown" } }

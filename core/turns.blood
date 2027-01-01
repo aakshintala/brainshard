@@ -1,0 +1,295 @@
+/// Throwaway: taking turns. Save, ask the policy, call the model, read the reply, check and ask about each
+/// function call, run the approved ones side by side, return the results in call order, repeat.
+/// It keeps a list of entries, never their text: each request is built from what the host reads back.
+namespace brainshard.turns
+
+/// `needs` are the arguments that must be there: all the schema this rough core checks.
+pub struct Tool { name: str, safe: bool = false, needs: Vec<str> = [] }
+
+pub enum In {
+    Start(str),
+    /// Carry on, after `replay` and `sealed`.
+    Resume,
+    Saved(u64),
+    SaveFailed,
+    Answer { q: u64, yes: bool, limit: u64, why: str },
+    /// The entries asked for, in the order they were asked for.
+    Page { ask: u64, recs: Vec<Rec> },
+    Reply { ask: u64, status: u64, text: str },
+    /// No reply will come. `sent` is false only if nothing left this machine.
+    Broke { ask: u64, sent: bool },
+    Result { call: u64, json: str },
+    Woke(u64),
+    Cancel,
+}
+@derive(Eq) pub enum Out {
+    Save { n: u64, json: str },
+    /// 0 to `ask` for what "model" means: another call to the model. Otherwise the name of a function.
+    Ask { q: u64, what: str, args: str },
+    Fetch { ask: u64, entries: Vec<u64> },
+    Send { ask: u64, body: str },
+    Hangup(u64),
+    Run { call: u64, name: str, args: str },
+    CancelRun(u64),
+    Wait { id: u64, ms: u64 },
+    /// After a restart it can come again.
+    Ended { how: str, text: str },
+}
+@derive(Eq, std.Json) pub struct Want { call: u64, ext: str, name: str, args: str }
+@derive(Eq, std.Json) pub enum Rec {
+    Task { text: str },
+    /// The policy said yes, and the model is about to be called. `limit` is in tokens; 0 is none.
+    Asking { ask: u64, limit: u64, why: str },
+    Replied { ask: u64, text: str, calls: Vec<Want>, input: u64, output: u64, known: bool },
+    /// `how` is unknown (it may have been paid for), failed, unreadable or not sent.
+    NoReply { ask: u64, how: str, why: str },
+    Approved { call: u64, why: str },
+    /// `how` is done, refused, invalid, cancelled or unknown.
+    Returned { call: u64, how: str, json: str },
+    Ended { how: str, text: str },
+    Restarted,
+}
+
+/// One thing the model is shown. A result's place is kept, in call order, before it has come.
+pub struct Seen { entry: u64, call: u64 = 0 }
+pub struct Open { want: Want, ok: bool = false }
+pub struct Held { after: u64, out: Out }
+
+pub struct Agent {
+    tools: Vec<Tool>,
+    n: u64 = 0, saved: u64 = 0, gate: u64 = 0, held: Vec<Held> = [], outs: Vec<Out> = [],
+    next: u64 = 1,
+    view: Vec<Seen> = [], open: Vec<Open> = [],
+    /// The model call under way, from the question to the policy on, and whether it has been written down.
+    ask: u64 = 0, asking: bool = false, limit: u64 = 0,
+    wait: u64 = 0, fails: u64 = 0,
+    ended: bool = false, how: str = "", text: str = "",
+    /// It has ended, and that is saved.
+    over: bool = false,
+}
+pub const TRIES: u64 = 4
+
+fn Agent.id(mut a: Agent) -> u64 { a.next += 1; a.next - 1 }
+fn Agent.note(mut a: Agent, r: Rec) -> u64 {
+    a.n += 1
+    a.gate = a.n
+    let n = a.n
+    a.outs.push(.Save { n, json: std.json.encode<Rec>(r) })
+    a.took(r, n)
+    n
+}
+/// What an entry means for the list of what the model is shown, and for what is open. Also how a log is read back.
+fn Agent.took(mut a: Agent, r: Rec, n: u64) {
+    match r {
+        .Task { .. } => a.view.push(Seen { entry: n }),
+        .Asking { ask, limit, .. } => { a.ask = ask; a.asking = true; a.limit = limit; a.next = std.num.max(a.next, ask + 1) }
+        .Replied { calls, .. } => {
+            a.ask = 0
+            a.asking = false
+            a.fails = 0
+            a.view.push(Seen { entry: n })
+            for w in calls {
+                a.next = std.num.max(a.next, w.call + 1)
+                a.view.push(Seen { entry: 0, call: w.call })
+                a.open.push(Open { want: w.clone() })
+            }
+        }
+        .NoReply { .. } => { a.ask = 0; a.asking = false; a.fails += 1 }
+        .Approved { call, .. } => if a.find(call) is .Some(i) { a.open[i].ok = true },
+        .Returned { call, .. } => {
+            a.open.retain({ o => o.want.call != call })
+            if a.view.find_index({ s => s.call == call }) is .Some(i) { a.view[i].entry = n }
+        }
+        .Ended { how, text } => { a.ended = true; a.how = how.clone(); a.text = text.clone() }
+        .Restarted => {}
+    }
+}
+fn Agent.find(a: Agent, call: u64) -> Option<u64> { a.open.find_index({ o => o.want.call == call }) }
+
+fn Agent.after_save(mut a: Agent, move out: Out) {
+    let after = a.gate
+    if a.saved >= after { a.release(out) } else { a.held.push(Held { after, out }) }
+}
+fn Agent.release(mut a: Agent, move out: Out) {
+    let gone = match out {
+        .Fetch { ask, .. } => ask != a.ask,
+        .Run { call, .. } => a.find(call) is .None,
+        _ => false,
+    }
+    if gone { return }
+    if out is .Ended { .. } { a.over = true }
+    a.outs.push(out)
+}
+
+pub fn Agent.step(mut a: Agent, move i: In) -> Vec<Out> {
+    if a.over { return [] }
+    if a.ended && !(i is .Saved(_) | .SaveFailed | .Resume) { return [] }
+    match move i {
+        .Start(text) => if a.view.is_empty() { let _ = a.note(.Task { text }); a.ask_model() },
+        .Resume => a.resume(),
+        .Saved(n) => {
+            if n > a.saved { a.saved = n }
+            for h in move std.mem.take(mut a.held) { if h.after <= a.saved { a.release(h.out.clone()) } else { a.held.push(h) } }
+        }
+        .SaveFailed => a.save_failed(),
+        .Answer { q, yes, limit, why } => if q == a.ask && q != 0 && !a.asking { a.on_model_answer(yes, limit, why) } else { a.on_call_answer(q, yes, why) },
+        .Page { ask, recs } => if ask == a.ask && a.asking { a.on_page(recs) },
+        .Reply { ask, status, text } => if ask == a.ask && a.asking { a.on_reply(status, text) },
+        .Broke { ask, sent } => if ask == a.ask && a.asking { a.no_reply(if sent { "unknown" } else { "not sent" }, "no reply came") },
+        .Result { call, json } => if a.find(call) is .Some(_) { a.returned(call, "done", json) },
+        .Woke(n) => if n == a.wait && n != 0 { a.wait = 0; a.ask_model() },
+        .Cancel => a.cancel(),
+    }
+    std.mem.take(mut a.outs)
+}
+
+/// Every call to the model is a question to the policy first, a repeat included.
+fn Agent.ask_model(mut a: Agent) {
+    let q = a.id()
+    a.ask = q
+    a.asking = false
+    let fails = a.fails
+    a.outs.push(.Ask { q, what: "model", args: "{\"failed_before\":$fails}" })
+}
+fn Agent.on_model_answer(mut a: Agent, yes: bool, limit: u64, why: str) {
+    if !yes { a.ask = 0; a.end("refused", "the next call to the model was refused: $why"); return }
+    let ask = a.ask
+    let _ = a.note(.Asking { ask, limit, why: why.clone() })
+    let entries: Vec<u64> = []
+    for s in a.view { entries.push(s.entry) }
+    a.after_save(.Fetch { ask, entries })
+}
+fn q(s: str) -> str { std.json.encode<str>(s) }
+fn Agent.on_page(mut a: Agent, recs: Vec<Rec>) {
+    if recs.len() != a.view.len() { a.no_reply("not sent", "the host gave back other entries"); return }
+    let messages: str = ""
+    for r in recs {
+        if !messages.is_empty() { messages.push(",") }
+        match r {
+            .Task { text } => messages.push("{\"role\":\"user\",\"text\":${q(text)}}"),
+            .Replied { text, calls, .. } => {
+                let all: Vec<str> = []
+                for w in calls { all.push("{\"id\":${q(w.ext)},\"name\":${q(w.name)},\"args\":${q(w.args)}}") }
+                messages.push("{\"role\":\"assistant\",\"text\":${q(text)},\"calls\":[${std.text.join(all, ",")}]}")
+            }
+            .Returned { call, how, json } => messages.push("{\"role\":\"tool\",\"call\":$call,\"how\":${q(how)},\"result\":${q(json)}}"),
+            _ => messages.push("null"),
+        }
+    }
+    let names: Vec<str> = []
+    for t in a.tools { names.push(q(t.name)) }
+    let ask = a.ask
+    a.outs.push(.Send { ask, body: "{\"ask\":$ask,\"max\":${a.limit},\"tools\":[${std.text.join(names, ",")}],\"messages\":[$messages]}" })
+}
+
+fn Agent.on_reply(mut a: Agent, status: u64, text: str) {
+    if status < 200 || status >= 300 { a.no_reply("failed", "$status"); return }
+    let v = try { std.json.Value.parse(text)? } catch { std.json.Bad { .. } => { a.no_reply("unreadable", "not JSON: ${brainshard.start_of(text)}"); return } }
+    let odd = if !v.is_object() { "not an object" } else { brainshard.odd_fields(v, "text:!text calls:!list usage:object usage.input:count usage.output:count") }
+    let calls: Vec<Want> = []
+    for c in brainshard.each(v, "calls") {
+        let bad = if !c.is_object() { "a call is not an object" } else { brainshard.odd_fields(c, "id:!word name:!word args:!text") }
+        if !bad.is_empty() { odd = bad; break }
+        let ext = brainshard.txt(c, "id")
+        if calls.find_index({ w => w.ext == ext }) is .Some(_) { odd = "two calls with one id"; break }
+        calls.push(Want { call: a.id(), ext, name: brainshard.txt(c, "name"), args: brainshard.txt(c, "args") })
+    }
+    if odd.is_empty() && calls.is_empty() && brainshard.txt(v, "text").is_empty() { odd = "an empty reply" }
+    // Half a reply is not acted on: one of its calls may hang on another that could not be read.
+    if !odd.is_empty() { a.no_reply("unreadable", "$odd: ${brainshard.start_of(text)}"); return }
+    let ask = a.ask
+    let said = brainshard.txt(v, "text")
+    let _ = a.note(.Replied { ask, text: said.clone(), calls: calls.clone(), input: brainshard.num(v, "usage.input"), output: brainshard.num(v, "usage.output"), known: brainshard.has(v, "usage.output") })
+    if calls.is_empty() { a.end("done", said); return }
+    for w in calls {
+        let bad = a.check(w)
+        if bad.is_empty() { a.outs.push(.Ask { q: w.call, what: w.name.clone(), args: w.args.clone() }) } else { a.returned(w.call, "invalid", "{\"error\":${q(bad)}}") }
+    }
+}
+fn Agent.check(a: Agent, w: Want) -> str {
+    let .Some(t) = a.tools.find_index({ t => t.name == w.name }) else { return "no such function" }
+    let v = try { std.json.Value.parse(w.args)? } catch { std.json.Bad { .. } => return "the arguments are not JSON" }
+    if !v.is_object() { return "the arguments are not an object" }
+    for need in a.tools[t].needs { if !brainshard.has(v, need) { return "the argument $need is missing" } }
+    ""
+}
+fn Agent.no_reply(mut a: Agent, how: str, why: str) {
+    let ask = a.ask
+    let _ = a.note(.NoReply { ask, how: how.clone(), why: why.clone() })
+    if a.fails >= TRIES { a.end("failed", "the model could not be reached: $why"); return }
+    let id = a.id()
+    a.wait = id
+    let ms = 500 * a.fails
+    a.outs.push(.Wait { id, ms })
+}
+
+fn Agent.on_call_answer(mut a: Agent, call: u64, yes: bool, why: str) {
+    let .Some(i) = a.find(call) else { return }
+    if a.open[i].ok { return }
+    if !yes { a.returned(call, "refused", "{\"error\":${q("refused: $why")}}"); return }
+    let (name, args) = (a.open[i].want.name.clone(), a.open[i].want.args.clone())
+    let _ = a.note(.Approved { call, why: why.clone() })
+    a.after_save(.Run { call, name, args })
+}
+fn Agent.returned(mut a: Agent, call: u64, how: str, json: str) {
+    let _ = a.note(.Returned { call, how: how.clone(), json: json.clone() })
+    if a.open.is_empty() && !a.ended { a.ask_model() }
+}
+
+fn Agent.end(mut a: Agent, how: str, text: str) {
+    let _ = a.note(.Ended { how: how.clone(), text: text.clone() })
+    a.after_save(.Ended { how: how.clone(), text: text.clone() })
+}
+fn Agent.cancel(mut a: Agent) {
+    if a.view.is_empty() { return }
+    // Before the results, so that the last of them does not start another round.
+    a.wait = 0
+    if a.ask != 0 && a.asking {
+        let ask = a.ask
+        a.outs.push(.Hangup(ask))
+        let _ = a.note(.NoReply { ask, how: "unknown", why: "cancelled" })
+    }
+    a.ask = 0
+    a.ended = true
+    let calls: Vec<u64> = []
+    for o in a.open { calls.push(o.want.call) }
+    for c in calls { a.outs.push(.CancelRun(c)); a.returned(c, "cancelled", "null") }
+    a.end("cancelled", "")
+}
+fn Agent.save_failed(mut a: Agent) {
+    a.held = []
+    a.over = true
+    if a.ask != 0 && a.asking { let ask = a.ask; a.outs.push(.Hangup(ask)) }
+    for o in a.open { a.outs.push(.CancelRun(o.want.call)) }
+    a.outs.push(.Ended { how: "failed", text: "could not save" })
+}
+
+/// One entry of this agent's, in order, and its number.
+pub fn Agent.replay(mut a: Agent, r: Rec, at: u64) { a.took(r, at) }
+/// The whole log has been read.
+pub fn Agent.sealed(mut a: Agent) { a.saved = a.n; a.gate = a.n }
+fn Agent.resume(mut a: Agent) {
+    if a.view.is_empty() { return }
+    if a.ended {
+        let (how, text) = (a.how.clone(), a.text.clone())
+        a.after_save(.Ended { how, text })
+        return
+    }
+    let _ = a.note(.Restarted)
+    if a.asking {
+        let ask = a.ask
+        let _ = a.note(.NoReply { ask, how: "unknown", why: "the program stopped" })
+    }
+    if a.open.is_empty() { a.ask_model(); return }
+    let all: Vec<Open> = []
+    for o in a.open { all.push(Open { want: o.want.clone(), ok: o.ok }) }
+    for o in all {
+        let (call, name, args) = (o.want.call, o.want.name.clone(), o.want.args.clone())
+        // The check came before the question, and may not have been written down.
+        let bad = a.check(o.want)
+        if !bad.is_empty() { a.returned(call, "invalid", "{\"error\":${q(bad)}}"); continue }
+        if !o.ok { a.outs.push(.Ask { q: call, what: name, args }); continue }
+        if a.tools.find_index({ t => t.name == name && t.safe }) is .Some(_) { a.after_save(.Run { call, name, args }); continue }
+        a.returned(call, "unknown", "{\"error\":\"the program stopped while this ran; nobody knows if it finished\"}")
+    }
+}

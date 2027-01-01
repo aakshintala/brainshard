@@ -94,13 +94,16 @@ pub struct News {
     /// The service deletes the result at this time. 0: it does not say.
     by: u64 = 0,
     cost: Option<u64> = .None, estimate: Option<u64> = .None,
+    /// What made no sense in it.
+    odd: str = "",
 }
 
-fn maybe(v: std.json.Value, path: str) -> Option<u64> { if brainshard.has(v, path) { .Some(brainshard.num(v, path)) } else { .None } }
+fn maybe(v: std.json.Value, path: str) -> Option<u64> { if brainshard.dig(v, path) is .Some(x) && x.as_u64() is .Some(_) { .Some(brainshard.num(v, path)) } else { .None } }
 
 /// A job as its service describes it: in the reply to a start, a check or a find, and in a notice.
 fn read_job(a: Ask, v: std.json.Value) -> News {
     let n = News { by: brainshard.num(v, "expires_at") }
+    if !v.is_object() { n.odd = "not an object"; return n }
     let (id, state, link, error) = match a.service {
         .Runway => ("id", "status", "output.url", "failureCode"),
         .Fal => ("request_id", "status", "payload.url", "error"),
@@ -118,9 +121,13 @@ fn read_job(a: Ask, v: std.json.Value) -> News {
         "succeeded" | "completed" => .Made,
         "failed" => .Failed,
         "cancelled" | "canceled" | "aborted" => .Cancelled,
+        "pending" | "running" | "in_queue" | "in_progress" | "processing" | "inprogress" | "queued" | "throttled" => .Going,
         "" => .Silent,
-        _ => .Going,
+        // Waiting for a word nobody knows could be for ever.
+        _ => { n.odd = "no known state"; .Silent }
     }
+    let bad = brainshard.odd_fields(v, "$id:word $state:text $error:text cost:count estimatedCost:count usage.credits_charged:count expires_at:count progress:count transcript:text output:object")
+    if !bad.is_empty() { n.odd = bad }
     // "Completed" can be only how the queue saw it.
     if n.state == .Made && !n.why.is_empty() { n.state = .Failed }
     if brainshard.has(v, "progress") { n.pieces.push(.Progress(brainshard.num(v, "progress"))) }
@@ -131,12 +138,13 @@ fn read_job(a: Ask, v: std.json.Value) -> News {
     if blob != 0 { n.items.push(Item { blob }) } else if !url.is_empty() { n.items.push(Item { link: url }) }
     n.text = brainshard.txt(v, "transcript")
     if !n.text.is_empty() { n.state = .Made; n.items.push(Item { blob: 0 }) }
+    if n.state == .Made && n.items.is_empty() { n.state = .Silent; n.odd = "made, and nothing to collect" }
     n
 }
 
 /// One message of a stream, or the whole reply to a blocking call.
-fn read_answer(v: std.json.Value) -> News {
-    let n = News { cost: maybe(v, "usage.cost") }
+fn read_answer(a: Ask, v: std.json.Value) -> News {
+    let n = News { cost: maybe(v, "usage.cost"), odd: brainshard.odd_fields(v, "type:!word usage:object usage.cost:count delta:text code:text text:text") }
     match brainshard.txt(v, "type") {
         "response.output_text.delta" | "transcript.text.delta" => n.pieces.push(.Text(brainshard.txt(v, "delta"))),
         "image_generation.partial_image" => n.pieces.push(.Preview(brainshard.num(v, "output.b64.blob"))),
@@ -146,8 +154,9 @@ fn read_answer(v: std.json.Value) -> News {
             n.text = brainshard.txt(v, "text")
             let blob = brainshard.num(v, "output.b64.blob")
             n.items.push(Item { blob })
+            if blob == 0 && (if a.want == .Text || a.want == .Words { n.text.is_empty() } else { true }) { n.state = .Silent; n.items = []; n.odd = "made, and nothing in it" }
         }
-        _ => {}
+        _ => if n.odd.is_empty() { n.odd = "no known type" }
     }
     n
 }

@@ -1,0 +1,363 @@
+/// Throwaway: what joins the three ways of using the core. One log, one numbering.
+/// Every piece of work is started by a function call of the live conversation, and that call's number is its name:
+/// in the log, in the requests, and, after the log's own name, at the service that is paid for it.
+namespace brainshard.hub
+
+/// One entry, one line. `of` is missing for the conversation itself.
+@derive(std.Json) pub struct Entry {
+    n: u64,
+    @std.Json(omit_empty) of: Option<u64> = .None,
+    @std.Json(omit_empty) log: Option<Head> = .None,
+    @std.Json(omit_empty) live: Option<brainshard.Rec> = .None,
+    @std.Json(omit_empty) one: Option<brainshard.one.Rec> = .None,
+    @std.Json(omit_empty) turns: Option<brainshard.turns.Rec> = .None,
+}
+@derive(std.Json) pub struct Head { version: u64, name: str }
+
+/// What a function of the live model does here. `App`: the app runs it.
+@derive(Copy, Eq) pub enum Does { App, Job, Agent, Stop }
+/// `news`: the call returns at once, and the outcome comes later as news. Otherwise it is the call's result.
+/// `ends`: the work is cancelled when the conversation closes or the service takes the call back.
+pub struct Tool { name: str, safe: bool = false, does: Does = .App, service: brainshard.one.Service = .Runway, want: brainshard.one.Want = .Clip, news: bool = false, ends: bool = false }
+
+pub struct Work {
+    call: u64, tool: u64,
+    job: Option<brainshard.one.One> = .None, agent: Option<brainshard.turns.Agent> = .None,
+    /// The outcome, as JSON, from when it is known until the live model has it.
+    owed: str = "", told: bool = false,
+}
+enum Todo { Live(brainshard.In), Job { of: u64, i: brainshard.one.In }, Agent { of: u64, i: brainshard.turns.In }, Run { call: u64, name: str, args: str }, Deliver(u64) }
+
+pub enum In {
+    /// After the log has been read, if there is one. `live` false: only finish what was started.
+    Start { live: bool },
+    Saved(u64), SaveFailed,
+    Live(brainshard.In),
+    Job { of: u64, i: brainshard.one.In },
+    Agent { of: u64, i: brainshard.turns.In },
+    /// `of` 0 is the conversation. For a job, `q` is 0.
+    Answer { of: u64, q: u64, yes: bool, limit: u64, why: str },
+    /// The lines asked for with Fetch. `key` and `from` are from the request.
+    Lines { of: u64, key: u64, from: u64, lines: str },
+    /// No more bytes for this request will come, or a reply did. A job's or an agent's.
+    Cancel(u64),
+}
+pub enum Out {
+    Save { n: u64, line: str },
+    Live(brainshard.Out),
+    Job { of: u64, o: brainshard.one.Out },
+    Agent { of: u64, o: brainshard.turns.Out },
+    /// Nothing is under way any more, and all of it is saved.
+    Over,
+}
+
+pub struct Hub {
+    name: str, tools: Vec<Tool>, agent_tools: Vec<brainshard.turns.Tool>,
+    live: brainshard.Core,
+    works: Vec<Work> = [],
+    n: u64 = 0, saved: u64 = 0, now: u64 = 0,
+    /// Bytes of an unfinished line, bytes that made whole lines, and what was wrong with the log.
+    rest: str = "", good: u64 = 0, bad: str = "",
+    started: bool = false, quiet: bool = false, over: bool = false,
+    todo: std.VecDeque<Todo> = std.VecDeque.new<Todo>(), outs: Vec<Out> = [],
+}
+
+fn q(s: str) -> str { std.json.encode<str>(s) }
+
+pub fn Hub.new(kind: brainshard.Kind, move name: str, move tools: Vec<Tool>, move agent_tools: Vec<brainshard.turns.Tool>) -> Hub {
+    let live: Vec<brainshard.Tool> = []
+    // What the core itself starts is looked up by its number, so asking for it again is safe.
+    for t in tools { live.push(brainshard.Tool { name: t.name.clone(), safe: t.safe || t.does != .App }) }
+    Hub { name, tools, agent_tools, live: brainshard.Core { kind, tools: live, joined: true } }
+}
+
+fn Hub.find(h: Hub, call: u64) -> Option<u64> { h.works.find_index({ w => w.call == call }) }
+fn Hub.tool(h: Hub, name: str) -> Option<u64> { h.tools.find_index({ t => t.name == name }) }
+
+// Reading an old log. It comes in pieces of any size, and only an unfinished line is kept.
+
+/// False when the log is no good, and why is in `bad`.
+pub fn Hub.read(mut h: Hub, piece: str) -> bool {
+    let at: u64 = 0
+    while h.bad.is_empty() {
+        let end = try { piece.find_from("\n", at)? } catch { std.NotFound { .. } => break }
+        let line = if h.rest.is_empty() { piece[at..end].clone() } else { let t = std.mem.take(mut h.rest); t.push(piece[at..end]); t }
+        at = end + 1
+        h.line(line)
+        h.good += line.len() + 1
+    }
+    h.rest.push(piece[at..piece.len()])
+    h.bad.is_empty()
+}
+fn Hub.line(mut h: Hub, line: str) {
+    let e = try { std.json.decode<Entry>(line)? } catch { std.json.Bad { .. } => { h.bad = "entry ${h.n + 1} cannot be read"; return } }
+    h.n += 1
+    let n = h.n
+    if e.n != n { h.bad = "entry $n has the number ${e.n}"; return }
+    if e.log is .Some(x) { h.name = x.name.clone() }
+    if e.live is .Some(r) {
+        h.live.replay(r, n)
+        match r {
+            .Called { call, name, .. } => if h.tool(name) is .Some(tool) { if h.tools[tool].does == .Job || h.tools[tool].does == .Agent { h.works.push(Work { call, tool }) } },
+            .Returned { call, how, .. } => if h.find(call) is .Some(i) {
+                if how == "done" && !h.tools[h.works[i].tool].news { h.works[i].told = true }
+                // Ended before it was started.
+                if h.works[i].job is .None && h.works[i].agent is .None { let _ = h.works.try_remove(i) } else { h.drop_done(call) }
+            },
+            .News { of, .. } => if h.find(of) is .Some(i) { h.works[i].told = true; h.drop_done(of) },
+            _ => {}
+        }
+    }
+    let of = e.of ?? 0
+    if of == 0 { return }
+    let .Some(i) = h.find(of) else { h.bad = "entry $n is about work that nobody asked for"; return }
+    if e.one is .Some(r) {
+        let j = std.mem.take(mut h.works[i].job) ?? brainshard.one.One { joined: true }
+        j.replay(r)
+        h.works[i].job = .Some(j)
+    }
+    if e.turns is .Some(r) {
+        let a = std.mem.take(mut h.works[i].agent) ?? brainshard.turns.Agent { tools: h.agent_tools.clone() }
+        a.replay(r, n)
+        h.works[i].agent = .Some(a)
+    }
+    h.drop_done(of)
+}
+/// Work that has ended, and whose outcome the live model was given, is let go of.
+fn Hub.drop_done(mut h: Hub, call: u64) {
+    let .Some(i) = h.find(call) else { return }
+    if !h.works[i].told || !h.works[i].owed.is_empty() { return }
+    let over = if h.works[i].job is .Some(j) { j.over || (!h.started && j.ended && j.cost_last) } else if h.works[i].agent is .Some(a) { a.over || (!h.started && a.ended) } else { true }
+    if over { let _ = h.works.try_remove(i) }
+}
+
+// Running.
+
+pub fn Hub.step(mut h: Hub, now: u64, move i: In) -> Vec<Out> {
+    h.now = now
+    if h.over || !h.bad.is_empty() { return [] }
+    match move i {
+        .Start { live } => h.start(live),
+        .Saved(n) => {
+            if n > h.saved { h.saved = n }
+            h.todo.push_back(.Live(.Saved(n)))
+            for w in h.works {
+                if w.job is .Some(_) { h.todo.push_back(.Job { of: w.call, i: .Saved(n) }) }
+                if w.agent is .Some(_) { h.todo.push_back(.Agent { of: w.call, i: .Saved(n) }) }
+            }
+        }
+        .SaveFailed => {
+            h.todo.push_back(.Live(.SaveFailed))
+            for w in h.works {
+                if w.job is .Some(_) { h.todo.push_back(.Job { of: w.call, i: .SaveFailed }) }
+                if w.agent is .Some(_) { h.todo.push_back(.Agent { of: w.call, i: .SaveFailed }) }
+            }
+        }
+        .Live(x) => h.todo.push_back(.Live(x)),
+        .Job { of, i: x } => h.todo.push_back(.Job { of, i: x }),
+        .Agent { of, i: x } => h.todo.push_back(.Agent { of, i: x }),
+        .Answer { of, q: n, yes, limit, why } => {
+            if of == 0 { h.todo.push_back(.Live(.Answer { q: n, yes, limit, why })) }
+            else if h.is_job(of) { h.todo.push_back(.Job { of, i: .Answer { yes, limit, why } }) }
+            else { h.todo.push_back(.Agent { of, i: .Answer { q: n, yes, limit, why } }) }
+        }
+        .Lines { of, key, from, lines } => h.on_lines(of, key, from, lines),
+        .Cancel(of) => h.cancel(of),
+    }
+    while h.todo.pop_front() is .Some(t) { h.work(t) }
+    if h.started && h.saved == h.n && (h.quiet || h.live.over) && h.works.find_index({ w => !over(w) }) is .None { h.over = true; h.outs.push(.Over) }
+    std.mem.take(mut h.outs)
+}
+fn over(w: Work) -> bool { if w.job is .Some(j) { j.over } else if w.agent is .Some(a) { a.over } else { true } }
+fn Hub.is_job(h: Hub, of: u64) -> bool { if h.find(of) is .Some(i) { h.works[i].job is .Some(_) } else { false } }
+
+fn Hub.start(mut h: Hub, live: bool) {
+    if h.started { return }
+    h.started = true
+    h.quiet = !live
+    h.rest = ""
+    h.saved = h.n
+    if h.n == 0 {
+        let head = "\"log\":{\"version\":1,\"name\":${q(h.name)}}"
+        h.save(0, head)
+        h.live.n = h.n
+        h.live.gate = h.n
+    } else {
+        h.live.n = h.n
+        h.live.revive()
+        h.n = h.live.n
+        let outs = h.live.take_outs()
+        h.from_live(outs)
+        for w in h.works {
+            if w.job is .Some(_) { h.todo.push_back(.Job { of: w.call, i: .Resume }) }
+            if w.agent is .Some(_) { h.todo.push_back(.Agent { of: w.call, i: .Resume }) }
+        }
+    }
+    for k in 0..h.works.len() {
+        let w = std.mem.take(mut h.works[k].job)
+        if move w is .Some(j) { let x = j; x.n = h.saved; x.sealed(); h.works[k].job = .Some(x) }
+        let v = std.mem.take(mut h.works[k].agent)
+        if move v is .Some(a) { let x = a; x.n = h.saved; x.sealed(); h.works[k].agent = .Some(x) }
+    }
+    if live { h.todo.push_back(.Live(.Open)) }
+}
+fn Hub.save(mut h: Hub, of: u64, body: str) {
+    h.n += 1
+    let n = h.n
+    h.outs.push(.Save { n, line: if of == 0 { "{\"n\":$n,$body}" } else { "{\"n\":$n,\"of\":$of,$body}" } })
+}
+/// The core that wrote it has counted it already.
+fn Hub.line_of(mut h: Hub, n: u64, of: u64, key: str, json: str) {
+    h.outs.push(.Save { n, line: if of == 0 { "{\"n\":$n,\"$key\":$json}" } else { "{\"n\":$n,\"of\":$of,\"$key\":$json}" } })
+}
+
+fn Hub.work(mut h: Hub, t: Todo) {
+    match t {
+        .Live(i) => {
+            h.live.n = h.n
+            let outs = h.live.step(i.clone())
+            h.n = h.live.n
+            h.from_live(outs)
+        }
+        .Job { of, i } => {
+            let .Some(k) = h.find(of) else { return }
+            let .Some(j) = std.mem.take(mut h.works[k].job) else { return }
+            j.n = h.n
+            j.saved = std.num.max(j.saved, h.saved)
+            let now = h.now
+            let outs = j.step(now, i.clone())
+            h.n = j.n
+            h.works[k].job = .Some(j)
+            for o in outs {
+                match o {
+                    .Save { n, json } => h.line_of(n, of, "one", json),
+                    .Ended { .. } => { h.owe(of); h.outs.push(.Job { of, o: o.clone() }) }
+                    _ => h.outs.push(.Job { of, o: o.clone() }),
+                }
+            }
+            h.drop_done(of)
+        }
+        .Agent { of, i } => {
+            let .Some(k) = h.find(of) else { return }
+            let .Some(a) = std.mem.take(mut h.works[k].agent) else { return }
+            a.n = h.n
+            a.saved = std.num.max(a.saved, h.saved)
+            let outs = a.step(i.clone())
+            h.n = a.n
+            h.works[k].agent = .Some(a)
+            for o in outs {
+                match o {
+                    .Save { n, json } => h.line_of(n, of, "turns", json),
+                    .Ended { .. } => { h.owe(of); h.outs.push(.Agent { of, o: o.clone() }) }
+                    _ => h.outs.push(.Agent { of, o: o.clone() }),
+                }
+            }
+            h.drop_done(of)
+        }
+        .Run { call, name, args } => h.run(call, name, args),
+        .Deliver(of) => h.deliver(of),
+    }
+}
+fn Hub.from_live(mut h: Hub, outs: Vec<brainshard.Out>) {
+    for o in outs {
+        match o {
+            .Save { n, json } => h.line_of(n, 0, "live", json),
+            .Run { call, name, args } => {
+                if h.tool(name) is .Some(t) { if h.tools[t].does != .App { h.todo.push_back(.Run { call, name: name.clone(), args: args.clone() }); continue } }
+                h.outs.push(.Live(o.clone()))
+            }
+            .CancelRun(call) => if h.find(call) is .Some(i) {
+                // The conversation no longer waits for it. Whether it goes on is the app's choice, made beforehand.
+                if h.tools[h.works[i].tool].ends { h.cancel(call) }
+            } else { h.outs.push(.Live(o.clone())) },
+            .Ended(_) => {
+                // Work whose call returned long ago is nobody's to cancel but ours.
+                let all: Vec<u64> = []
+                for w in h.works { if h.tools[w.tool].ends && !over(w) { all.push(w.call) } }
+                for c in all { h.cancel(c) }
+                h.outs.push(.Live(o.clone()))
+            }
+            _ => h.outs.push(.Live(o.clone())),
+        }
+    }
+}
+
+fn Hub.result(mut h: Hub, call: u64, move json: str) { h.todo.push_back(.Live(.Result { call, json, when: .Idle })) }
+/// A function of the live model that starts or stops work. It can be asked for again after a restart.
+fn Hub.run(mut h: Hub, call: u64, name: str, args: str) {
+    let .Some(t) = h.tool(name) else { return }
+    let v = try { std.json.Value.parse(args)? } catch { std.json.Bad { .. } => .Null }
+    if h.tools[t].does == .Stop {
+        let of = brainshard.num(v, "work")
+        let asked: Vec<str> = []
+        let all: Vec<u64> = []
+        for w in h.works { if (of == 0 || of == w.call) && !over(w) { asked.push("${w.call}"); all.push(w.call) } }
+        for c in all { h.cancel(c) }
+        h.result(call, "{\"asked_to_stop\":[${std.text.join(asked, ",")}]}")
+        return
+    }
+    let news = h.tools[t].news
+    if h.find(call) is .None { h.works.push(Work { call, tool: t }) }
+    let .Some(i) = h.find(call) else { return }
+    if h.works[i].job is .None && h.works[i].agent is .None {
+        let text = brainshard.txt(v, "text")
+        if text.is_empty() {
+            let _ = h.works.try_remove(i)
+            h.result(call, "{\"error\":\"it needs a text\"}")
+            return
+        }
+        let (n, saved) = (h.n, h.saved)
+        if h.tools[t].does == .Job {
+            h.works[i].job = .Some(brainshard.one.One { joined: true, n, saved, gate: n })
+            let (service, want) = (h.tools[t].service, h.tools[t].want)
+            h.todo.push_back(.Job { of: call, i: .Open { ask: brainshard.one.Ask { service, want, text, job: service != .Plain }, name: "${h.name}-$call" } })
+        } else {
+            h.works[i].agent = .Some(brainshard.turns.Agent { tools: h.agent_tools.clone(), n, saved, gate: n })
+            h.todo.push_back(.Agent { of: call, i: .Start(text) })
+        }
+    }
+    // Its first entry comes before this one, so a log that says it was started holds it.
+    if news { h.result(call, "{\"started\":$call}") }
+}
+fn Hub.cancel(mut h: Hub, of: u64) {
+    if h.is_job(of) { h.todo.push_back(.Job { of, i: .Cancel }) } else { h.todo.push_back(.Agent { of, i: .Cancel }) }
+}
+
+/// The work is over and that is saved. Its outcome is worked out from its own state, so a restart finds it again.
+fn Hub.owe(mut h: Hub, of: u64) {
+    let .Some(i) = h.find(of) else { return }
+    if h.works[i].told || !h.works[i].owed.is_empty() { return }
+    let name = h.tools[h.works[i].tool].name.clone()
+    let json = ""
+    if h.works[i].job is .Some(j) {
+        let how = match j.how { .Done => "done", .Failed => "failed", .Cancelled => "cancelled", .Lost => "lost", .Unknown => "unknown" }
+        let blobs: Vec<str> = []
+        for b in j.blobs { blobs.push("$b") }
+        json = "{\"work\":$of,\"name\":${q(name)},\"how\":\"$how\",\"why\":${q(j.why)},\"files\":[${std.text.join(blobs, ",")}],\"text\":${q(j.text)}}"
+    }
+    if h.works[i].agent is .Some(a) { json = "{\"work\":$of,\"name\":${q(name)},\"how\":${q(a.how)},\"text\":${q(a.text)}}" }
+    h.works[i].owed = json
+    h.todo.push_back(.Deliver(of))
+}
+/// As the call's result if it still waits for one, and as news if not. With no conversation it waits for the next one.
+fn Hub.deliver(mut h: Hub, of: u64) {
+    let .Some(i) = h.find(of) else { return }
+    if h.works[i].owed.is_empty() || h.quiet || h.live.closing || h.live.over { return }
+    let json = std.mem.take(mut h.works[i].owed)
+    h.works[i].told = true
+    // A call that returned at once never gets a second result, however fast the work was.
+    if !h.tools[h.works[i].tool].news && h.live.calls.find_index({ k => k.n == of && !k.done }) is .Some(_) { h.result(of, json) }
+    else { h.todo.push_back(.Live(.News { of, text: json, when: .Idle })) }
+    h.drop_done(of)
+}
+
+fn Hub.on_lines(mut h: Hub, of: u64, key: u64, from: u64, lines: str) {
+    let live: Vec<brainshard.Rec> = []
+    let turns: Vec<brainshard.turns.Rec> = []
+    for l in lines.lines() {
+        // These lines were ours, and were safe. One that is not any more is left out.
+        let e = try { std.json.decode<Entry>(l)? } catch { std.json.Bad { .. } => continue }
+        if of == 0 { if e.live is .Some(r) { live.push(r.clone()) } } else if (e.of ?? 0) == of { if e.turns is .Some(r) { turns.push(r.clone()) } }
+    }
+    if of == 0 { h.todo.push_back(.Live(.Page { conn: key, from, recs: live })) } else { h.todo.push_back(.Agent { of, i: .Page { ask: key, recs: turns } }) }
+}

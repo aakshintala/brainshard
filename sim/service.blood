@@ -146,7 +146,7 @@ fn Service.about_news(mut s: Service) -> Plan {
         i.noted = true
     }
     if text.is_empty() { text = "okay then" }
-    if text.len() > 400 { text = "noted ${text[text.len() - 300..text.len()]}" }
+    if text.len() > 400 { text = "noted ${text[text.floor_char_boundary(text.len() - 300)..text.len()]}" }
     Plan { talks: [Talk { text, ms: 1600 }] }
 }
 fn Service.start(mut s: Service, from_plan: bool) {

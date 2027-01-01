@@ -22,6 +22,8 @@ pub enum In {
     Notice { name: str, text: str },
     Woke(u64),
     Cancel,
+    /// The answer to MayStart.
+    Answer { yes: bool, limit: u64, why: str },
 }
 
 @derive(Eq) pub enum Out {
@@ -45,6 +47,8 @@ pub enum In {
     Ended { how: How, why: str },
     /// Nothing more will come, not even a cost.
     Over,
+    /// Only when joined: may this be paid for?
+    MayStart,
 }
 @derive(Copy, Eq, std.Json) pub enum Sure { Known, Estimated, Unknown }
 /// Lost: it was made, and can no longer be had. Unknown: nobody here knows if it was made, or paid for.
@@ -70,6 +74,10 @@ pub enum In {
     Cost { amount: u64, sure: Sure, last: bool },
     Ended { how: How, why: str },
     Restarted,
+    /// The policy's yes. Its no is in Ended.
+    Allowed { limit: u64, why: str },
+    /// A reply, a piece or a notice that made no sense. `text` is how it began.
+    Ignored { why: str, text: str },
 }
 
 pub struct Held { after: u64, until: u64 = 0, out: Out }
@@ -79,7 +87,11 @@ pub struct One {
     name: str = "",
     way: Way = Way { job: false },
     now: u64 = 0,
-    log: Vec<Rec> = [], saved: u64 = 0, gate: u64 = 0, held: Vec<Held> = [], outs: Vec<Out> = [],
+    /// The log, when nobody else keeps it. Empty when `joined`: then the log is the host's and the policy is asked.
+    log: Vec<Rec> = [], joined: bool = false, n: u64 = 0, begun: bool = false, ok: bool = false,
+    /// What was collected, or came in the reply itself.
+    blobs: Vec<u64> = [], got: u64 = 0,
+    saved: u64 = 0, gate: u64 = 0, held: Vec<Held> = [], outs: Vec<Out> = [],
     next: u64 = 1,
     /// The one request under way besides a cancel, and the one wait.
     req: u64 = 0, step: Step = .Start, wait: u64 = 0, then: Step = .Check,
@@ -111,9 +123,11 @@ pub const MARGIN_MS: u64 = 60000
 fn One.id(mut c: One) -> u64 { c.next += 1; c.next - 1 }
 fn One.note(mut c: One, move r: Rec) {
     let json = std.json.encode<Rec>(r)
-    c.log.push(r)
-    c.gate = c.log.len()
-    let n = c.gate
+    if !c.joined { c.log.push(r) }
+    c.begun = true
+    c.n += 1
+    let n = c.n
+    c.gate = n
     c.outs.push(.Save { n, json })
 }
 /// Only once every entry so far is safe, and, if `until` is not 0, not after that time.
@@ -137,14 +151,14 @@ pub fn One.step(mut c: One, now: u64, move i: In) -> Vec<Out> {
     if c.over { return [] }
     c.now = now
     match move i {
-        .Open { ask, name } => if c.log.is_empty() { c.open(ask, name) },
+        .Open { ask, name } => if !c.begun { c.open(ask, name) },
         .Resume => c.resume(),
         .Saved(n) => {
             if n > c.saved { c.saved = n }
             for h in move std.mem.take(mut c.held) { if h.after <= c.saved { c.release(h.until, h.out.clone()) } else { c.held.push(h) } }
         }
         .SaveFailed => c.save_failed(),
-        .Piece { req, text } => if req == c.req { let n = c.read(text, false); c.pieces(n); c.take_news(n, false) },
+        .Piece { req, text } => if req == c.req && req != 0 { let n = c.read(text, false); c.pieces(n); c.take_news(n, false) },
         .Bytes { req, blob, bytes } => if req == c.req && c.step == .Start {
             if c.sound != blob { c.sound = blob; c.note(.Coming { blob, preview: false }) }
             c.outs.push(.Sound { blob, bytes })
@@ -158,6 +172,9 @@ pub fn One.step(mut c: One, now: u64, move i: In) -> Vec<Out> {
         .Notice { name, text } => c.on_notice(name, text),
         .Woke(n) => if n == c.wait && n != 0 { c.wait = 0; c.woke() },
         .Cancel => c.on_cancel(),
+        .Answer { yes, limit, why } => if c.begun && !c.ok && !c.ended && !c.starting {
+            if yes { c.ok = true; c.note(.Allowed { limit, why: why.clone() }); c.begin() } else { c.end_free(.Failed, "refused: $why") }
+        },
     }
     std.mem.take(mut c.outs)
 }
@@ -168,6 +185,7 @@ fn One.open(mut c: One, move ask: Ask, move name: str) {
     c.note(.Asked { ask, name })
     let .Some(w) = way_of(c.ask) else { c.end_free(.Failed, "this service cannot do that"); return }
     c.way = w
+    if c.joined { c.outs.push(.MayStart); return }
     c.begin()
 }
 fn One.begin(mut c: One) {
@@ -211,17 +229,23 @@ fn One.woke(mut c: One) {
     c.request(s, 0)
 }
 
-fn One.read(c: One, text: str, job: bool) -> News {
-    let v = try { std.json.Value.parse(text)? } catch { std.json.Bad { .. } => return News { why: "unreadable" } }
-    if job { read_job(c.ask, v) } else { read_answer(v) }
+fn One.read(mut c: One, text: str, job: bool) -> News {
+    let v = try { std.json.Value.parse(text)? } catch { std.json.Bad { .. } => { c.ignore("not JSON", text); return News { why: "unreadable" } } }
+    let n = if job { read_job(c.ask, v) } else { read_answer(c.ask, v) }
+    if !n.odd.is_empty() { c.ignore(n.odd, text) }
+    n
 }
+fn One.ignore(mut c: One, why: str, text: str) { c.note(.Ignored { why: why.clone(), text: brainshard.start_of(text) }) }
 
 fn One.on_reply(mut c: One, status: u64, text: str, blob: u64) {
     c.req = 0
     let ok = status >= 200 && status < 300
     let broken = status >= 500 || status == 429
     match c.step {
-        .Upload => if ok { c.file = c.read(text, true).job; c.start() } else { c.end_free(.Failed, "upload: $status") },
+        .Upload => if ok {
+            c.file = c.read(text, true).job
+            if c.file.is_empty() { c.end_free(.Failed, "upload: no id came back") } else { c.start() }
+        } else { c.end_free(.Failed, "upload: $status") },
         .Start => if c.way.job { c.on_start_reply(ok, status, text) } else { c.on_answer(ok, status, text, blob) },
         .Find => {
             if broken { c.missed(.Find); return }
@@ -232,9 +256,15 @@ fn One.on_reply(mut c: One, status: u64, text: str, blob: u64) {
         .Check | .Told => {
             if status == 404 || status == 410 { c.gone(); return }
             if !ok { c.missed(.Check); return }
-            c.misses = 0
             let n = c.read(text, true)
+            if n.state == .Silent || (!n.job.is_empty() && n.job != c.job) {
+                // It says nothing about our job. A cost in it still counts.
+                if n.state != .Silent { c.ignore("about another job", text) } else if n.odd.is_empty() && n.why != "unreadable" { c.ignore("it does not say how the job is", text) }
+                c.missed(.Check)
+                return
+            }
             c.pieces(n)
+            c.misses = 0
             c.take_news(n, true)
             if c.req == 0 && c.wait == 0 { c.carry_on() }
         }
@@ -244,6 +274,7 @@ fn One.on_reply(mut c: One, status: u64, text: str, blob: u64) {
                 let item = c.item
                 c.note(.Got { item, blob })
                 c.outs.push(.Got { item, blob })
+                c.blobs.push(blob)
                 c.item += 1
                 c.collect()
             } else if status == 425 { let ms = std.num.max(c.way.poll_ms, 1000); c.pause(.Collect, ms) }
@@ -348,7 +379,7 @@ fn One.carry_on(mut c: One) {
 }
 
 fn One.on_notice(mut c: One, name: str, text: str) {
-    if c.log.is_empty() || c.way.push_ms == 0 || name != c.name { return }
+    if !c.begun || c.way.push_ms == 0 || name != c.name { return }
     let n = c.read(text, true)
     if c.job.is_empty() {
         if !c.starting || n.job.is_empty() { return }
@@ -358,7 +389,7 @@ fn One.on_notice(mut c: One, name: str, text: str) {
         c.took(n)
         return
     }
-    if n.job != c.job { return }
+    if n.job != c.job { c.ignore("a notice about another job", text); return }
     c.take_news(n, false)
 }
 
@@ -431,6 +462,7 @@ fn One.collect(mut c: One) {
         let blob = c.items[c.item].blob
         if blob == 0 && !c.items[c.item].link.is_empty() { c.request(.Collect, 0); return }
         let item = c.item
+        if blob != 0 && !c.blobs.contains(blob) { c.blobs.push(blob) }
         c.outs.push(.Got { item, blob })
         c.item += 1
     }
@@ -450,7 +482,7 @@ fn One.gone(mut c: One) {
 }
 
 fn One.on_cancel(mut c: One) {
-    if c.ended || c.cancel || c.log.is_empty() { return }
+    if c.ended || c.cancel || !c.begun { return }
     c.cancel = true
     c.note(.CancelAsked)
     if !c.sent {
@@ -546,9 +578,16 @@ fn One.save_failed(mut c: One) {
 
 /// Rebuild from any start of a log. Nothing is asked for until Resume, because the time is not known.
 pub fn restore(move log: Vec<Rec>) -> One {
-    let c = One { saved: log.len(), gate: log.len() }
-    let got: u64 = 0
-    for r in log {
+    let c = One { next: 1 }
+    for r in log { c.replay(r) }
+    c.log = log
+    c.n = c.log.len()
+    c.sealed()
+    c
+}
+/// One entry of this call's, in order.
+pub fn One.replay(mut c: One, r: Rec) {
+        c.begun = true
         match r {
             .Asked { ask, name } => { c.ask = ask.clone(); c.name = name.clone(); c.way = way_of(ask) ?? Way { job: false } }
             .Starting { at, file } => { c.at = at; c.file = file.clone(); c.starting = true; c.sent = true }
@@ -558,20 +597,24 @@ pub fn restore(move log: Vec<Rec>) -> One {
             .Coming { blob, preview } => { if !preview { c.sound = blob } }
             .CancelAsked => { c.cancel = true }
             .CancelSaid { .. } => { c.cancel_said = true }
-            .Made { items, .. } => { c.made = true; c.items = items.clone() }
-            .Got { .. } => { got += 1 }
+            .Made { items, .. } => { c.made = true; c.items = items.clone(); for i in items { if i.blob != 0 { c.blobs.push(i.blob) } } }
+            .Got { blob, .. } => { c.got += 1; if !c.blobs.contains(blob) { c.blobs.push(blob) } }
             .Cost { amount, sure, last } => { c.cost = amount; c.sure = sure; c.cost_last = last }
             .Ended { how, why } => { c.ended = true; c.how = how; c.why = why.clone() }
-            .Restarted => {}
+            .Restarted | .Ignored { .. } => {}
+            .Allowed { .. } => { c.ok = true }
         }
-    }
+}
+/// The whole log has been read.
+pub fn One.sealed(mut c: One) {
+    c.saved = c.n
+    c.gate = c.n
+    let got = c.got
     // Content that was in the reply itself is in Made. Only what was behind a link has a Got.
     for i in c.items { if i.link.is_empty() { c.item += 1 } else if got > 0 { got -= 1; c.item += 1 } else { break } }
-    c.log = log
-    c
 }
 fn One.resume(mut c: One) {
-    if c.log.is_empty() { return }
+    if !c.begun { return }
     c.note(.Restarted)
     if c.ended {
         // The app may never have been told.
@@ -582,7 +625,7 @@ fn One.resume(mut c: One) {
     }
     if way_of(c.ask) is .None { c.end_free(.Failed, "this service cannot do that"); return }
     if !c.starting {
-        if c.cancel { c.end_free(.Cancelled, "before it started") } else { c.begin() }
+        if c.cancel { c.end_free(.Cancelled, "before it started") } else if c.joined && !c.ok { c.outs.push(.MayStart) } else { c.begin() }
         return
     }
     if c.made {

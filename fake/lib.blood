@@ -44,3 +44,50 @@ pub fn tick(h: u64, now: u64, mut out: [u8]) -> u64 {
 @export("fk_errors")
 pub fn errors(h: u64) -> u64 { std.hot.with_box_mut<sim.Service, u64>(h, { mut s => s.errors.len() }) }
 @export("fk_free") pub fn free(h: u64) { std.hot.box_drop<sim.Service>(h) }
+
+/// True while there is something to send or to wait for.
+@export("fk_busy") pub fn busy(h: u64) -> u32 { if std.hot.with_box_mut<sim.Service, bool>(h, { mut s => s.busy() }) { 1 } else { 0 } }
+/// The next reply the model makes, as one PlanOf.
+@export("fk_plan") pub fn plan(h: u64, text: [u8]) {
+    let t = text_of(text)
+    let p = try { std.json.decode<PlanOf>(t)? } catch { std.json.Bad { .. } => return }
+    let all = plans_of(Script { plans: [p], events: [], end: 0 })
+    std.hot.with_box_mut<sim.Service, ()>(h, { mut s => for x in all { let talks: Vec<sim.Talk> = []; for k in x.talks { talks.push(sim.Talk { text: k.text.clone(), ms: k.ms }) }; let asks: Vec<sim.Ask> = []; for k in x.asks { asks.push(sim.Ask { name: k.name.clone(), args: k.args.clone() }) }; s.plans.push(sim.Plan { talks, asks }) } })
+}
+/// What the live service was sent, and what it objected to, since this was last asked: two lists.
+@export("fk_got")
+pub fn got(h: u64, mut out: [u8]) -> u64 {
+    let (a, b) = std.hot.with_box_mut<sim.Service, (Vec<str>, Vec<str>)>(h, { mut s => (std.mem.take(mut s.got), std.mem.take(mut s.errors)) })
+    put("[${std.json.encode<Vec<str>>(a)},${std.json.encode<Vec<str>>(b)}]", mut out)
+}
+fn put(t: str, mut out: [u8]) -> u64 {
+    let from: [u8] = t
+    for i in 0..t.len() { out[i] = from[i] }
+    t.len()
+}
+
+// The shop of `sim.one`: the service for jobs.
+@derive(std.Json) pub struct ShopOf { service: str, think_ms: u64, queue_ms: u64, price: u64, lose: u64 = 0, busy: u64 = 0, fail: str = "", cancel: str = "", bill_ms: u64 = 0 }
+@derive(std.Json) pub struct BackOf { after: u64, status: u64, text: str, raw: str, lost: bool, piece: bool }
+@derive(std.Json) pub struct SoldOf { id: str, key: str, at: u64, cancelled: bool, charge: u64 }
+
+@export("sh_create")
+pub fn shop_create(config: [u8]) -> u64 {
+    let c = try { std.json.decode<ShopOf>(text_of(config))? } catch { std.json.Bad { .. } => return 0 }
+    let service: brainshard.one.Service = match c.service { "kling" => .Kling, "bedrock" => .Bedrock, "transcribe" => .Transcribe, "luma" => .Luma, "gemini" => .Gemini, _ => .Runway }
+    std.hot.box_new<sim.one.Shop>(sim.one.Shop { service, think_ms: c.think_ms, queue_ms: c.queue_ms, price: c.price, lose: c.lose, busy: c.busy, fail: c.fail.clone(), cancel: c.cancel.clone(), bill_ms: c.bill_ms })
+}
+@export("sh_receive")
+pub fn shop_receive(h: u64, now: u64, verb: [u8], url: [u8], body: [u8], mut out: [u8]) -> u64 {
+    let (v, u, b) = (text_of(verb), text_of(url), text_of(body))
+    let all: Vec<BackOf> = []
+    for x in std.hot.with_box_mut<sim.one.Shop, Vec<sim.one.Back>>(h, { mut s => s.receive(now, v, u, b) }) { all.push(BackOf { after: x.after, status: x.status, text: x.text.clone(), raw: x.raw.clone(), lost: x.lost, piece: x.piece }) }
+    put(std.json.encode<Vec<BackOf>>(all), mut out)
+}
+/// Its own record of every job it started.
+@export("sh_sold")
+pub fn shop_sold(h: u64, mut out: [u8]) -> u64 {
+    let all = std.hot.with_box_mut<sim.one.Shop, Vec<SoldOf>>(h, { mut s => let o: Vec<SoldOf> = []; for w in s.jobs { o.push(SoldOf { id: w.id.clone(), key: w.key.clone(), at: w.at, cancelled: w.cancelled, charge: s.charge(w) }) }; o })
+    put(std.json.encode<Vec<SoldOf>>(all), mut out)
+}
+@export("sh_free") pub fn shop_free(h: u64) { std.hot.box_drop<sim.one.Shop>(h) }

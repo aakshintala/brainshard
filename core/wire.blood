@@ -11,6 +11,10 @@ fn dig(v: std.json.Value, path: str) -> Option<view std.json.Value> {
 }
 pub fn txt(v: std.json.Value, path: str) -> str { if dig(v, path) is .Some(x) { x.as_str() ?? "" } else { "" } }
 pub fn num(v: std.json.Value, path: str) -> u64 { if dig(v, path) is .Some(x) { x.as_u64() ?? 0 } else { 0 } }
+/// More sound than this in one message, or more tokens in one reply, is a mistake. It also keeps every sum small.
+pub const MOST_BYTES: u64 = 67108864
+pub const MOST_TOKENS: u64 = 1099511627776
+pub fn tokens(v: std.json.Value, path: str) -> u64 { let n = num(v, path); if n > MOST_TOKENS { 0 } else { n } }
 pub fn has(v: std.json.Value, path: str) -> bool { if dig(v, path) is .Some(x) { !x.is_null() } else { false } }
 /// The members of an array, or none.
 pub fn each(v: std.json.Value, path: str) -> Vec<std.json.Value> {
@@ -23,16 +27,99 @@ pub fn each(v: std.json.Value, path: str) -> Vec<std.json.Value> {
 pub const BYTES_PER_MS: u64 = 48
 
 fn Core.on_message(mut c: Core, text: str) {
-    let v = try { std.json.Value.parse(text)? } catch { std.json.Bad { .. } => return }
-    match c.kind { .OpenAI => c.openai(v), .Gemini => c.gemini(v) }
+    let v = try { std.json.Value.parse(text)? } catch { std.json.Bad { .. } => { c.ignore("not JSON", text); return } }
+    let odd = match c.kind { .OpenAI => odd_openai(v), .Gemini => odd_gemini(v) }
+    if !odd.is_empty() { c.ignore(odd, text) }
+    match c.kind {
+        // The end of a reply is the end of it, however badly it is put.
+        .OpenAI => if odd.is_empty() || txt(v, "type") == "response.done" || txt(v, "type") == "error" { c.openai(v) },
+        // One message holds several things, and the rest of it may be good.
+        .Gemini => c.gemini(v),
+    }
 }
+/// Nothing comes of this message, or of a part of it. The log says so.
+fn Core.ignore(mut c: Core, why: str, text: str) {
+    let _ = c.note(.Ignored { why: why.clone(), text: start_of(text) })
+}
+pub fn start_of(text: str) -> str { text[0..text.floor_char_boundary(std.num.min(200, text.len()))].clone() }
+
+/// What a field must hold, if anything: a word, whole number, switch, object or list. `!` marks one that must be there.
+fn odd_field(v: std.json.Value, path: str, want: str) -> str {
+    let must = want.starts_with("!")
+    let kind = if must { want[1..want.len()].clone() } else { want.clone() }
+    let .Some(x) = dig(v, path) else { return if must { "no $path" } else { "" } }
+    if x.is_null() { return if must { "no $path" } else { "" } }
+    let good = match kind {
+        "word" => x.is_str() && (!must || (x.as_str() ?? "") != ""),
+        "text" => x.is_str(),
+        "count" => x.as_u64() is .Some(n) && n <= MOST_TOKENS,
+        "bytes" => x.as_u64() is .Some(n) && n <= MOST_BYTES,
+        "switch" => x.is_bool(),
+        "object" => x.is_object(),
+        _ => x.is_array(),
+    }
+    if good { "" } else { "$path is not a $kind" }
+}
+pub fn odd_fields(v: std.json.Value, want: str) -> str {
+    for f in want.split(" ") {
+        let p = f.split(":")
+        let bad = odd_field(v, p[0], p[1])
+        if !bad.is_empty() { return bad }
+    }
+    ""
+}
+fn odd_openai(v: std.json.Value) -> str {
+    match txt(v, "type") {
+        "input_audio_buffer.speech_started" => odd_fields(v, "item_id:!word"),
+        "conversation.item.input_audio_transcription.completed" => odd_fields(v, "item_id:!word transcript:!text"),
+        "response.output_audio.delta" => odd_fields(v, "item_id:!word delta.audio_bytes:!bytes"),
+        "response.output_audio_transcript.delta" => odd_fields(v, "item_id:!word delta:!text"),
+        "response.function_call_arguments.done" => odd_fields(v, "call_id:!word name:!word arguments:!text"),
+        "response.done" => odd_fields(v, "response:!object response.status:!word response.status_details.reason:text response.usage:object response.usage.input_tokens:count response.usage.output_tokens:count"),
+        "error" => "the service says: ${start_of(txt(v, "error.code"))}",
+        "session.updated" | "input_audio_buffer.speech_stopped" | "response.created" => "",
+        // Known, and of no use here.
+        "session.created" | "rate_limits.updated" | "input_audio_buffer.committed" | "conversation.item.added" | "conversation.item.done"
+        | "conversation.item.truncated" | "conversation.item.input_audio_transcription.delta" | "response.output_item.added" | "response.output_item.done"
+        | "response.content_part.added" | "response.content_part.done" | "response.output_audio.done" | "response.output_audio_transcript.done"
+        | "response.function_call_arguments.delta" => "",
+        _ => "no known type",
+    }
+}
+fn odd_gemini(v: std.json.Value) -> str {
+    if !v.is_object() { return "not an object" }
+    let known: u64 = 0
+    for k in ["setupComplete", "sessionResumptionUpdate", "voiceActivity", "serverContent", "toolCall", "toolCallCancellation", "usageMetadata", "goAway"] {
+        if dig(v, k) is .Some(x) { known += 1; if !x.is_object() { return "$k is not an object" } }
+    }
+    if known == 0 && v.len() > 0 { return "nothing known in it" }
+    let bad = odd_fields(v, "sessionResumptionUpdate.newHandle:text voiceActivity.type:text serverContent.inputTranscription:object serverContent.inputTranscription.text:text serverContent.outputTranscription:object serverContent.outputTranscription.text:text serverContent.interrupted:switch serverContent.turnComplete:switch serverContent.modelTurn:object serverContent.modelTurn.parts:list toolCall.functionCalls:list toolCallCancellation.ids:list usageMetadata.promptTokenCount:count usageMetadata.responseTokenCount:count")
+    if !bad.is_empty() { return bad }
+    match txt(v, "voiceActivity.type") { "" | "ACTIVITY_START" | "ACTIVITY_END" => {}, _ => return "voiceActivity.type is not known" }
+    for p in each(v, "serverContent.modelTurn.parts") {
+        let b = odd_fields(p, "inlineData:object inlineData.data.audio_bytes:bytes")
+        if !b.is_empty() { return b }
+        if !p.is_object() || (!has(p, "inlineData.data.audio_bytes") && !(has(p, "text") && !has(p, "inlineData"))) { return "a part with no sound in it" }
+    }
+    for f in each(v, "toolCall.functionCalls") { let b = odd_fields(f, "id:!word name:!word args:object"); if !b.is_empty() { return b } }
+    for g in each(v, "toolCallCancellation.ids") { if !g.is_str() { return "a cancelled id is not a word" } }
+    ""
+}
+fn yes(v: std.json.Value, path: str) -> bool { if dig(v, path) is .Some(x) { x.as_bool() ?? false } else { false } }
 
 fn Core.begin(mut c: Core, continues: u64) {
+    if c.making != 0 {
+        // A second one before the first was ended. The first still gets its ending.
+        let old = c.making
+        let _ = c.note(.Used { reply: old, input: 0, output: 0, known: false })
+        c.made(old, "lost")
+    }
     let n = c.id()
     let session = c.session
     let cut = std.mem.take(mut c.lost_cut)
     c.making = n
     c.asked_reply = false
+    c.handed = []
     c.lost = 0
     let _ = c.note(.ReplyBegan { reply: n, continues })
     c.replies.push(Reply { n, session })
@@ -47,7 +134,7 @@ fn Core.part(mut c: Core, item: str) -> Option<(u64, u64)> {
     .Some((i, c.replies[i].parts.len() - 1))
 }
 fn Core.sound(mut c: Core, item: str, bytes: u64) {
-    let .Some(at) = c.part(item) else { return }
+    let .Some(at) = c.part(item) else { c.ignore("sound with no reply", item); return }
     let reply = c.making
     // Cut, or being cut: more sound must not reach the speaker.
     if !c.replies[at.0].cut.is_empty() || (!c.stopping.is_empty() && reply <= c.stop_upto) {
@@ -68,6 +155,7 @@ fn Core.words(mut c: Core, item: str, s: str) {
 fn Core.new_turn(mut c: Core, item: str) {
     let turn = c.id()
     c.person = turn
+    if c.turns.len() >= 32 { let _ = c.turns.try_remove(0) }
     c.turns.push(Turn { n: turn, item: item.clone() })
     let _ = c.note(.PersonBegan { turn })
 }
@@ -95,12 +183,13 @@ fn Core.openai(mut c: Core, v: std.json.Value) {
         "response.function_call_arguments.done" => c.on_call(txt(v, "call_id"), txt(v, "name"), txt(v, "arguments")),
         "response.done" => {
             let n = c.making
-            if n == 0 { return }
+            if n == 0 { c.ignore("the end of no reply", ""); return }
             let why = txt(v, "response.status_details.reason")
             let how = txt(v, "response.status")
+            if how.is_empty() { how = "unreadable" }
             // The service can know about an interruption first.
             if how == "cancelled" && why == "turn_detected" { c.stop_sound("person") }
-            let _ = c.note(.Used { reply: n, input: num(v, "response.usage.input_tokens"), output: num(v, "response.usage.output_tokens"), known: has(v, "response.usage") })
+            let _ = c.note(.Used { reply: n, input: tokens(v, "response.usage.input_tokens"), output: tokens(v, "response.usage.output_tokens"), known: has(v, "response.usage") })
             c.made(n, if why.is_empty() { how } else { "$how: $why" })
         }
         "error" => {
@@ -129,7 +218,7 @@ fn Core.gemini(mut c: Core, v: std.json.Value) {
         let _ = c.note(.PersonSaid { turn, text: heard })
     }
     let bytes: u64 = 0
-    for p in each(v, "serverContent.modelTurn.parts") { bytes += num(p, "inlineData.data.audio_bytes") }
+    for p in each(v, "serverContent.modelTurn.parts") { let b = num(p, "inlineData.data.audio_bytes"); if b <= MOST_BYTES && bytes <= MOST_BYTES { bytes += b } }
     let said = txt(v, "serverContent.outputTranscription.text")
     if (bytes > 0 || !said.is_empty()) && c.making == 0 {
         // Nobody asked for this one: it is the cut-off reply, carried on by the service.
@@ -139,7 +228,7 @@ fn Core.gemini(mut c: Core, v: std.json.Value) {
     if bytes > 0 { c.sound("g", bytes) }
     for f in each(v, "toolCall.functionCalls") {
         let args = if dig(f, "args") is .Some(a) { a.encode() } else { "{}" }
-        c.on_call(txt(f, "id"), txt(f, "name"), args)
+        if !txt(f, "id").is_empty() { c.on_call(txt(f, "id"), txt(f, "name"), args) }
     }
     for g in each(v, "toolCallCancellation.ids") {
         let gone = g.as_str() ?? ""
@@ -150,15 +239,15 @@ fn Core.gemini(mut c: Core, v: std.json.Value) {
             let _ = c.note(.Returned { call: n, how: "cancelled by the service", json: "null", when: .Silent })
         }
     }
-    if has(v, "serverContent.interrupted") {
+    if yes(v, "serverContent.interrupted") {
         c.broken = true
         // The person and the app stop the sound themselves, before this comes. It does not say why.
         c.stop_sound(if c.speaking { "person" } else { "service" })
     }
-    if has(v, "serverContent.turnComplete") {
+    if yes(v, "serverContent.turnComplete") {
         let n = c.making
         let known = has(v, "usageMetadata")
-        if known || n != 0 { let _ = c.note(.Used { reply: n, input: num(v, "usageMetadata.promptTokenCount"), output: num(v, "usageMetadata.responseTokenCount"), known }) }
+        if known || n != 0 { let _ = c.note(.Used { reply: n, input: tokens(v, "usageMetadata.promptTokenCount"), output: tokens(v, "usageMetadata.responseTokenCount"), known }) }
         let how = if c.broken { "interrupted" } else { "completed" }
         c.broken = false
         if n != 0 { c.made(n, how) }

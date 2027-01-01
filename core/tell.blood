@@ -1,0 +1,97 @@
+/// Throwaway: the conversation as text, for a service that starts with an empty memory.
+/// It reads each entry once, and keeps only the last few lines open.
+namespace brainshard
+
+@derive(Copy, Eq) pub enum Who { Person, Reply, Done }
+pub struct Line1 { who: Who, key: u64 = 0, text: str = "" }
+pub struct Teller { lines: Vec<Line1>, some: bool = false }
+
+/// How many later lines one may wait for its words. Words that come after that get a line of their own.
+pub const WINDOW: u64 = 32
+/// Entries in one page.
+pub const PAGE: u64 = 100
+
+fn Teller.find(t: Teller, who: Who, key: u64) -> Option<u64> { t.lines.find_index({ l => l.who == who && l.key == key }) }
+fn Teller.say(mut t: Teller, move text: str) { t.lines.push(Line1 { who: .Done, text }) }
+
+/// A reply stands where it began, so a person who interrupted it comes after it.
+fn Teller.take(mut t: Teller, r: Rec) {
+    match r {
+        .PersonBegan { turn } => { t.some = true; t.lines.push(Line1 { who: .Person, key: turn }) }
+        .PersonSaid { turn, text } => if t.find(.Person, turn) is .Some(i) { t.lines[i].text.push(text) } else { t.say("person, earlier: $text") },
+        .AppSaid { text, .. } => { t.some = true; t.say("app: $text") }
+        .News { text, .. } => { t.some = true; t.say("news: $text") }
+        .ReplyBegan { reply, .. } => { t.some = true; t.lines.push(Line1 { who: .Reply, key: reply }) }
+        .ReplyMade { reply, text, .. } => if t.find(.Reply, reply) is .Some(i) { t.lines[i].text = text.clone() },
+        .ReplyHeard { reply, text, why, .. } => {
+            let line = if text.is_empty() { "" } else if why == "all" { "you: $text" } else { "you: $text [cut off: $why]" }
+            if t.find(.Reply, reply) is .Some(i) { t.lines[i].who = .Done; t.lines[i].text = line } else if why != "all" { t.say("you were cut off earlier, after: $text") }
+        }
+        .Called { name, args, .. } => { t.some = true; t.say("you called $name $args") }
+        .Returned { how, json, .. } => t.say("result ($how): $json"),
+        _ => {}
+    }
+}
+/// The lines at the front that can no longer change, or all of them.
+fn Teller.give(mut t: Teller, all: bool) -> str {
+    let out: str = ""
+    let n: u64 = 0
+    let total = t.lines.len()
+    for l in t.lines {
+        if !all && l.who != .Done && total - n <= WINDOW { break }
+        n += 1
+        let line = match l.who {
+            .Done => l.text.clone(),
+            .Person => "person: ${if l.text.is_empty() { "[not transcribed]" } else { l.text }}",
+            .Reply => if l.text.is_empty() { "" } else { "you: ${l.text} [still being spoken]" },
+        }
+        if line.is_empty() { continue }
+        if !out.is_empty() { out.push("\n") }
+        out.push(line)
+    }
+    let i: u64 = 0
+    t.lines.retain({ _l => i += 1; i > n })
+    out
+}
+
+pub fn history(log: Vec<Rec>) -> str {
+    let t = Teller { lines: [] }
+    for r in log { t.take(r) }
+    t.give(true)
+}
+
+/// Ask for the next page, or finish when nothing of ours is left to tell.
+fn Core.tell(mut c: Core) {
+    let from = c.tell_from
+    if from > c.gate { c.told(); return }
+    let upto = std.num.min(c.gate, from + PAGE - 1)
+    c.tell_upto = upto
+    let conn = c.conn
+    c.after_save(0, .Fetch { conn, from, upto })
+}
+fn Core.on_page(mut c: Core, recs: Vec<Rec>) {
+    for r in recs { c.teller.take(r) }
+    c.tell_part(false)
+    c.tell_from = c.tell_upto + 1
+    c.tell()
+}
+fn Core.tell_part(mut c: Core, all: bool) {
+    let t = c.teller.give(all)
+    if t.is_empty() { return }
+    let conn = c.conn
+    let text = c.quiet(t)
+    c.after_save(0, .Send { conn, text })
+}
+fn Core.told(mut c: Core) {
+    c.tell_part(true)
+    let some = c.teller.some
+    c.teller = Teller { lines: [] }
+    c.telling = false
+    c.ready = true
+    c.handed = []
+    if some { let _ = c.note(.Told) }
+    // All of it was in what was told. It may still need an answer.
+    for p in std.mem.take(mut c.pending) { if p.asks { c.want_reply = true } }
+    c.after_save(0, .Ready)
+    c.maybe_ask()
+}
