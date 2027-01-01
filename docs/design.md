@@ -62,7 +62,7 @@ The core has no clock, file, network or thread. The *host* (the kit, or the app 
 2. **Taking turns.** Model calls repeated, with functions in between.
 3. **Live.** Input and output flow at once.
 
-Each is a first-class interface. A model that takes minutes (video, for example) runs as a job: the core records its id, waits without running, and checks on it later.
+Each is a first-class interface. Work that takes minutes runs as a job: the core records its id, waits without running, and checks on it later or is told that it has finished. Video usually works this way, and images and transcripts sometimes do, so each call says whether it is a job. Services delete results, some within an hour, so the core also records when a result must be collected by, if the service says.
 
 ### One round of turn-taking
 
@@ -188,7 +188,7 @@ Each rule needs a test. The first four also need a property test over random ord
 2. **Never repeat a function by surprise.** If a crash leaves a call without a result, its outcome is recorded as unknown and the model is told. The core runs it again only if it is marked safe to repeat.
 3. **Every turn ends,** as done, cancelled, failed or unknown, even when the host cannot do what it was asked. If a save fails, the turn ends as failed: the app is told, and nothing that waits on that save starts. That ending is not in the log, because the store could not take it; a rebuild finds the turn still open and carries on under rules 2, 4 and 5.
 4. **Any start of the log is a valid state.** Rebuilding from the first *n* entries gives an agent that can carry on, for every *n*.
-5. **Never pay for a job twice when it can be avoided.** The intent is saved before a job starts, and its id as soon as it is known. After a restart the core checks on that job. If the id was never saved, the job starts again only when the provider treats the same key as the same job. Otherwise its outcome is unknown.
+5. **Never pay for a job twice when it can be avoided.** The intent is saved before a job starts, and its id as soon as it is known. After a restart the core checks on that job. If the id was never saved, the core looks the job up by an id of our own, where the provider allows that. If it can't, the job starts again only when the provider treats the same key as the same job and the key is still valid. Otherwise its outcome is unknown. The host never resends a start by itself.
 6. **Every function call gets a result,** in the view and in the log, including calls that were refused, cancelled or cut off.
 7. **A "no" is obeyed,** and so is a limit that came with a "yes".
 
