@@ -1,0 +1,309 @@
+/// A fake host, a fake person and a scripted clock around one core and one fake service.
+namespace sim
+
+pub const TICK: u64 = 20
+
+pub struct Saving { at: u64, n: u64, json: str }
+pub struct Clip { reply: u64, ms: u64 }
+pub struct Job { at: u64, call: u64 }
+pub struct Wire { at: u64, conn: u64, up: bool, text: str }
+pub struct Due { at: u64, input: brainshard.In }
+
+pub struct World {
+    now: u64 = 0,
+    core: brainshard.Core,
+    service: Service,
+    tools: Vec<brainshard.Tool>,
+    // Settings.
+    save_ms: u64 = 40, stop_ms: u64 = 20, net_ms: u64 = 40, fn_ms: u64 = 3000,
+    fn_json: str = "{\"temp_c\":11}",
+    fn_when: brainshard.When = .Idle,
+    /// The save with this number fails.
+    bad_save: u64 = 0,
+    // The store: what is on disk, and what is on its way.
+    disk: Vec<str> = [], saving: Vec<Saving> = [],
+    // The speaker. `heard` is the truth about each reply.
+    queue: Vec<Clip> = [], heard: Map<u64, u64>, last: u64 = 0, unsaid: bool = false,
+    // Functions.
+    jobs: Vec<Job> = [], ran: Vec<str> = [],
+    // The network.
+    conn: u64 = 0, wires: Vec<Wire> = [], due: Vec<Due> = [],
+    connects: u64 = 0, sends: u64 = 0,
+    ended: str = "",
+    /// Things a correct core never makes happen.
+    wrong: Vec<str> = [],
+    /// Sound heard from replies whose beginning was never saved.
+    unlogged_ms: u64 = 0,
+}
+
+pub fn World.new(kind: brainshard.Kind) -> World {
+    let tools: Vec<brainshard.Tool> = [brainshard.Tool { name: "weather" }, brainshard.Tool { name: "look", safe: true }]
+    World {
+        core: brainshard.Core { kind, tools: tools.clone() }, service: Service { kind }, tools,
+        heard: Map.new<u64, u64>(),
+    }
+}
+
+pub fn World.feed(mut w: World, move i: brainshard.In) {
+    for o in w.core.step(i) { w.act(o) }
+}
+fn World.soon(mut w: World, ms: u64, move input: brainshard.In) { w.due.push(Due { at: w.now + ms, input }) }
+
+/// Is an entry that starts with this on disk?
+pub fn World.on_disk(w: World, start: str) -> bool { w.disk.find_index({ l => l.contains(start) }) is .Some(_) }
+
+fn World.act(mut w: World, o: brainshard.Out) {
+    if !w.ended.is_empty() { w.wrong.push("something after the end") }
+    match o {
+        .Save { n, json } => {
+            if n != w.disk.len() + w.saving.len() + 1 { w.wrong.push("save $n out of order") }
+            let at = w.now + w.save_ms
+            w.saving.push(Saving { at, n, json: json.clone() })
+        }
+        .Connect(n) => {
+            w.connects += 1
+            if !w.on_disk("\"conn\":$n,") { w.wrong.push("connected before its entry was saved") }
+            w.conn = n
+            w.soon(100, .Connected(n))
+        }
+        .Hangup(n) => if n == w.conn { w.conn = 0; w.wires = []; w.service.on_close() },
+        .Send { conn, text } => {
+            w.sends += 1
+            if conn != w.conn { w.wrong.push("sent on a dead connection"); return }
+            w.wires.push(Wire { at: w.now + w.net_ms, conn, up: true, text: text.clone() })
+        }
+        .Play { reply, ms } => w.queue.push(Clip { reply, ms }),
+        .StopSound => {
+            w.queue = []
+            let reply = w.last
+            let ms = w.heard.lookup(reply) ?? 0
+            w.soon(w.stop_ms, .SoundStopped { reply, ms })
+        }
+        .Run { call, name, args } => {
+            if !w.on_disk("\"call\":$call,\"ext\"") { w.wrong.push("ran before its entry was saved") }
+            let id = "$name $args"
+            if name != "look" && w.ran.contains(id) { w.wrong.push("ran twice: $id") }
+            w.ran.push(id)
+            w.jobs.push(Job { at: w.now + w.fn_ms, call })
+        }
+        .CancelRun(n) => w.jobs.retain({ x => x.call != n }),
+        .Ended(why) => w.ended = why.clone(),
+    }
+}
+
+fn World.play(mut w: World) {
+    let left = TICK
+    while left > 0 && !w.queue.is_empty() {
+        let reply = w.queue[0].reply
+        let ms = std.num.min(left, w.queue[0].ms)
+        if reply != w.last && w.unsaid { w.say_played() }
+        w.heard.insert(reply, (w.heard.lookup(reply) ?? 0) + ms)
+        w.last = reply
+        w.unsaid = true
+        left -= ms
+        if ms == w.queue[0].ms { let _ = w.queue.try_remove(0) } else { w.queue[0].ms -= ms }
+    }
+    if w.unsaid && (w.queue.is_empty() || w.now % 200 == 0) { w.say_played() }
+}
+fn World.say_played(mut w: World) {
+    w.unsaid = false
+    let reply = w.last
+    let ms = w.heard.lookup(reply) ?? 0
+    w.feed(.Played { reply, ms })
+}
+
+pub fn World.tick(mut w: World) {
+    w.now += TICK
+    w.play()
+    while !w.saving.is_empty() && w.saving[0].at <= w.now {
+        let n = w.saving[0].n
+        if n == w.bad_save { w.saving = []; w.feed(.SaveFailed); break }
+        w.disk.push(w.saving[0].json.clone())
+        let _ = w.saving.try_remove(0)
+        w.feed(.Saved(n))
+    }
+    for d in move std.mem.take(mut w.due) {
+        if d.at > w.now { w.due.push(d); continue }
+        if d.input is .Connected(n) { if n != w.conn { continue }; w.service.on_open() }
+        w.feed(d.input.clone())
+    }
+    for x in move std.mem.take(mut w.jobs) {
+        if x.at > w.now { w.jobs.push(x); continue }
+        w.feed(.Result { call: x.call, json: w.fn_json.clone(), when: w.fn_when })
+    }
+    for m in move std.mem.take(mut w.wires) {
+        if m.conn != w.conn { continue }
+        if m.at > w.now { w.wires.push(m); continue }
+        if m.up { w.service.receive(m.text) } else { w.feed(.Message { conn: m.conn, text: m.text.clone() }) }
+    }
+    let was = w.service.open
+    let conn = w.conn
+    for t in w.service.tick(w.now) { w.wires.push(Wire { at: w.now + w.net_ms, conn, up: false, text: t.clone() }) }
+    // It refused the handle.
+    if conn != 0 && was == false && w.service.got.len() > 0 && w.sent_setup() { w.drop() }
+}
+/// The service closed by itself after it got something on this connection.
+fn World.sent_setup(w: World) -> bool {
+    w.due.find_index({ d => d.input is .Connected(_) }) is .None && w.wires.is_empty() && !w.service.open && w.core.up
+}
+pub fn World.run(mut w: World, ms: u64) { let end = w.now + ms; while w.now < end { w.tick() } }
+/// Run until nothing is left to happen. Says so if that never comes.
+pub fn World.settle(mut w: World) {
+    let end = w.now + 120000
+    while w.now < end {
+        w.tick()
+        if w.queue.is_empty() && w.saving.is_empty() && w.due.is_empty() && w.jobs.is_empty() && w.wires.is_empty() && (!w.service.busy() || w.conn == 0) { return }
+    }
+    w.wrong.push("never settled")
+}
+
+pub fn World.person(mut w: World, text: str, ms: u64) { w.service.now = w.now; w.service.person(text, ms) }
+/// The connection is lost. Whatever was on its way is gone.
+pub fn World.drop(mut w: World) {
+    let n = w.conn
+    if n == 0 { return }
+    w.conn = 0
+    w.wires = []
+    w.service.on_close()
+    w.feed(.Dropped(n))
+}
+pub fn World.close(mut w: World) {
+    w.feed(.Close)
+    w.run(w.save_ms + 1000)
+    if w.ended.is_empty() { w.wrong.push("closed, but never ended") }
+}
+
+/// The program dies. `landed` of the saves on their way reached the disk, though nobody was told.
+pub fn World.kill(mut w: World, landed: u64) {
+    let i: u64 = 0
+    for s in move std.mem.take(mut w.saving) { if i < landed { w.disk.push(s.json.clone()) }; i += 1 }
+    w.queue = []
+    w.jobs = []
+    w.wires = []
+    w.due = []
+    w.conn = 0
+    w.last = 0
+    w.unsaid = false
+    w.ended = ""
+    w.service.on_close()
+    let log = read(w.disk)
+    // A reply nobody wrote down is not in the log, and its number is used again.
+    let known: Vec<u64> = []
+    for r in log { if r is .ReplyBegan { reply, .. } { known.push(reply) } }
+    let truth = Map.new<u64, u64>()
+    for n in w.heard.keys_view() {
+        let ms = w.heard.lookup(n) ?? 0
+        if known.contains(n) { truth.insert(n, ms) } else { w.unlogged_ms += ms }
+    }
+    w.heard = truth
+    w.core = brainshard.restore(w.service.kind, w.tools.clone(), log)
+}
+
+pub fn read(disk: Vec<str>) -> Vec<brainshard.Rec> {
+    let log: Vec<brainshard.Rec> = []
+    for l in disk {
+        let r = try { std.json.decode<brainshard.Rec>(l)? } catch { std.json.Bad { .. } => return [] }
+        log.push(r)
+    }
+    log
+}
+
+/// What must hold for any log when nothing is going on. Returns what does not.
+pub fn World.faults(w: World) -> Vec<str> {
+    let bad = w.wrong.clone()
+    let log = read(w.disk)
+    if log.len() != w.disk.len() { bad.push("the log cannot be read back") }
+    if w.saving.is_empty() && log.len() != w.core.log.len() { bad.push("the log on disk is not the core's") }
+    for r in log {
+        match r {
+            .ReplyBegan { reply, continues } => {
+                let made: u64 = 0
+                let heard: u64 = 0
+                let used: u64 = 0
+                let made_ms: u64 = 0
+                let heard_ms: u64 = 0
+                let full: str = ""
+                let part: str = ""
+                let crash = false
+                let whole = false
+                for x in log {
+                    match x {
+                        .ReplyMade { reply: n, ms, text, .. } => if n == reply { made += 1; made_ms = ms; full = text.clone() },
+                        .Used { reply: n, .. } => if n == reply { used += 1 },
+                        .ReplyHeard { reply: n, ms, why, exact, text } => if n == reply {
+                            heard += 1
+                            heard_ms = ms
+                            part = text.clone()
+                            crash = why == "crash"
+                            whole = why == "all"
+                            let truth = w.heard.lookup(n) ?? 0
+                            if ms > truth { bad.push("reply $n: $ms ms logged as heard, $truth played") }
+                            if exact && ms != truth { bad.push("reply $n: $ms ms logged as exactly heard, $truth played") }
+                        },
+                        .HeardSoFar { reply: n, ms, .. } => if n == reply && ms > (w.heard.lookup(n) ?? 0) { bad.push("reply $n: marked more than was played") },
+                        _ => {}
+                    }
+                }
+                if made != 1 || heard != 1 || used != 1 { bad.push("reply $reply: made $made, heard $heard, used $used times") }
+                if !full.starts_with(part) && !crash { bad.push("reply $reply: heard words it did not say") }
+                if heard_ms > made_ms { bad.push("reply $reply: heard more than was made") }
+                if whole && (heard_ms != made_ms || part != full) { bad.push("reply $reply: all, but not all of it") }
+                if continues >= reply { bad.push("reply $reply continues a later one") }
+            }
+            .Called { call, .. } => {
+                let n: u64 = 0
+                for x in log { if x is .Returned { call: k, .. } { if k == call { n += 1 } } }
+                if n != 1 { bad.push("call $call: $n results") }
+            }
+            _ => {}
+        }
+    }
+    bad
+}
+
+/// Fails, and shows them, if there are any.
+pub fn none(bad: Vec<str>) {
+    if !bad.is_empty() { dbg(std.text.join(bad, "; ")) }
+    assert bad.is_empty()
+}
+
+/// The log as short lines, for a test to compare or a person to read.
+pub fn World.story(w: World) -> Vec<str> {
+    let out: Vec<str> = []
+    for r in w.core.log {
+        match r {
+            .Opening { .. } => out.push("opening"),
+            .Opened { resumed } => out.push(if resumed { "resumed" } else { "opened" }),
+            .Dropped => out.push("dropped"),
+            .Restarted => out.push("restarted"),
+            .PersonBegan { .. } => out.push("person"),
+            .PersonSaid { text, .. } => out.push("said: $text"),
+            .AppSaid { text, .. } => out.push("app: $text"),
+            .ReplyBegan { continues, .. } => out.push(if continues == 0 { "reply" } else { "reply, continued" }),
+            .ReplyMade { how, .. } => out.push("made: $how"),
+            .ReplyHeard { why, .. } => out.push("heard: $why"),
+            .Called { name, .. } => out.push("called $name"),
+            .Returned { how, .. } => out.push("returned: $how"),
+            .Closed { .. } => out.push("closed"),
+            _ => {}
+        }
+    }
+    out
+}
+pub fn World.count(w: World, line: str) -> u64 { let n: u64 = 0; for l in w.story() { if l == line { n += 1 } }; n }
+/// How much of the nth reply (from 0) the log says was heard: ms, why, words.
+pub fn World.heard_of(w: World, nth: u64) -> (u64, str, str) {
+    let id = w.reply_id(nth)
+    for r in w.core.log { if r is .ReplyHeard { reply, ms, why, text, .. } { if reply == id { return (ms, why.clone(), text.clone()) } } }
+    (0, "nothing logged", "")
+}
+pub fn World.made_of(w: World, nth: u64) -> (u64, str, str) {
+    let id = w.reply_id(nth)
+    for r in w.core.log { if r is .ReplyMade { reply, ms, how, text } { if reply == id { return (ms, how.clone(), text.clone()) } } }
+    (0, "nothing logged", "")
+}
+pub fn World.reply_id(w: World, nth: u64) -> u64 {
+    let i: u64 = 0
+    for r in w.core.log { if r is .ReplyBegan { reply, .. } { if i == nth { return reply }; i += 1 } }
+    0
+}

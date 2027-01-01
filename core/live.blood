@@ -19,7 +19,7 @@ pub enum In {
     Message { conn: u64, text: str },
     /// Total played of this reply so far, across all its parts.
     Played { reply: u64, ms: u64 },
-    /// The answer to StopSound: what was playing, and how far it had got. Later replies were not heard.
+    /// The answer to StopSound: the last reply that made any sound, and how far it had got. Later replies were not heard.
     SoundStopped { reply: u64, ms: u64 },
     Result { call: u64, json: str, when: When },
     /// Text from the app. `cut` asks for it to interrupt.
@@ -33,7 +33,9 @@ pub enum In {
     Connect(u64),
     Hangup(u64),
     Send { conn: u64, text: str },
+    /// Queue this much more of the sound that came with the message just handed in.
     Play { reply: u64, ms: u64 },
+    /// Stop, forget everything queued, and answer with SoundStopped. A later Play is played as usual.
     StopSound,
     Run { call: u64, name: str, args: str },
     CancelRun(u64),
@@ -42,42 +44,59 @@ pub enum In {
 
 /// The log. One entry, one line.
 @derive(Eq, std.Json) pub enum Rec {
-    Opening { handle: str },
+    Opening { conn: u64, handle: str },
     Opened { resumed: bool },
     Dropped,
     Restarted,
     /// A person started to speak. Their words come later, sometimes after the reply they caused.
     PersonBegan { turn: u64 },
     PersonSaid { turn: u64, text: str },
-    AppSaid { text: str },
+    AppSaid { text: str, cut: bool },
+    /// `continues` is the reply a lost connection cut off. Something between the two is missing.
     ReplyBegan { reply: u64, continues: u64 },
     /// At least this much was heard. Written now and then, for a crash.
     HeardSoFar { reply: u64, ms: u64, text: str },
     /// The service finished, or stopped. It says nothing about what was heard.
     ReplyMade { reply: u64, how: str, ms: u64, text: str },
-    /// The last word on what was heard. `why` is all, person, app, result, service or crash.
+    /// The last word on what was heard. `why` is all, person, app, result, crash,
+    /// or service: it stopped by itself, or the connection was lost.
+    /// `exact` is about `ms`. The text of a reply that was cut off is always a guess.
     ReplyHeard { reply: u64, ms: u64, why: str, exact: bool, text: str },
     Called { call: u64, ext: str, name: str, args: str },
     Returned { call: u64, how: str, json: str, when: When },
-    /// The result was handed to this connection's service.
+    /// The text or result in this entry was given to the host to send. Nothing waits for this one.
+    Handed { entry: u64 },
+    /// Reply 0 is a turn in which the service made no sound, such as one that only calls a function.
     Used { reply: u64, input: u64, output: u64, known: bool },
     Handle { handle: str },
     Closed { why: str },
 }
 
-pub struct Part { item: str, ms: u64 = 0, text: str = "" }
-pub struct Reply {
-    n: u64, ext: str, parts: Vec<Part> = [], played: u64 = 0, marked: u64 = 0,
-    made: bool = false, cut: str = "",
+pub struct Part {
+    item: str, bytes: u64 = 0, ms: u64 = 0, text: str = "",
+    /// Sound that came after the cut, how much of `ms` was heard, and whether the service was told.
+    late: u64 = 0, heard: u64 = 0, told: bool = false,
 }
-pub struct Call { n: u64, ext: str, name: str, args: str, done: bool = false }
-pub struct Held { after: u64, out: Out }
+pub struct Reply {
+    n: u64, session: u64 = 0, parts: Vec<Part> = [], played: u64 = 0, marked: u64 = 0,
+    made: bool = false, cut: str = "",
+    /// The service never got to the end of it: it was interrupted, or the connection went.
+    broken: bool = false,
+}
+pub struct Call { n: u64, session: u64 = 0, ext: str, name: str, args: str, done: bool = false }
+pub struct Held { after: u64, entry: u64, out: Out }
+/// An entry the service has not been given yet.
+/// `asks`: it wants an answer. `cuts`: it can cause one at once.
+pub struct Pend { entry: u64, text: str, asks: bool, cuts: bool }
+pub struct Turn { n: u64, item: str }
 
 pub struct Core {
     kind: Kind,
     tools: Vec<Tool>,
     log: Vec<Rec> = [],
     saved: u64 = 0,
+    /// The last entry that requests wait for.
+    gate: u64 = 0,
     held: Vec<Held> = [],
     outs: Vec<Out> = [],
     next: u64 = 1,
@@ -85,24 +104,33 @@ pub struct Core {
     up: bool = false,
     /// setupComplete or session.updated has arrived.
     ready: bool = false,
-    early: Vec<str> = [],
+    pending: Vec<Pend> = [],
     handle: str = "",
     resumed: bool = false,
-    /// Nothing was sent on this connection that could have caused a reply.
+    /// Goes up each time the service starts with an empty memory. Its ids mean nothing in another session.
+    session: u64 = 0,
+    /// Nothing was sent on this connection that could have caused a reply by now.
     untouched: bool = false,
     lost: u64 = 0,
+    /// Why the lost reply had already been cut, if it had.
+    lost_cut: str = "",
     /// Made or being made, not yet settled as heard. Oldest first.
     replies: Vec<Reply> = [],
     making: u64 = 0,
-    /// Service ids of replies already settled while still being sent.
-    ignore: bool = false,
+    /// The service said it was interrupted, and has not ended the turn yet.
+    broken: bool = false,
     want_reply: bool = false,
     asked_reply: bool = false,
     calls: Vec<Call> = [],
     person: u64 = 0,
+    turns: Vec<Turn> = [],
     speaking: bool = false,
     stopping: str = "",
-    after_stop: Vec<str> = [],
+    /// The stop under way is about replies up to this one.
+    stop_upto: u64 = 0,
+    /// Another stop was asked for meanwhile, for a later reply.
+    stop_again: str = "",
+    closing: bool = false,
     over: bool = false,
 }
 
@@ -115,34 +143,60 @@ fn Core.emit(mut c: Core, move o: Out) { c.outs.push(o) }
 /// Write an entry and ask the host to save it. Returns its number.
 fn Core.note(mut c: Core, move r: Rec) -> u64 {
     let json = std.json.encode<Rec>(r)
+    let waits = !(r is .Handed { .. })
     c.log.push(r)
     let n = c.log.len()
+    if waits { c.gate = n }
     c.emit(.Save { n, json })
     n
 }
-/// Do this only once every entry so far is safe.
-fn Core.after_save(mut c: Core, move o: Out) {
-    let after = c.log.len()
-    if c.saved >= after { c.emit(o) } else { c.held.push(Held { after, out: o }) }
+/// Do this only once every entry so far is safe. `entry` is the one it hands to the service, or 0.
+fn Core.after_save(mut c: Core, entry: u64, move o: Out) {
+    let after = c.gate
+    if c.saved >= after { c.release(entry, o) } else { c.held.push(Held { after, entry, out: o }) }
+}
+/// Its entries are safe. It may have lost its point while it waited.
+fn Core.release(mut c: Core, entry: u64, move o: Out) {
+    let gone = match o {
+        .Send { conn, .. } => conn != c.conn || !c.up,
+        .Run { call, .. } => c.calls.find_index({ k => k.n == call && !k.done }) is .None,
+        _ => false,
+    }
+    if gone { return }
+    if o is .Ended(_) { c.over = true }
+    c.emit(o)
+    if entry != 0 {
+        c.pending.retain({ p => p.entry != entry })
+        let _ = c.note(.Handed { entry })
+    }
 }
 fn Core.send(mut c: Core, move text: str) {
-    if !c.ready { c.early.push(text); return }
+    if !c.ready { return }
     let conn = c.conn
-    c.after_save(.Send { conn, text })
+    c.after_save(0, .Send { conn, text })
+}
+/// Hand an entry to the service now, or when it is next there.
+fn Core.deliver(mut c: Core, entry: u64, text: str, asks: bool, cuts: bool) {
+    c.pending.push(Pend { entry, text: text.clone(), asks, cuts })
+    if !c.ready { return }
+    let conn = c.conn
+    c.after_save(entry, .Send { conn, text: text.clone() })
 }
 
-fn Core.find_reply(c: Core, n: u64) -> Option<u64> { c.replies.find_index { r => r.n == n } }
-fn Reply.total(r: Reply) -> u64 { let t: u64 = 0; for p in r.parts { t += p.ms }; t }
+fn Core.find_reply(c: Core, n: u64) -> Option<u64> { c.replies.find_index({ r => r.n == n }) }
+pub fn Reply.total(r: Reply) -> u64 { let t: u64 = 0; for p in r.parts { t += p.ms }; t }
 fn Reply.all_text(r: Reply) -> str { let t: str = ""; for p in r.parts { t.push(p.text) }; t }
 /// The words in the first `ms`. A guess: no service says which words a stretch of sound holds.
 pub fn Reply.heard_text(r: Reply, ms: u64) -> str {
     let t: str = ""
     let left = ms
     for p in r.parts {
+        // Words can come before their sound.
+        if p.ms == 0 { continue }
         if left >= p.ms { t.push(p.text); left = left - p.ms; continue }
-        if left == 0 || p.ms == 0 { break }
+        if left == 0 { break }
         let to = p.text.len() * left / p.ms
-        while to > 0 && p.text.byte(to) != ' ' { to -= 1 }
+        while to > 0 && p.text.byte(to) != 32 { to -= 1 }
         t.push(p.text[0..to])
         break
     }
@@ -150,21 +204,21 @@ pub fn Reply.heard_text(r: Reply, ms: u64) -> str {
 }
 
 pub fn Core.step(mut c: Core, move i: In) -> Vec<Out> {
-    if !c.over {
-        match move i {
-            .Open => c.open(),
-            .Saved(n) => c.on_saved(n),
-            .SaveFailed => c.on_save_failed(),
-            .Connected(n) => if n == c.conn { c.on_connected() },
-            .Dropped(n) => if n == c.conn { c.on_dropped() },
-            .Message { conn, text } => if conn == c.conn { c.on_message(text) },
-            .Played { reply, ms } => c.on_played(reply, ms),
-            .SoundStopped { reply, ms } => c.on_stopped(reply, ms),
-            .Result { call, json, when } => c.on_result(call, json, when),
-            .Say { text, cut } => c.say(text, cut),
-            .StopNow => c.stop_sound("app"),
-            .Close => c.close("done"),
-        }
+    if c.over { return [] }
+    if c.closing && !(i is .Saved(_) | .SaveFailed) { return [] }
+    match move i {
+        .Open => if c.conn == 0 { c.open() },
+        .Saved(n) => c.on_saved(n),
+        .SaveFailed => c.on_save_failed(),
+        .Connected(n) => if n == c.conn { c.on_connected() },
+        .Dropped(n) => if n == c.conn { c.on_dropped() },
+        .Message { conn, text } => if conn == c.conn && c.up { c.on_message(text) },
+        .Played { reply, ms } => c.on_played(reply, ms),
+        .SoundStopped { reply, ms } => c.on_stopped(reply, ms),
+        .Result { call, json, when } => c.on_result(call, json, when),
+        .Say { text, cut } => c.say(text, cut),
+        .StopNow => c.stop_sound("app"),
+        .Close => c.close("done"),
     }
     std.mem.take(mut c.outs)
 }
@@ -175,15 +229,15 @@ fn Core.open(mut c: Core) {
     c.ready = false
     let handle = c.handle.clone()
     c.resumed = !handle.is_empty()
-    let _ = c.note(.Opening { handle })
-    let n = c.conn
-    c.after_save(.Connect(n))
+    let conn = c.conn
+    let _ = c.note(.Opening { conn, handle })
+    c.after_save(0, .Connect(conn))
 }
 
 fn Core.on_saved(mut c: Core, n: u64) {
     if n > c.saved { c.saved = n }
-    for h in std.mem.take(mut c.held) {
-        if h.after <= c.saved { c.outs.push(h.out.clone()) } else { c.held.push(Held { after: h.after, out: h.out.clone() }) }
+    for h in move std.mem.take(mut c.held) {
+        if h.after <= c.saved { c.release(h.entry, h.out.clone()) } else { c.held.push(h) }
     }
 }
 
@@ -191,9 +245,11 @@ fn Core.on_save_failed(mut c: Core) {
     c.held = []
     c.over = true
     c.emit(.StopSound)
-    for k in c.calls { if !k.done { c.outs.push(.CancelRun(k.n)) } }
-    let n = c.conn
-    c.emit(.Hangup(n))
+    let open: Vec<u64> = []
+    for k in c.calls { if !k.done { open.push(k.n) } }
+    for n in open { c.emit(.CancelRun(n)) }
+    let conn = c.conn
+    if conn != 0 { c.emit(.Hangup(conn)) }
     c.emit(.Ended("failed: could not save"))
 }
 
@@ -205,8 +261,8 @@ fn Core.on_connected(mut c: Core) {
     match c.kind {
         .OpenAI => c.emit(.Send { conn: n, text: "{\"type\":\"session.update\",\"session\":{\"type\":\"realtime\"}}" }),
         .Gemini => {
-            let h = q(c.handle)
-            c.emit(.Send { conn: n, text: "{\"setup\":{\"sessionResumption\":{\"handle\":$h}}}" })
+            let r = if c.handle.is_empty() { "{}" } else { "{\"handle\":${q(c.handle)}}" }
+            c.emit(.Send { conn: n, text: "{\"setup\":{\"sessionResumption\":$r}}" })
         }
     }
 }
@@ -216,32 +272,53 @@ fn Core.on_ready(mut c: Core) {
     c.ready = true
     let resumed = c.resumed
     let _ = c.note(.Opened { resumed })
-    if !resumed { c.send_history() }
-    for t in std.mem.take(mut c.early) { c.send(t.clone()) }
+    if resumed {
+        // The service remembers the rest. Only what it was never given goes now.
+        let conn = c.conn
+        let waiting: Vec<Held> = []
+        for p in c.pending {
+            if p.cuts { c.untouched = false }
+            waiting.push(Held { after: 0, entry: p.entry, out: .Send { conn, text: p.text.clone() } })
+        }
+        for h in waiting { c.after_save(h.entry, h.out.clone()) }
+    } else {
+        c.session += 1
+        c.send_history()
+        // The history holds them, but they may still need an answer.
+        for p in std.mem.take(mut c.pending) { if p.asks { c.want_reply = true } }
+    }
     c.maybe_ask()
 }
 
-/// A new connection knows nothing, so it gets the conversation as text.
-fn Core.send_history(mut c: Core) {
-    let h = history(c.log)
-    if h.is_empty() { return }
-    let t = q(h)
+/// Text the service is to know about without answering it.
+fn Core.quiet(c: Core, text: str) -> str {
+    let t = q(text)
     match c.kind {
-        .OpenAI => c.send("{\"type\":\"conversation.item.create\",\"item\":{\"type\":\"message\",\"role\":\"system\",\"content\":[{\"type\":\"input_text\",\"text\":$t}]}}"),
-        .Gemini => c.send("{\"clientContent\":{\"turns\":[{\"role\":\"user\",\"parts\":[{\"text\":$t}]}],\"turnComplete\":false}}"),
+        .OpenAI => "{\"type\":\"conversation.item.create\",\"item\":{\"type\":\"message\",\"role\":\"system\",\"content\":[{\"type\":\"input_text\",\"text\":$t}]}}",
+        .Gemini => "{\"clientContent\":{\"turns\":[{\"role\":\"user\",\"parts\":[{\"text\":$t}]}],\"turnComplete\":false}}",
     }
 }
 
+/// A new session knows nothing, so it gets the conversation as text.
+fn Core.send_history(mut c: Core) {
+    let h = history(c.log)
+    if h.is_empty() { return }
+    let m = c.quiet(h)
+    c.send(m)
+}
+
 /// What a model starting afresh is told: what was said, and what was heard of it.
+/// A reply stands where it began, so a person who interrupted it comes after it.
 pub fn history(log: Vec<Rec>) -> str {
     let lines: Vec<str> = []
     for r in log {
         match r {
             .PersonBegan { turn } => lines.push("person: ${words_of(log, turn)}"),
-            .AppSaid { text } => lines.push("app: $text"),
-            .ReplyHeard { text, why, .. } => if !text.is_empty() {
-                lines.push(if why == "all" { "you: $text" } else { "you: $text [cut off: $why]" })
-            },
+            .AppSaid { text, .. } => lines.push("app: $text"),
+            .ReplyBegan { reply, .. } => {
+                let t = reply_line(log, reply)
+                if !t.is_empty() { lines.push(t) }
+            }
             .Called { name, args, .. } => lines.push("you called $name $args"),
             .Returned { how, json, .. } => lines.push("result ($how): $json"),
             _ => {}
@@ -254,21 +331,38 @@ fn words_of(log: Vec<Rec>, t: u64) -> str {
     for r in log { if r is .PersonSaid { turn, text } { if turn == t { out.push(text) } } }
     if out.is_empty() { "[not transcribed]" } else { out }
 }
+fn reply_line(log: Vec<Rec>, n: u64) -> str {
+    let made: str = ""
+    for r in log {
+        match r {
+            .ReplyMade { reply, text, .. } => if reply == n { made = text.clone() },
+            .ReplyHeard { reply, text, why, .. } => if reply == n {
+                if text.is_empty() { return "" }
+                return if why == "all" { "you: $text" } else { "you: $text [cut off: $why]" }
+            },
+            _ => {}
+        }
+    }
+    if made.is_empty() { "" } else { "you: $made [still being spoken]" }
+}
 
 fn Core.on_dropped(mut c: Core) {
+    // Connected, but refused before it was ready: the handle is no good.
+    if c.up && !c.ready && c.resumed { c.handle = "" }
     c.up = false
     c.ready = false
-    c.asked_reply = false
+    if c.asked_reply { c.asked_reply = false; c.want_reply = true }
     c.speaking = false
+    c.broken = false
     let _ = c.note(.Dropped)
-    c.lost = 0
     if c.making != 0 {
         let n = c.making
         c.lost = n
-        c.made(n, "lost")
+        c.lost_cut = if c.find_reply(n) is .Some(i) { c.replies[i].cut.clone() } else { "" }
+        if c.lost_cut.is_empty() && n <= c.stop_upto { c.lost_cut = c.stopping.clone() }
         let _ = c.note(.Used { reply: n, input: 0, output: 0, known: false })
+        c.made(n, "lost")
     }
-    c.ignore = false
     c.open()
 }
 
@@ -277,33 +371,45 @@ fn Core.made(mut c: Core, n: u64, how: str) {
     c.making = 0
     if c.find_reply(n) is .Some(i) {
         c.replies[i].made = true
+        c.replies[i].broken = how == "lost" || how == "interrupted" || how.starts_with("cancelled")
         let ms = c.replies[i].total()
         let text = c.replies[i].all_text()
         let _ = c.note(.ReplyMade { reply: n, how: how.clone(), ms, text })
+        if !c.replies[i].cut.is_empty() { c.tell_heard(i) }
     }
     c.settle()
     c.maybe_ask()
 }
 
-/// Replies made and played to the end are heard.
+/// Replies made and played to the end are heard. Those cut off are already in the log.
 fn Core.settle(mut c: Core) {
-    while !c.replies.is_empty() && c.replies[0].made && c.replies[0].played >= c.replies[0].total() && c.stopping.is_empty() {
-        let ms = c.replies[0].played
-        c.heard(0, ms, "all", true)
+    let i: u64 = 0
+    while i < c.replies.len() {
+        if !c.replies[i].cut.is_empty() {
+            if c.replies[i].made { let _ = c.replies.try_remove(i) } else { i += 1 }
+            continue
+        }
+        let held = !c.stopping.is_empty() && c.replies[i].n <= c.stop_upto
+        if held || !c.replies[i].made || c.replies[i].played < c.replies[i].total() { return }
+        let ms = c.replies[i].played
+        c.heard(i, ms, "all", true)
     }
 }
+/// The one place that writes ReplyHeard. The reply goes, unless the service is still making it.
 fn Core.heard(mut c: Core, i: u64, ms: u64, why: str, exact: bool) {
     let n = c.replies[i].n
     let text = c.replies[i].heard_text(ms)
-    let _ = c.note(.ReplyHeard { reply: n, ms, why: why.clone(), exact, text })
+    // All that came of a broken reply is not all of it.
+    let said = if why == "all" && c.replies[i].broken { "service" } else { why.clone() }
+    let _ = c.note(.ReplyHeard { reply: n, ms, why: said, exact, text })
     if c.replies[i].made { let _ = c.replies.try_remove(i) } else { c.replies[i].cut = why.clone() }
 }
 
 fn Core.on_played(mut c: Core, n: u64, ms: u64) {
     let .Some(i) = c.find_reply(n) else { return }
     if !c.replies[i].cut.is_empty() { return }
-    c.replies[i].played = std.num.min(ms, c.replies[i].total())
-    let p = c.replies[i].played
+    let p = std.num.max(c.replies[i].played, std.num.min(ms, c.replies[i].total()))
+    c.replies[i].played = p
     if p >= c.replies[i].marked + MARK_MS {
         c.replies[i].marked = p
         let text = c.replies[i].heard_text(p)
@@ -314,116 +420,150 @@ fn Core.on_played(mut c: Core, n: u64, ms: u64) {
 
 /// The sound stops first. The host's answer says what was heard, and only then is anything logged.
 fn Core.stop_sound(mut c: Core, why: str) {
-    if !c.stopping.is_empty() { return }
-    let live = false
-    for r in c.replies { if r.cut.is_empty() { live = true } }
-    if !live { return }
+    let upto: u64 = 0
+    for r in c.replies { if r.cut.is_empty() { upto = r.n } }
+    if upto == 0 { return }
+    if !c.stopping.is_empty() {
+        if upto > c.stop_upto { c.stop_again = why.clone() }
+        return
+    }
     c.stopping = why.clone()
+    c.stop_upto = upto
     c.emit(.StopSound)
 }
 
 fn Core.on_stopped(mut c: Core, reply: u64, ms: u64) {
     if c.stopping.is_empty() { return }
     let why = std.mem.take(mut c.stopping)
-    let sends: Vec<str> = []
+    // A person's interruption is already known to the service. Gemini cannot be told.
+    if c.making != 0 && c.making <= c.stop_upto && c.kind == .OpenAI && why != "person" { c.send("{\"type\":\"response.cancel\"}") }
     let i: u64 = 0
     while i < c.replies.len() {
-        if !c.replies[i].cut.is_empty() { i += 1; continue }
         let r = c.replies[i].n
+        if r > c.stop_upto { break }
+        if !c.replies[i].cut.is_empty() { i += 1; continue }
         let total = c.replies[i].total()
         let got = if r < reply { total } else if r == reply { std.num.min(ms, total) } else { 0 }
-        if c.kind == .OpenAI && got < total {
-            let at: u64 = 0
-            for p in c.replies[i].parts {
-                let here = if got > at { std.num.min(got - at, p.ms) } else { 0 }
-                if here < p.ms { sends.push("{\"type\":\"conversation.item.truncate\",\"item_id\":${q(p.item)},\"content_index\":0,\"audio_end_ms\":$here}") }
-                at += p.ms
-            }
-        }
+        // What the host said earlier still stands.
+        got = std.num.max(got, c.replies[i].played)
+        let left = got
+        for p in mut c.replies[i].parts { p.heard = std.num.min(left, p.ms); left -= p.heard }
         let was_made = c.replies[i].made
-        let all = was_made && got >= total
+        // Sound that came during the stop was never played.
+        let missed = c.replies[i].parts.find_index({ p => p.late > 0 }) is .Some(_)
+        let all = was_made && got >= total && !missed && !c.replies[i].broken
+        if !all { c.tell_heard(i) }
         c.heard(i, got, if all { "all" } else { why }, true)
         if !was_made { i += 1 }
     }
-    if c.making != 0 {
-        // A person's interruption is already known to the service.
-        if c.kind == .OpenAI && why != "person" { sends.push("{\"type\":\"response.cancel\"}") }
-        if c.kind == .Gemini { c.ignore = true }
-    }
-    if c.ready { for s in sends { c.send(s.clone()) } }
-    for s in std.mem.take(mut c.after_stop) { c.send(s.clone()) }
+    let again = std.mem.take(mut c.stop_again)
+    if !again.is_empty() { c.stop_sound(again) }
+    c.settle()
     c.maybe_ask()
 }
 
-fn Core.say(mut c: Core, text: str, cut: bool) {
-    let _ = c.note(.AppSaid { text: text.clone() })
-    c.untouched = false
-    let t = q(text)
-    match c.kind {
-        .OpenAI => {
-            let m = "{\"type\":\"conversation.item.create\",\"item\":{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":$t}]}}"
-            if c.ready { c.send(m) } // otherwise it goes with the history
-            if cut { c.want_reply = true; c.stop_sound("app"); c.maybe_ask() }
-        }
-        .Gemini => {
-            if !c.ready && !c.resumed { return }
-            // Realtime text interrupts by itself. Quiet text goes the other way.
-            c.send(if cut { "{\"realtimeInput\":{\"text\":$t}}" } else { "{\"clientContent\":{\"turns\":[{\"role\":\"user\",\"parts\":[{\"text\":$t}]}],\"turnComplete\":false}}" })
-        }
+/// Tell the service how much of a cut reply was heard, where it can be told.
+fn Core.tell_heard(mut c: Core, i: u64) {
+    if !c.ready { return }
+    if c.replies[i].session != c.session {
+        // The history said this reply was still being spoken.
+        let heard: u64 = 0
+        for p in c.replies[i].parts { heard += p.heard }
+        let m = c.quiet("you were cut off; of what you were still saying, only this was heard: ${c.replies[i].heard_text(heard)}")
+        c.send(m)
+        return
     }
+    if c.kind != .OpenAI { return }
+    let made = c.replies[i].made
+    let sends: Vec<str> = []
+    for p in mut c.replies[i].parts {
+        if p.told || !(p.heard < p.ms || (made && p.late > 0)) { continue }
+        p.told = true
+        sends.push("{\"type\":\"conversation.item.truncate\",\"item_id\":${q(p.item)},\"content_index\":0,\"audio_end_ms\":${p.heard}}")
+    }
+    for s in sends { c.send(s.clone()) }
+}
+
+fn say_text(kind: Kind, text: str, cut: bool) -> str {
+    let t = q(text)
+    match kind {
+        .OpenAI => "{\"type\":\"conversation.item.create\",\"item\":{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":$t}]}}",
+        // Realtime text interrupts by itself. Quiet text goes the other way.
+        .Gemini => if cut { "{\"realtimeInput\":{\"text\":$t}}" } else { "{\"clientContent\":{\"turns\":[{\"role\":\"user\",\"parts\":[{\"text\":$t}]}],\"turnComplete\":false}}" },
+    }
+}
+fn Core.say(mut c: Core, text: str, cut: bool) {
+    let entry = c.note(.AppSaid { text: text.clone(), cut })
+    if cut { c.untouched = false; c.stop_sound("app") }
+    let m = say_text(c.kind, text, cut)
+    c.deliver(entry, m, cut, cut)
+    if cut && c.ready && c.kind == .OpenAI { c.want_reply = true }
+    c.maybe_ask()
 }
 
 fn Core.on_call(mut c: Core, ext: str, name: str, args: str) {
     let n = c.id()
+    let session = c.session
     let _ = c.note(.Called { call: n, ext: ext.clone(), name: name.clone(), args: args.clone() })
-    c.calls.push(Call { n, ext: ext.clone(), name: name.clone(), args: args.clone() })
-    if c.tools.find_index { t => t.name == name } is .None {
+    c.calls.push(Call { n, session, ext: ext.clone(), name: name.clone(), args: args.clone() })
+    if c.tools.find_index({ t => t.name == name }) is .None {
         c.on_result(n, "{\"error\":\"no such function\"}", .Idle)
         return
     }
-    c.after_save(.Run { call: n, name: name.clone(), args: args.clone() })
+    c.after_save(0, .Run { call: n, name: name.clone(), args: args.clone() })
 }
 
 fn Core.on_result(mut c: Core, n: u64, json: str, when: When) {
     let .Some(i) = c.calls.find_index({ k => k.n == n }) else { return }
     if c.calls[i].done { return }
     c.calls[i].done = true
-    let _ = c.note(.Returned { call: n, how: "done", json: json.clone(), when })
-    c.give_result(i, json, when)
+    let entry = c.note(.Returned { call: n, how: "done", json: json.clone(), when })
+    c.give_result(i, entry, json, when)
 }
 
-fn Core.give_result(mut c: Core, i: u64, json: str, when: When) {
-    let ext = q(c.calls[i].ext)
-    c.untouched = false
-    match c.kind {
-        .OpenAI => {
-            if c.ready {
-                let o = q(json)
-                c.send("{\"type\":\"conversation.item.create\",\"item\":{\"type\":\"function_call_output\",\"call_id\":$ext,\"output\":$o}}")
-            }
-            if when != .Silent { c.want_reply = true }
-            if when == .Interrupt { c.stop_sound("result") }
-            c.maybe_ask()
-        }
+fn result_text(kind: Kind, ext: str, name: str, json: str, when: When) -> str {
+    let id = q(ext)
+    match kind {
+        .OpenAI => "{\"type\":\"conversation.item.create\",\"item\":{\"type\":\"function_call_output\",\"call_id\":$id,\"output\":${q(json)}}}",
         .Gemini => {
-            if !c.ready && !c.resumed { return }
             let w = match when { .Idle => "WHEN_IDLE", .Interrupt => "INTERRUPT", .Silent => "SILENT" }
-            let name = q(c.calls[i].name)
-            c.send("{\"toolResponse\":{\"functionResponses\":[{\"id\":$ext,\"name\":$name,\"response\":$json,\"scheduling\":\"$w\"}]}}")
+            "{\"toolResponse\":{\"functionResponses\":[{\"id\":$id,\"name\":${q(name)},\"response\":${as_object(json)},\"scheduling\":\"$w\"}]}}"
         }
     }
 }
+/// Gemini takes only an object as a result.
+fn as_object(json: str) -> str {
+    let v = try { std.json.Value.parse(json)? } catch { std.json.Bad { .. } => return "{\"result\":${q(json)}}" }
+    if v.is_object() { json.clone() } else { "{\"result\":$json}" }
+}
+
+fn Core.give_result(mut c: Core, i: u64, entry: u64, json: str, when: When) {
+    let asks = when != .Silent
+    if when == .Interrupt { c.untouched = false; c.stop_sound("result") }
+    // A session that did not make the call does not know its id, so it gets the result as text.
+    let foreign = c.calls[i].session != c.session
+    let m = if foreign { c.quiet("result of ${c.calls[i].name}: $json") } else { result_text(c.kind, c.calls[i].ext, c.calls[i].name, json, when) }
+    c.deliver(entry, m, asks, when == .Interrupt)
+    if asks && c.ready && (foreign || c.kind == .OpenAI) { c.want_reply = true }
+    c.maybe_ask()
+}
 
 /// OpenAI answers a result only when asked, and refuses while it is making a reply.
+/// Gemini has to be asked only about what it was given as quiet text.
 fn Core.maybe_ask(mut c: Core) {
-    if c.kind != .OpenAI || !c.want_reply || !c.ready { return }
+    if !c.want_reply || !c.ready { return }
     if c.making != 0 || c.asked_reply || c.speaking || !c.stopping.is_empty() { return }
     c.want_reply = false
     c.asked_reply = true
-    c.send("{\"type\":\"response.create\"}")
+    c.untouched = false
+    c.send(match c.kind { .OpenAI => "{\"type\":\"response.create\"}", .Gemini => "{\"clientContent\":{\"turnComplete\":true}}" })
 }
 
 fn Core.close(mut c: Core, why: str) {
+    c.closing = true
+    c.ready = false
+    c.held = []
+    if !c.replies.is_empty() { c.emit(.StopSound) }
     for i in 0..c.calls.len() {
         if c.calls[i].done { continue }
         c.calls[i].done = true
@@ -431,62 +571,93 @@ fn Core.close(mut c: Core, why: str) {
         c.emit(.CancelRun(n))
         let _ = c.note(.Returned { call: n, how: "cancelled", json: "null", when: .Silent })
     }
-    if !c.replies.is_empty() { c.emit(.StopSound) }
     if c.making != 0 {
         let n = c.making
-        c.made(n, "closed")
         let _ = c.note(.Used { reply: n, input: 0, output: 0, known: false })
+        c.made(n, "closed")
     }
+    // Nobody waits for the speaker's answer here, so this is the last position it gave.
+    let cause = if c.stopping.is_empty() { "app" } else { c.stopping.clone() }
     while !c.replies.is_empty() {
         let ms = c.replies[0].played
-        if c.replies[0].cut.is_empty() { c.heard(0, ms, "app", false) } else { let _ = c.replies.try_remove(0) }
+        if c.replies[0].cut.is_empty() { c.heard(0, ms, cause, false) } else { let _ = c.replies.try_remove(0) }
     }
     let _ = c.note(.Closed { why: why.clone() })
     let n = c.conn
-    c.emit(.Hangup(n))
-    c.after_save(.Ended(why.clone()))
+    if n != 0 { c.emit(.Hangup(n)) }
     c.up = false
-    c.ready = false
+    c.after_save(0, .Ended(why.clone()))
 }
 
-/// Carry on from any start of a log. Everything left open gets an ending first.
+/// Carry on from any start of a log. Everything left open gets an ending first. Follow it with Open.
 pub fn restore(kind: Kind, move tools: Vec<Tool>, move log: Vec<Rec>) -> Core {
     let c = Core { kind, tools }
     c.saved = log.len()
+    c.gate = log.len()
     let open: Vec<Reply> = []
     let so_far: Vec<str> = []
     let made: Vec<u64> = []
     let used: Vec<u64> = []
     let top: u64 = 0
+    let at: u64 = 0
     for r in log {
+        at += 1
         match r {
-            .ReplyBegan { reply, .. } => { top = std.num.max(top, reply); open.push(Reply { n: reply, ext: "" }); so_far.push("") }
+            .Opening { conn, .. } => { top = std.num.max(top, conn) }
+            .ReplyBegan { reply, .. } => {
+                top = std.num.max(top, reply)
+                open.push(Reply { n: reply })
+                so_far.push("")
+                c.want_reply = false
+                // Until the log says otherwise, this is the one the service was making.
+                c.lost = reply
+                c.lost_cut = ""
+            }
             .HeardSoFar { reply, ms, text } => if open.find_index({ x => x.n == reply }) is .Some(i) {
                 open[i].played = ms
-                let _ = std.Vec.replace(mut so_far, i, text.clone())
+                so_far[i] = text.clone()
             },
-            .ReplyMade { reply, .. } => made.push(reply),
+            .ReplyMade { reply, how, .. } => { made.push(reply); if reply == c.lost && how != "lost" { c.lost = 0 } }
             .Used { reply, .. } => used.push(reply),
-            .ReplyHeard { reply, .. } => if open.find_index({ x => x.n == reply }) is .Some(i) { open[i].cut = "x" },
+            .ReplyHeard { reply, ms, why, text, .. } => if open.find_index({ x => x.n == reply }) is .Some(i) {
+                open[i].cut = why.clone()
+                // It may have been cut while it was still being made: it was made at least this far.
+                open[i].played = ms
+                so_far[i] = text.clone()
+                if reply == c.lost && why != "all" && why != "crash" { c.lost_cut = why.clone() }
+            },
+            .AppSaid { text, cut } => {
+                c.pending.push(Pend { entry: at, text: say_text(kind, text, cut), asks: cut, cuts: cut })
+                if cut { c.want_reply = true }
+            }
             .Called { call, ext, name, args } => {
                 top = std.num.max(top, call)
                 c.calls.push(Call { n: call, ext: ext.clone(), name: name.clone(), args: args.clone() })
             }
-            .Returned { call, .. } => if c.calls.find_index({ k => k.n == call }) is .Some(i) { c.calls[i].done = true },
+            .Returned { call, how, json, when } => if c.calls.find_index({ k => k.n == call }) is .Some(i) {
+                c.calls[i].done = true
+                if how == "done" || how == "unknown" {
+                    let m = result_text(kind, c.calls[i].ext, c.calls[i].name, json, when)
+                    c.pending.push(Pend { entry: at, text: m, asks: when != .Silent, cuts: when == .Interrupt })
+                    if when != .Silent { c.want_reply = true }
+                }
+            },
+            .Handed { entry } => c.pending.retain({ p => p.entry != entry }),
             .PersonBegan { turn } => { top = std.num.max(top, turn) }
             .Handle { handle } => c.handle = handle.clone(),
-            .Opened { resumed } => if !resumed { c.handle = "" },
+            .Opened { resumed } => if !resumed { c.handle = ""; c.pending = [] },
             _ => {}
         }
     }
+    // Gemini remembers what it was handed and answers by itself.
+    if kind == .Gemini { c.want_reply = false }
     c.log = log
-    // Connection numbers are not in the log, so leave room: a late answer must not match a new one.
-    c.next = top + 1000
+    c.next = top + 1
     let _ = c.note(.Restarted)
     for i in 0..open.len() {
         let n = open[i].n
-        if !made.contains(n) { let _ = c.note(.ReplyMade { reply: n, how: "lost", ms: open[i].played, text: so_far[i].clone() }) }
         if !used.contains(n) { let _ = c.note(.Used { reply: n, input: 0, output: 0, known: false }) }
+        if !made.contains(n) { let _ = c.note(.ReplyMade { reply: n, how: "lost", ms: open[i].played, text: so_far[i].clone() }) }
         if open[i].cut.is_empty() { let _ = c.note(.ReplyHeard { reply: n, ms: open[i].played, why: "crash", exact: false, text: so_far[i].clone() }) }
     }
     for i in 0..c.calls.len() {
@@ -494,12 +665,11 @@ pub fn restore(kind: Kind, move tools: Vec<Tool>, move log: Vec<Rec>) -> Core {
         let n = c.calls[i].n
         let name = c.calls[i].name.clone()
         let args = c.calls[i].args.clone()
-        if c.tools.find_index { t => t.name == name && t.safe } is .Some(_) { c.after_save(.Run { call: n, name, args }); continue }
+        if c.tools.find_index({ t => t.name == name && t.safe }) is .Some(_) { c.after_save(0, .Run { call: n, name, args }); continue }
         c.calls[i].done = true
         let json = "{\"error\":\"the program stopped while this ran; nobody knows if it finished\"}"
-        let _ = c.note(.Returned { call: n, how: "unknown", json: json.clone(), when: .Idle })
-        c.resumed = !c.handle.is_empty()
-        c.give_result(i, json, .Idle)
+        let entry = c.note(.Returned { call: n, how: "unknown", json: json.clone(), when: .Idle })
+        c.give_result(i, entry, json, .Idle)
     }
     c
 }

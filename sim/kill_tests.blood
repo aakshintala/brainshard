@@ -1,0 +1,176 @@
+/// d. Killed at random points, restored from what was saved, and carried on.
+namespace sim
+
+pub struct Dice { s: u64 }
+@overflow(wrap) fn Dice.next(mut d: Dice) -> u64 {
+    d.s = d.s * 6364136223846793005u64 + 1442695040888963407u64
+    d.s >> 33
+}
+fn Dice.pick(mut d: Dice, n: u64) -> u64 { d.next() % n }
+
+pub struct Tally { kills: u64 = 0, replies: u64 = 0, unsafe_runs: u64 = 0, unknown: u64 = 0, again: u64 = 0, crash: u64 = 0, continued: u64 = 0, cut: u64 = 0, unlogged: u64 = 0 }
+
+fn random_plan(mut d: Dice, mut asked: u64) -> Plan {
+    let p = Plan { limit: false }
+    for _ in 0..d.pick(3) { p.talks.push(Talk { text: STORY, ms: 400 + d.pick(6000) }) }
+    if d.pick(2) == 0 {
+        asked += 1
+        p.asks.push(Ask { name: if d.pick(3) == 0 { "look" } else { "weather" }, args: "{\"n\":$asked}" })
+    }
+    if p.talks.is_empty() && p.asks.is_empty() { p.talks.push(Talk { text: "yes", ms: 300 }) }
+    p
+}
+
+/// One life after another under one seed.
+fn lives(kind: brainshard.Kind, seed: u64, mut t: Tally) {
+    let d = Dice { s: seed * 7919 + 17 }
+    let w = World.new(kind)
+    w.save_ms = d.pick(16) * 20
+    w.stop_ms = d.pick(8) * 20
+    w.net_ms = 20 + d.pick(6) * 20
+    w.fn_ms = 200 + d.pick(6000)
+    w.fn_when = match d.pick(3) { 0 => .Idle, 1 => .Interrupt, _ => .Silent }
+    w.service.cancel_ms = d.pick(20) * 20
+    w.service.hide_usage = d.pick(2) == 0
+    w.service.blocking = kind == .Gemini && d.pick(4) == 0
+    let asked: u64 = 0
+    w.feed(.Open)
+    for _ in 0..2 + d.pick(2) {
+        for _ in 0..2 + d.pick(7) {
+            match d.pick(9) {
+                0 => w.feed(.StopNow),
+                1 => w.feed(.Say { text: "the score changed", cut: true }),
+                2 => w.feed(.Say { text: "it is raining", cut: false }),
+                3 => w.drop(),
+                _ => { w.service.plans.push(random_plan(mut d, mut asked)); w.person("go on then", 100 + d.pick(900)) }
+            }
+            w.run(d.pick(125) * 20)
+        }
+        let landed = d.pick(w.saving.len() + 1)
+        w.kill(landed)
+        t.kills += 1
+        w.feed(.Open)
+    }
+    // Nothing may be left open, without Close to tidy up.
+    w.settle()
+    let bad = w.faults()
+    for e in w.service.errors {
+        // Both are harmless, and come of two messages crossing.
+        if e != "conversation_already_has_active_response" && e != "response_cancel_not_active" { bad.push("service: $e") }
+    }
+    if !bad.is_empty() { bad.push("kind ${kind == .OpenAI} seed $seed") }
+    none(bad)
+    // And it still works.
+    let before = w.count("heard: all")
+    w.service.plans = [Plan { talks: [Talk { text: "here I am", ms: 500 }] }]
+    w.person("are you there", 300)
+    w.settle()
+    assert w.count("heard: all") > before
+    w.close()
+    none(w.faults())
+    for r in w.ran { if r.starts_with("weather") { t.unsafe_runs += 1 } else { t.again += 1 } }
+    t.replies += w.count("reply") + w.count("reply, continued")
+    t.continued += w.count("reply, continued")
+    t.unknown += w.count("returned: unknown")
+    t.crash += w.count("heard: crash")
+    t.cut += w.count("heard: person") + w.count("heard: app") + w.count("heard: result")
+    t.unlogged += w.unlogged_ms
+}
+fn many(kind: brainshard.Kind, from: u64, n: u64) {
+    let t = Tally { kills: 0 }
+    for seed in from..from + n { lives(kind, seed, mut t) }
+    dbg("kills ${t.kills} replies ${t.replies} unsafe runs ${t.unsafe_runs} unknown ${t.unknown} safe runs ${t.again} crash ${t.crash} continued ${t.continued} cut ${t.cut} heard but never logged ${t.unlogged} ms")
+    // The runs must really have met what they are about.
+    assert t.kills > n && t.unsafe_runs > n / 2 && t.unknown > n / 10 && t.again > 0 && t.crash > n / 10 && t.cut > n
+    assert kind == .OpenAI || t.continued > n / 10
+}
+test "d: killed at random, openai" { many(.OpenAI, 0, 300) }
+test "d: killed at random, gemini" { many(.Gemini, 0, 300) }
+
+/// Every start of one busy log can be carried on.
+fn every_start(kind: brainshard.Kind) {
+    let w = World.new(kind)
+    w.fn_ms = 1500
+    w.service.plans = [Plan { talks: [Talk { text: STORY, ms: 7000 }], asks: [Ask { name: "weather", args: "{}" }] }, story(4000)]
+    w.feed(.Open)
+    w.run(800)
+    w.person("go", 300)
+    w.run(7500)
+    w.feed(.Say { text: "now", cut: true })
+    w.run(500)
+    w.drop()
+    w.run(700)
+    w.person("more", 300)
+    w.settle()
+    w.close()
+    for n in 0..=w.disk.len() {
+        let x = World.new(kind)
+        x.disk = w.disk.slice(0, n)
+        x.heard = w.heard.clone()
+        x.ran = if x.on_disk("\"call\"") { w.ran.clone() } else { [] }
+        x.kill(0)
+        x.feed(.Open)
+        x.settle()
+        none(x.faults())
+        x.person("hello", 300)
+        x.settle()
+        x.close()
+        none(x.faults())
+    }
+}
+test "d: every start of a log is valid, openai" { every_start(.OpenAI) }
+test "d: every start of a log is valid, gemini" { every_start(.Gemini) }
+
+/// Killed after the result was saved and before it was sent. The model must still get it.
+fn killed_with_result(kind: brainshard.Kind) {
+    let w = World.new(kind)
+    w.fn_ms = 1000
+    w.save_ms = 200
+    w.service.plans = [Plan { asks: [Ask { name: "weather", args: "{}" }] }]
+    w.feed(.Open)
+    w.run(1500)
+    w.person("what is the weather", 300)
+    while w.count("returned: done") == 0 { w.tick() }
+    w.kill(w.saving.len())
+    w.feed(.Open)
+    w.settle()
+    assert w.ran.len() == 1 && w.count("returned: unknown") == 0
+    assert w.made_of(w.count("reply") - 1).2.contains("temp_c")
+    none(w.faults())
+}
+test "d: killed between saving a result and sending it, openai" { killed_with_result(.OpenAI) }
+test "d: killed between saving a result and sending it, gemini" { killed_with_result(.Gemini) }
+
+/// Killed while functions run: the safe one runs again, the other never does.
+fn killed_while_running(kind: brainshard.Kind) {
+    let w = World.new(kind)
+    w.service.plans = [Plan { asks: [Ask { name: "weather", args: "{}" }, Ask { name: "look", args: "{}" }] }]
+    w.feed(.Open)
+    w.run(1000)
+    w.person("both", 300)
+    w.run(1500)
+    assert w.ran.len() == 2
+    w.kill(0)
+    w.feed(.Open)
+    w.settle()
+    assert w.ran == ["weather {}", "look {}", "look {}"]
+    assert w.count("returned: unknown") == 1 && w.count("returned: done") == 1
+    none(w.faults())
+}
+test "d: killed while functions run, openai" { killed_while_running(.OpenAI) }
+test "d: killed while functions run, gemini" { killed_while_running(.Gemini) }
+
+test "d: killed in mid-reply, gemini carries on and the gap is marked" {
+    let w = World.new(.Gemini)
+    w.service.plans = [story(12000)]
+    w.feed(.Open)
+    w.run(1000)
+    w.person("go", 300)
+    w.run(8000)
+    w.kill(0)
+    w.feed(.Open)
+    w.settle()
+    assert w.heard_of(0).1 == "crash" && w.heard_of(0).0 >= 5000
+    assert w.count("reply, continued") == 1
+    none(w.faults())
+}

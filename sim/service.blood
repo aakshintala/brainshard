@@ -1,0 +1,425 @@
+/// A fake of the two live services. It has no clock: the world tells it the time.
+/// Message shapes and order follow the recordings in `recordings/`.
+/// Not recorded, so guessed: an unknown call id is an error, a bad handle closes the connection,
+/// a bare `turnComplete: true` asks for a reply, and where the forgetful handle cuts.
+namespace sim
+
+pub struct Talk { text: str, ms: u64 }
+pub struct Ask { name: str, args: str }
+/// One reply the model will make.
+pub struct Plan { talks: Vec<Talk> = [], asks: Vec<Ask> = [], limit: bool = false }
+
+/// What the service remembers. `ms` is the sound it sent, `kept` what it believes was heard.
+pub struct Item { id: str, resp: u64 = 0, text: str = "", ms: u64 = 0, kept: u64 = 0, noted: bool = false }
+
+pub struct Gen {
+    resp: u64, plan: Plan, part: u64 = 0, item: str = "", sent: u64 = 0, words: u64 = 0,
+    total: u64 = 0, since: u64 = 0, skipped: bool = false,
+}
+pub struct Later { at: u64, text: str }
+pub struct Grip { name: str, items: u64 }
+
+pub struct Service {
+    kind: brainshard.Kind,
+    // Settings.
+    blocking: bool = false,
+    /// Say nothing of usage when a reply is cancelled.
+    hide_usage: bool = false,
+    /// How long after an interruption OpenAI ends the reply. The truncation answer can come first.
+    cancel_ms: u64 = 350,
+    truncate_ms: u64 = 90,
+    /// A resumed session has lost what came after its handle was given out.
+    forgetful: bool = false,
+    carry_on: bool = true,
+
+    now: u64 = 0,
+    open: bool = false,
+    configured: bool = false,
+    items: Vec<Item> = [],
+    plans: Vec<Plan> = [],
+    gen: Option<Gen> = .None,
+    /// Waiting for a blocking function, with the turn still open.
+    blocked: str = "",
+    /// The reply was interrupted and its ending is due at this time.
+    ending: u64 = 0,
+    ending_why: str = "",
+    /// WHEN_IDLE results waiting for the reply to end.
+    idle: u64 = 0,
+    person_text: str = "",
+    person_until: u64 = 0,
+    person_item: str = "",
+    person_reply: u64 = 0,
+    later: Vec<Later> = [],
+    out: Vec<str> = [],
+    ids: u64 = 0,
+    resps: u64 = 0,
+    grips: Vec<Grip> = [],
+    errors: Vec<str> = [],
+    /// Everything the host sent, for tests to look at.
+    got: Vec<str> = [],
+}
+
+/// Single quotes for double ones, to keep the templates readable. Only for text without either.
+pub fn j(s: str) -> str { s.replace("'", "\"") }
+pub fn qq(s: str) -> str { std.json.encode<str>(s) }
+
+fn Service.id(mut s: Service, what: str) -> str { s.ids += 1; "${what}_${s.ids}" }
+fn Service.put(mut s: Service, move m: str) { s.out.push(m) }
+fn Service.error(mut s: Service, code: str) {
+    s.errors.push(code.clone())
+    s.put(j("{'type':'error','event_id':'e','error':{'type':'invalid_request_error','code':'$code','message':'no','param':null,'event_id':null}}"))
+}
+pub fn Service.busy(s: Service) -> bool {
+    s.gen is .Some(_) || s.ending != 0 || s.person_until != 0 || s.person_reply != 0 || s.idle != 0 || !s.later.is_empty() || !s.blocked.is_empty()
+}
+
+pub fn Service.on_open(mut s: Service) {
+    s.open = true
+    s.configured = false
+    s.out = []
+    s.later = []
+    if s.kind == .OpenAI {
+        // No resume: a new connection starts empty.
+        s.items = []
+        s.gen = .None
+        s.ending = 0
+        s.idle = 0
+        s.put(j("{'type':'session.created','event_id':'e','session':{'type':'realtime','id':'sess'}}"))
+    }
+}
+pub fn Service.on_close(mut s: Service) {
+    s.open = false
+    s.configured = false
+    s.out = []
+    s.later = []
+    s.person_until = 0
+    s.person_reply = 0
+    s.blocked = ""
+    if s.ending != 0 { s.gen = .None; s.ending = 0 }
+    if s.kind == .OpenAI { s.gen = .None; s.idle = 0 }
+}
+
+pub fn Service.person(mut s: Service, text: str, ms: u64) {
+    if !s.configured || s.person_until != 0 { return }
+    s.person_text = text.clone()
+    s.person_until = s.now + ms
+    s.person_reply = 0
+    s.person_item = s.id("item")
+    match s.kind {
+        .OpenAI => {
+            s.put(j("{'type':'input_audio_buffer.speech_started','event_id':'e','audio_start_ms':0,'item_id':'${s.person_item}'}"))
+            s.interrupt("turn_detected")
+        }
+        .Gemini => {
+            s.put(j("{'voiceActivity':{'type':'ACTIVITY_START','audioOffset':'0.200s'}}"))
+            if !s.blocked.is_empty() {
+                let id = std.mem.take(mut s.blocked)
+                s.put(j("{'toolCallCancellation':{'ids':['$id']}}"))
+                s.put(j("{'serverContent':{'interrupted':true}}"))
+                s.turn_complete(0)
+            }
+            s.interrupt("person")
+        }
+    }
+}
+
+fn Service.interrupt(mut s: Service, why: str) {
+    if s.gen is .None || s.ending != 0 { return }
+    match s.kind {
+        .OpenAI => { s.ending = s.now + s.cancel_ms + 1; s.ending_why = why.clone() }
+        .Gemini => {
+            s.put(j("{'serverContent':{'interrupted':true}}"))
+            s.gen = .None
+            s.turn_complete(40)
+        }
+    }
+}
+fn Service.turn_complete(mut s: Service, tokens: u64) {
+    s.put(j("{'serverContent':{'turnComplete':true},'usageMetadata':{'promptTokenCount':100,'responseTokenCount':$tokens,'totalTokenCount':140}}"))
+}
+
+/// Everything the service was told and has not talked about, when no plan says what to say.
+fn Service.about_news(mut s: Service) -> Plan {
+    let text: str = ""
+    for i in mut s.items {
+        if i.resp == 0 && !i.noted && !i.text.is_empty() { text.push(if text.is_empty() { "noted " } else { " and " }); text.push(i.text) }
+        i.noted = true
+    }
+    if text.is_empty() { text = "okay then" }
+    if text.len() > 400 { text = "noted ${text[text.len() - 300..text.len()]}" }
+    Plan { talks: [Talk { text, ms: 1600 }] }
+}
+fn Service.start(mut s: Service, from_plan: bool) {
+    let plan = if from_plan && !s.plans.is_empty() { s.plans.try_remove(0) ?? Plan { limit: false } } else { s.about_news() }
+    s.resps += 1
+    let resp = s.resps
+    if s.kind == .OpenAI {
+        s.put(j("{'type':'response.created','event_id':'e','response':{'object':'realtime.response','id':'resp_$resp','status':'in_progress','status_details':null,'output':[]}}"))
+    }
+    s.gen = .Some(Gen { resp, plan, since: s.now })
+}
+
+pub fn Service.receive(mut s: Service, text: str) {
+    s.got.push(text.clone())
+    let v = try { std.json.Value.parse(text)? } catch { std.json.Bad { .. } => { s.errors.push("not json: $text"); return } }
+    match s.kind { .OpenAI => s.openai(v), .Gemini => s.gemini(v) }
+}
+
+fn Service.openai(mut s: Service, v: std.json.Value) {
+    let what = brainshard.txt(v, "type")
+    if !s.configured && what != "session.update" { s.errors.push("before session.update: $what"); return }
+    match what {
+        "session.update" => {
+            s.configured = true
+            s.put(j("{'type':'session.updated','event_id':'e','session':{'type':'realtime','id':'sess'}}"))
+        }
+        "conversation.item.create" => {
+            let id = s.id("item")
+            if brainshard.txt(v, "item.type") == "function_call_output" {
+                let call = brainshard.txt(v, "item.call_id")
+                if s.items.find_index({ i => i.id == call }) is .None { s.error("unknown_call"); return }
+                s.items.push(Item { id: id.clone(), text: brainshard.txt(v, "item.output") })
+            } else {
+                let t: str = ""
+                for c in brainshard.each(v, "item.content") { t.push(brainshard.txt(c, "text")) }
+                s.items.push(Item { id: id.clone(), text: t })
+            }
+            s.put(j("{'type':'conversation.item.added','event_id':'e','previous_item_id':null,'item':{'id':'$id'}}"))
+        }
+        "conversation.item.truncate" => {
+            let id = brainshard.txt(v, "item_id")
+            let to = brainshard.num(v, "audio_end_ms")
+            let .Some(i) = s.items.find_index({ i => i.id == id }) else { s.error("item_not_found"); return }
+            if to > s.items[i].ms { s.error("invalid_value"); return }
+            s.items[i].kept = to
+            let at = s.now + s.truncate_ms
+            s.later.push(Later { at, text: j("{'type':'conversation.item.truncated','event_id':'e','item_id':'$id','content_index':0,'audio_end_ms':$to}") })
+        }
+        "response.create" => {
+            if s.gen is .Some(_) { s.error("conversation_already_has_active_response"); return }
+            s.start(false)
+        }
+        "response.cancel" => {
+            if s.gen is .None { s.error("response_cancel_not_active"); return }
+            if s.ending == 0 { s.ending = s.now + 1; s.ending_why = "client_cancelled" }
+        }
+        _ => s.errors.push("unknown message: $what"),
+    }
+}
+
+fn Service.gemini(mut s: Service, v: std.json.Value) {
+    if brainshard.has(v, "setup") {
+        let name = brainshard.txt(v, "setup.sessionResumption.handle")
+        if name.is_empty() {
+            s.items = []
+            s.gen = .None
+            s.idle = 0
+        } else {
+            let .Some(g) = s.grips.find_index({ g => g.name == name }) else { s.open = false; return }
+            if s.forgetful { let keep = s.grips[g].items; while s.items.len() > keep { let _ = s.items.pop() ?? Item { id: "" } } }
+        }
+        s.configured = true
+        s.put(j("{'setupComplete':{}}"))
+        let handle = s.id("handle")
+        s.grips.push(Grip { name: handle.clone(), items: s.items.len() })
+        s.put(j("{'sessionResumptionUpdate':{'newHandle':'$handle','resumable':true}}"))
+        if !s.carry_on { s.gen = .None }
+        if std.mem.take(mut s.gen) is .Some(g) { s.gen = .Some(Gen { since: s.now, total: 0, skipped: true, ..g }) }
+        return
+    }
+    if !s.configured { s.errors.push("before setup: $v"); return }
+    if brainshard.has(v, "realtimeInput.text") {
+        let id = s.id("item")
+        s.items.push(Item { id, text: brainshard.txt(v, "realtimeInput.text") })
+        s.interrupt("text")
+        s.start(false)
+    }
+    if brainshard.has(v, "clientContent") {
+        for t in brainshard.each(v, "clientContent.turns") {
+            for p in brainshard.each(t, "parts") { let id = s.id("item"); s.items.push(Item { id, text: brainshard.txt(p, "text") }) }
+        }
+        if txt_bool(v, "clientContent.turnComplete") { s.interrupt("text"); s.start(false) }
+    }
+    for r in brainshard.each(v, "toolResponse.functionResponses") {
+        let id = s.id("item")
+        let call = brainshard.txt(r, "id")
+        let data = if r.get_view("response") is .Some(x) { if !x.is_object() { s.errors.push("result is not an object") }; x.encode() } else { "" }
+        s.items.push(Item { id, text: data })
+        if call == s.blocked && !call.is_empty() { s.blocked = ""; s.start(false); continue }
+        match brainshard.txt(r, "scheduling") {
+            "SILENT" => {}
+            "INTERRUPT" => { s.interrupt("result"); s.start(false) }
+            _ => if s.gen is .None && s.person_until == 0 && s.person_reply == 0 { s.start(false) } else { s.idle += 1 },
+        }
+    }
+}
+fn txt_bool(v: std.json.Value, path: str) -> bool {
+    let at: view std.json.Value = v
+    for k in path.split(".") { let .Some(n) = at.get_view(k) else { return false }; at = n }
+    at.as_bool() ?? false
+}
+
+/// Everything there is to send by now.
+pub fn Service.tick(mut s: Service, now: u64) -> Vec<str> {
+    s.now = now
+    if !s.open || !s.configured { return std.mem.take(mut s.out) }
+    for l in move std.mem.take(mut s.later) { if l.at <= now { s.out.push(l.text.clone()) } else { s.later.push(l) } }
+    if s.person_until != 0 && now >= s.person_until { s.person_stops() }
+    if s.person_reply != 0 && now >= s.person_reply && s.gen is .None { s.person_reply = 0; s.start(true) }
+    if s.ending != 0 {
+        if now >= s.ending { s.finish("cancelled", s.ending_why.clone()) }
+    } else if s.gen is .Some(_) {
+        match s.kind { .OpenAI => s.make_openai(), .Gemini => s.make_gemini() }
+    } else if s.idle != 0 && s.person_until == 0 && s.person_reply == 0 {
+        s.idle = 0
+        s.start(false)
+    }
+    std.mem.take(mut s.out)
+}
+
+fn Service.person_stops(mut s: Service) {
+    s.person_until = 0
+    let id = s.person_item.clone()
+    let t = qq(s.person_text)
+    s.items.push(Item { id: id.clone(), text: s.person_text.clone() })
+    s.person_reply = s.now + 20
+    match s.kind {
+        .OpenAI => {
+            s.put(j("{'type':'input_audio_buffer.speech_stopped','event_id':'e','audio_end_ms':1,'item_id':'$id'}"))
+            s.put(j("{'type':'input_audio_buffer.committed','event_id':'e','previous_item_id':null,'item_id':'$id'}"))
+            // The words come late, after the reply has begun.
+            let at = s.now + 400
+            s.later.push(Later { at, text: "${j("{'type':'conversation.item.input_audio_transcription.completed','event_id':'e','item_id':'$id','content_index':0,'transcript':")}$t}" })
+        }
+        .Gemini => {
+            s.put("{}")
+            s.put("${j("{'serverContent':{'inputTranscription':{'text':")}$t}}}")
+            s.put(j("{'voiceActivity':{'type':'ACTIVITY_END','audioOffset':'1.0s'}}"))
+            s.put(j("{'serverContent':{}}"))
+        }
+    }
+}
+
+/// The words of a part up to this much of its sound, each after the first with its space.
+fn words_to(t: Talk, sent: u64) -> u64 {
+    let n = t.text.split(" ").len()
+    if t.ms == 0 { return n }
+    std.num.min(n, 2 + n * sent / t.ms)
+}
+fn words_between(t: Talk, from: u64, to: u64) -> str {
+    let out: str = ""
+    let i: u64 = 0
+    for w in t.text.split(" ") {
+        if i >= from && i < to { if i > 0 { out.push(" ") }; out.push(w) }
+        i += 1
+    }
+    out
+}
+
+/// Six times as fast as it plays.
+fn Service.make_openai(mut s: Service) {
+    let .Some(g) = std.mem.take(mut s.gen) else { return }
+    let r = g.resp
+    if g.part >= g.plan.talks.len() {
+        for a in g.plan.asks {
+            let id = s.id("call")
+            s.items.push(Item { id: id.clone(), resp: r })
+            s.put(j("{'type':'response.output_item.added','event_id':'e','response_id':'resp_$r','output_index':1,'item':{'id':'f$id','type':'function_call','status':'in_progress','name':'${a.name}','call_id':'$id','arguments':''}}"))
+            s.put("${j("{'type':'response.function_call_arguments.done','event_id':'e','response_id':'resp_$r','item_id':'f$id','output_index':1,'call_id':'$id','name':'${a.name}','arguments':")}${qq(a.args)}}")
+        }
+        let limit = g.plan.limit
+        s.gen = .Some(g)
+        if limit { s.finish("incomplete", "max_output_tokens") } else { s.finish("completed", "") }
+        return
+    }
+    let talk = g.plan.talks[g.part].clone()
+    let p = g.part
+    if g.sent == 0 && g.words == 0 {
+        g.item = s.id("item")
+        let id = g.item.clone()
+        s.items.push(Item { id: id.clone(), resp: r })
+        s.put(j("{'type':'response.output_item.added','event_id':'e','response_id':'resp_$r','output_index':$p,'item':{'id':'$id','type':'message','status':'in_progress','role':'assistant','content':[]}}"))
+        s.put(j("{'type':'response.content_part.added','event_id':'e','response_id':'resp_$r','item_id':'$id','output_index':$p,'content_index':0,'part':{'type':'audio','transcript':''}}"))
+    }
+    let id = g.item.clone()
+    let to = words_to(talk, g.sent)
+    if to > g.words {
+        let t = qq(words_between(talk, g.words, to))
+        s.put("${j("{'type':'response.output_audio_transcript.delta','event_id':'e','response_id':'resp_$r','item_id':'$id','output_index':$p,'content_index':0,'delta':")}$t}")
+        g.words = to
+    }
+    let ms = std.num.min(120, talk.ms - g.sent)
+    if ms > 0 {
+        s.put(j("{'type':'response.output_audio.delta','event_id':'e','response_id':'resp_$r','item_id':'$id','output_index':$p,'content_index':0,'delta':{'audio_bytes':${ms * 48}}}"))
+        g.sent += ms
+        g.total += ms
+        if s.items.find_index({ i => i.id == id }) is .Some(i) { s.items[i].ms += ms; s.items[i].kept += ms }
+    }
+    if g.sent >= talk.ms && g.words >= talk.text.split(" ").len() {
+        s.put(j("{'type':'response.output_audio.done','event_id':'e','response_id':'resp_$r','item_id':'$id','output_index':$p,'content_index':0}"))
+        g.part += 1
+        g.sent = 0
+        g.words = 0
+    }
+    s.gen = .Some(g)
+}
+
+/// A second and a half at once, then as fast as it plays.
+fn Service.make_gemini(mut s: Service) {
+    let .Some(g) = std.mem.take(mut s.gen) else { return }
+    if g.skipped {
+        // Carrying on after a lost connection: a second of it went nowhere.
+        g.skipped = false
+        if g.part < g.plan.talks.len() {
+            let talk = g.plan.talks[g.part].clone()
+            g.sent = std.num.min(talk.ms, g.sent + 1000)
+            g.words = std.num.max(g.words, words_to(talk, g.sent))
+        }
+    }
+    if g.part >= g.plan.talks.len() {
+        let stay = s.blocking && !g.plan.asks.is_empty()
+        // All the calls of a turn come in one message.
+        let calls: Vec<str> = []
+        for a in g.plan.asks {
+            let id = s.id("call")
+            if stay { s.blocked = id.clone() }
+            calls.push(j("{'name':'${a.name}','args':${a.args},'id':'$id'}"))
+        }
+        if !calls.is_empty() { s.put("${j("{'toolCall':{'functionCalls':[")}${std.text.join(calls, ",")}]}}") }
+        s.gen = .None
+        if stay { return }
+        s.put(j("{'serverContent':{'generationComplete':true}}"))
+        s.turn_complete(60)
+        return
+    }
+    let talk = g.plan.talks[g.part].clone()
+    let allowed = 1500 + (s.now - g.since)
+    let ms = std.num.min(240, std.num.min(talk.ms - g.sent, if allowed > g.total { allowed - g.total } else { 0 }))
+    let first = g.sent == 0 && g.words == 0
+    let to = words_to(talk, g.sent)
+    let t: str = ""
+    if to > g.words { t = words_between(talk, g.words, to); g.words = to }
+    // The first message holds two bytes of sound.
+    let bytes = if first { 2 } else { ms * 48 }
+    if bytes > 0 || !t.is_empty() {
+        let m = j("{'serverContent':{'modelTurn':{'parts':[{'inlineData':{'mimeType':'audio/pcm;rate=24000','data':{'audio_bytes':$bytes}}}],'role':'model'}")
+        if !t.is_empty() { m.push(",\"outputTranscription\":{\"text\":${qq(t)}}") }
+        m.push("}}")
+        s.put(m)
+        if !first { g.sent += ms; g.total += ms }
+    }
+    if g.sent >= talk.ms && g.words >= talk.text.split(" ").len() { g.part += 1; g.sent = 0; g.words = 0 }
+    s.gen = .Some(g)
+}
+
+fn Service.finish(mut s: Service, how: str, why: str) {
+    let .Some(g) = std.mem.take(mut s.gen) else { s.ending = 0; return }
+    s.ending = 0
+    let r = g.resp
+    // "Done" comes for cancelled sound too.
+    if how == "cancelled" && !g.item.is_empty() { s.put(j("{'type':'response.output_audio.done','event_id':'e','response_id':'resp_$r','item_id':'${g.item}','output_index':0,'content_index':0}")) }
+    let details = if why.is_empty() { "null" } else { j("{'type':'$how','reason':'$why'}") }
+    let usage = if how == "cancelled" && s.hide_usage { "null" } else { j("{'total_tokens':140,'input_tokens':100,'output_tokens':40}") }
+    s.put(j("{'type':'response.done','event_id':'e','response':{'object':'realtime.response','id':'resp_$r','status':'$how','status_details':$details,'output':[],'usage':$usage}}"))
+    s.put(j("{'type':'rate_limits.updated','event_id':'e','rate_limits':[]}"))
+}

@@ -1,0 +1,210 @@
+/// h. What the real services sent, replayed through the core at its recorded times.
+/// The facts to compare with are read from the recordings here, not by the core's own reading of them.
+/// Needs the folder of recordings: `sim/recordings`, or the one BRAINSHARD_RECORDINGS names.
+namespace sim
+
+pub struct Facts {
+    replies: u64 = 0, calls: u64 = 0, said: Vec<str> = [], texts: Vec<str> = [], text: str = "",
+    /// What the recorder's own player had played at each interruption, and had been sent.
+    stops: Vec<(u64, u64)> = [],
+    open: bool = false, sound: u64 = 0, sounds: Vec<u64> = [], usage: u64 = 0,
+}
+fn s(v: std.json.Value, p: str) -> str { brainshard.txt(v, p) }
+
+fn Facts.openai(mut f: Facts, m: std.json.Value) {
+    match s(m, "type") {
+        "response.created" => { f.replies += 1; f.open = true; f.sound = 0; f.text = "" }
+        "response.output_audio.delta" => { f.sound += brainshard.num(m, "delta.audio_bytes") }
+        "response.output_audio_transcript.done" => f.text.push(s(m, "transcript")),
+        "response.function_call_arguments.done" => { f.calls += 1 }
+        "conversation.item.input_audio_transcription.completed" => f.said.push(s(m, "transcript")),
+        "response.done" => { f.texts.push(f.text.clone()); f.sounds.push(f.sound / 48); f.open = false; f.usage += 1 }
+        _ => {}
+    }
+}
+fn Facts.gemini(mut f: Facts, m: std.json.Value) {
+    let a = s(m, "serverContent.outputTranscription.text")
+    let has = brainshard.has(m, "serverContent.modelTurn")
+    if (has || !a.is_empty()) && !f.open { f.open = true; f.replies += 1; f.sound = 0; f.text = "" }
+    for p in brainshard.each(m, "serverContent.modelTurn.parts") { f.sound += brainshard.num(p, "inlineData.data.audio_bytes") }
+    f.text.push(a)
+    f.calls += brainshard.each(m, "toolCall.functionCalls").len()
+    let said = s(m, "serverContent.inputTranscription.text")
+    if !said.is_empty() { f.said.push(said) }
+    if brainshard.has(m, "usageMetadata") { f.usage += 1 }
+    if brainshard.has(m, "serverContent.turnComplete") && f.open { f.open = false; f.texts.push(f.text.clone()); f.sounds.push(f.sound / 48) }
+}
+
+/// Only the core and the speaker of the world are used. The service is the recording.
+fn replay(name: str) -> (World, Facts) needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let dir = std.sys.Env.var("BRAINSHARD_RECORDINGS") ?? "sim/recordings"
+    let kind: brainshard.Kind = if name.starts_with("openai") { .OpenAI } else { .Gemini }
+    let w = World.new(kind)
+    w.core.tools = [brainshard.Tool { name: "get_weather" }]
+    w.save_ms = 0
+    w.stop_ms = 0
+    let f = Facts { replies: 0 }
+    w.feed(.Open)
+    w.settle_host()
+    let conn = ""
+    for line in std.sys.Fs.read_text("$dir/$name.jsonl")?.lines() {
+        if line.is_empty() { continue }
+        let v = std.json.Value.parse(line)?
+        let at = brainshard.num(v, "t")
+        while w.now + TICK <= at { w.now += TICK; w.play(); w.settle_host() }
+        let from = s(v, "conn")
+        let way = s(v, "dir")
+        if way == "open" {
+            if !conn.is_empty() {
+                let n = w.conn
+                if f.open { f.open = false; f.texts.push(f.text.clone()); f.sounds.push(f.sound / 48) }
+                w.feed(.Dropped(n))
+                w.settle_host()
+            }
+            conn = from.clone()
+            let n = w.conn
+            w.feed(.Connected(n))
+        }
+        if from != conn { continue }
+        let n = w.conn
+        let .Some(m) = v.get_view("msg") else { continue }
+        if way == "in" {
+            if kind == .OpenAI { f.openai(m) } else { f.gemini(m) }
+            w.feed(.Message { conn: n, text: m.encode() })
+        }
+        if way == "out" {
+            if brainshard.has(m, "realtimeInput.text") { w.feed(.Say { text: s(m, "realtimeInput.text"), cut: true }) }
+            if brainshard.has(m, "clientContent") { w.feed(.Say { text: "the score", cut: false }) }
+            if s(m, "type") == "response.cancel" { w.feed(.StopNow) }
+            for r in brainshard.each(m, "toolResponse.functionResponses") {
+                let when: brainshard.When = match s(r, "scheduling") { "INTERRUPT" => .Interrupt, "SILENT" => .Silent, _ => .Idle }
+                w.feed(.Result { call: brainshard_call(w), json: "{\"temp_c\":11}", when })
+            }
+            if s(m, "item.type") == "function_call_output" { w.feed(.Result { call: brainshard_call(w), json: s(m, "item.output"), when: .Idle }) }
+        }
+        if way == "note" && brainshard.has(m, "stopped_playback") { f.stops.push((brainshard.num(m, "played_ms"), brainshard.num(m, "received_ms"))) }
+        w.settle_host()
+    }
+    // Let the speaker finish.
+    while !w.queue.is_empty() { w.now += TICK; w.play(); w.settle_host() }
+    if f.open { f.texts.push(f.text.clone()); f.sounds.push(f.sound / 48) }
+    (w, f)
+}
+/// Saves and the speaker's answers come at once.
+fn World.settle_host(mut w: World) {
+    while !w.saving.is_empty() || w.due.find_index({ d => d.input is .SoundStopped { .. } }) is .Some(_) {
+        if !w.saving.is_empty() {
+            let n = w.saving[0].n
+            w.disk.push(w.saving[0].json.clone())
+            let _ = w.saving.try_remove(0)
+            w.feed(.Saved(n))
+        }
+        for d in move std.mem.take(mut w.due) { if d.input is .SoundStopped { .. } { w.feed(d.input.clone()) } }
+    }
+    w.due = []
+    w.jobs = []
+}
+
+/// Replays one and compares everything the log and the recording both know.
+fn same(name: str, whys: Vec<str>) -> World needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let (w, f) = replay(name)?
+    assert w.wrong == []
+    let said: Vec<str> = []
+    let calls: u64 = 0
+    let usage: u64 = 0
+    for r in w.core.log {
+        match r {
+            .PersonSaid { text, .. } => said.push(text.clone()),
+            .Called { .. } => { calls += 1 }
+            .Used { known, .. } => if known { usage += 1 },
+            _ => {}
+        }
+    }
+    assert said == f.said
+    assert calls == f.calls
+    assert usage == f.usage
+    assert w.count("reply") + w.count("reply, continued") == f.replies
+    let got: Vec<str> = []
+    for i in 0..f.replies {
+        let m = w.made_of(i)
+        // A recording can stop before its last reply does.
+        if m.1 != "nothing logged" {
+            // A lost reply never gets its full transcript, only the words that came one by one.
+            if m.1 == "lost" && w.service.kind == .OpenAI { assert m.2.starts_with(f.texts[i]) && m.2.len() > f.texts[i].len() } else { assert m.2 == f.texts[i] }
+            // Sound that came after a stop never reached the speaker, so the core does not count it.
+            assert m.0 <= f.sounds[i] && m.0 + 1000 >= f.sounds[i]
+            if w.heard_of(i).1 == "all" { assert w.heard_of(i).0 == f.sounds[i] }
+        }
+        got.push(w.heard_of(i).1.clone())
+    }
+    assert got == whys
+    w.close()
+    none(w.faults())
+    w
+}
+fn near(a: u64, b: u64, by: u64) -> bool { a <= b + by && b <= a + by }
+
+test "h: openai-talk" {
+    provide { std.sys.Host } {
+        let w = same("openai-talk", ["all", "person", "all", "app"])?
+        // The recorder said 3310 ms of the second part. Really it was the first part and about 540 ms more.
+        assert near(w.heard_of(1).0, 3650 + 540, 250)
+        assert w.heard_of(1).2.starts_with("Alright, let’s settle in for a gentle tale by the sea.")
+        assert w.made_of(1).1 == "cancelled: turn_detected" && w.made_of(3).1 == "cancelled: client_cancelled"
+    }
+}
+test "h: openai-tool" {
+    provide { std.sys.Host } {
+        let w = same("openai-tool", ["all", "all", "all"])?
+        assert w.made_of(1).1 == "incomplete: max_output_tokens"
+    }
+}
+test "h: openai-drop" {
+    provide { std.sys.Host } {
+        let w = same("openai-drop", ["all", "person", "all"])?
+        assert w.made_of(1).1 == "lost" && w.count("dropped") == 1 && w.count("opened") == 2
+    }
+}
+test "h: gemini-talk" {
+    provide { std.sys.Host } {
+        let w = same("gemini-talk", ["all", "person", "all"])?
+        assert near(w.heard_of(1).0, 4282, 300)
+    }
+}
+test "h: gemini-text and gemini-context" {
+    provide { std.sys.Host } {
+        let w = same("gemini-text", ["app", "all"])?
+        assert near(w.heard_of(0).0, 4062, 300)
+        let _ = same("gemini-context", ["nothing logged"])?
+    }
+}
+test "h: gemini, results while silent" {
+    provide { std.sys.Host } {
+        let _ = same("gemini-toolidle", ["all"])?
+        let _ = same("gemini-toolint", ["nothing logged"])?
+        let _ = same("gemini-toolsilent", [])?
+    }
+}
+test "h: gemini, results while talking" {
+    provide { std.sys.Host } {
+        let _ = same("gemini-tooltalkidle", ["all", "nothing logged"])?
+        let w = same("gemini-tooltalkint", ["result", "all"])?
+        assert near(w.heard_of(0).0, 3070, 300)
+        let _ = same("gemini-tooltalksilent", ["nothing logged"])?
+    }
+}
+test "h: gemini-toolblock" {
+    provide { std.sys.Host } {
+        let w = same("gemini-toolblock", ["all"])?
+        assert w.count("returned: cancelled by the service") == 1 && w.count("returned: done") == 0
+    }
+}
+test "h: gemini-drop and gemini-dropwait" {
+    provide { std.sys.Host } {
+        let w = same("gemini-drop", ["all", "service", "person", "all"])?
+        assert w.count("reply, continued") == 1 && w.made_of(1).1 == "lost"
+        let x = same("gemini-dropwait", ["all", "service", "person", "all"])?
+        assert x.count("reply, continued") == 1
+        assert near(x.heard_of(2).0, 15209, 300)
+    }
+}

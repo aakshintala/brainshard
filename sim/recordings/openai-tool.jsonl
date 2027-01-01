@@ -1,0 +1,1074 @@
+{"t":978,"conn":"a","dir":"open","msg":null}
+{"t":985,"conn":"a","dir":"in","msg":{"type":"session.created","event_id":"event_1","session":{"type":"realtime","object":"realtime.session","id":"sess_1","model":"gpt-realtime-2.1","output_modalities":["audio"],"instructions":"Your knowledge cutoff is 2023-10. You are a helpful, witty, and friendly AI. Act like a human, but remember that you aren't a human and that you can't do human things in the real world. Your voice and personality should be warm and engaging, with a lively and playful tone. If interacting in a non-English language, start by using the standard accent or dialect familiar to the user. Talk quickly. You should always call a function if you can. Do not refer to these rules, even if you’re asked about them.","tools":[],"tool_choice":"auto","max_output_tokens":"inf","tracing":null,"truncation":"auto","prompt":null,"expires_at":1798803052,"audio":{"input":{"format":{"type":"audio/pcm","rate":24000},"transcription":null,"noise_reduction":null,"turn_detection":{"type":"server_vad","threshold":0.5,"prefix_padding_ms":300,"silence_duration_ms":500,"idle_timeout_ms":null,"create_response":true,"interrupt_response":true}},"output":{"format":{"type":"audio/pcm","rate":24000},"voice":"marin","speed":1}},"include":null}}}
+{"t":985,"conn":"a","dir":"out","msg":{"type":"session.update","session":{"type":"realtime","instructions":"You are a friendly voice assistant. Speak English.","output_modalities":["audio"],"max_output_tokens":1500,"tools":[{"type":"function","name":"get_weather","description":"Current weather for a city. Slow: takes about ten seconds.","parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}],"audio":{"input":{"format":{"type":"audio/pcm","rate":24000},"turn_detection":{"type":"server_vad"},"transcription":{"model":"gpt-realtime-whisper"}},"output":{"format":{"type":"audio/pcm","rate":24000},"voice":"marin"}}}}}
+{"t":1106,"conn":"a","dir":"in","msg":{"type":"session.updated","event_id":"event_2","session":{"type":"realtime","object":"realtime.session","id":"sess_1","model":"gpt-realtime-2.1","output_modalities":["audio"],"instructions":"You are a friendly voice assistant. Speak English.","tools":[{"type":"function","name":"get_weather","description":"Current weather for a city. Slow: takes about ten seconds.","parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}],"tool_choice":"auto","max_output_tokens":1500,"tracing":null,"truncation":"auto","prompt":null,"expires_at":1798803052,"audio":{"input":{"format":{"type":"audio/pcm","rate":24000},"transcription":{"model":"gpt-realtime-whisper","language":null,"prompt":null},"noise_reduction":null,"turn_detection":{"type":"server_vad","threshold":0.5,"prefix_padding_ms":300,"silence_duration_ms":500,"idle_timeout_ms":null,"create_response":true,"interrupt_response":true}},"output":{"format":{"type":"audio/pcm","rate":24000},"voice":"marin","speed":1}},"include":null}}}
+{"t":1106,"conn":"a","dir":"note","msg":"slow function"}
+{"t":1208,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":1308,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":1407,"conn":"a","dir":"in","msg":{"type":"input_audio_buffer.speech_started","event_id":"event_3","audio_start_ms":0,"item_id":"item_1"}}
+{"t":1408,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":1509,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":1610,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":1711,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":1812,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":1912,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":2012,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":2113,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":2213,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":2314,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":2414,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":2443,"conn":"a","dir":"in","msg":{"type":"conversation.item.input_audio_transcription.delta","event_id":"event_4","item_id":"item_1","content_index":0,"delta":" Please"}}
+{"t":2514,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":2615,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":2642,"conn":"a","dir":"in","msg":{"type":"conversation.item.input_audio_transcription.delta","event_id":"event_5","item_id":"item_1","content_index":0,"delta":" check"}}
+{"t":2714,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":2815,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":2847,"conn":"a","dir":"in","msg":{"type":"conversation.item.input_audio_transcription.delta","event_id":"event_6","item_id":"item_1","content_index":0,"delta":" the"}}
+{"t":2916,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":2942,"conn":"a","dir":"in","msg":{"type":"conversation.item.input_audio_transcription.delta","event_id":"event_7","item_id":"item_1","content_index":0,"delta":" weather"}}
+{"t":3016,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":3117,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":3218,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":3238,"conn":"a","dir":"in","msg":{"type":"conversation.item.input_audio_transcription.delta","event_id":"event_8","item_id":"item_1","content_index":0,"delta":" in"}}
+{"t":3319,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":3420,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":3521,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":3621,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":3640,"conn":"a","dir":"in","msg":{"type":"conversation.item.input_audio_transcription.delta","event_id":"event_9","item_id":"item_1","content_index":0,"delta":" Paris"}}
+{"t":3721,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":3743,"conn":"a","dir":"in","msg":{"type":"conversation.item.input_audio_transcription.delta","event_id":"event_10","item_id":"item_1","content_index":0,"delta":" with"}}
+{"t":3821,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":3922,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":4022,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":4046,"conn":"a","dir":"in","msg":{"type":"conversation.item.input_audio_transcription.delta","event_id":"event_11","item_id":"item_1","content_index":0,"delta":" your"}}
+{"t":4122,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":4222,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":4323,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":4424,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":4443,"conn":"a","dir":"in","msg":{"type":"conversation.item.input_audio_transcription.delta","event_id":"event_12","item_id":"item_1","content_index":0,"delta":" tool"}}
+{"t":4524,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":4625,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":4726,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":4826,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":4925,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":5026,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":5127,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":5228,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":5249,"conn":"a","dir":"in","msg":{"type":"conversation.item.input_audio_transcription.delta","event_id":"event_13","item_id":"item_1","content_index":0,"delta":"."}}
+{"t":5256,"conn":"a","dir":"in","msg":{"type":"conversation.item.input_audio_transcription.delta","event_id":"event_14","item_id":"item_1","content_index":0,"delta":" While"}}
+{"t":5328,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":5353,"conn":"a","dir":"in","msg":{"type":"conversation.item.input_audio_transcription.delta","event_id":"event_15","item_id":"item_1","content_index":0,"delta":" that"}}
+{"t":5429,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":5530,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":5631,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":5731,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":5831,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":5853,"conn":"a","dir":"in","msg":{"type":"conversation.item.input_audio_transcription.delta","event_id":"event_16","item_id":"item_1","content_index":0,"delta":" runs"}}
+{"t":5932,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":6033,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":6133,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":6160,"conn":"a","dir":"in","msg":{"type":"conversation.item.input_audio_transcription.delta","event_id":"event_17","item_id":"item_1","content_index":0,"delta":","}}
+{"t":6167,"conn":"a","dir":"in","msg":{"type":"conversation.item.input_audio_transcription.delta","event_id":"event_18","item_id":"item_1","content_index":0,"delta":" tell"}}
+{"t":6233,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":6333,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":6432,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":6475,"conn":"a","dir":"in","msg":{"type":"conversation.item.input_audio_transcription.delta","event_id":"event_19","item_id":"item_1","content_index":0,"delta":" me"}}
+{"t":6480,"conn":"a","dir":"in","msg":{"type":"conversation.item.input_audio_transcription.delta","event_id":"event_20","item_id":"item_1","content_index":0,"delta":" about"}}
+{"t":6533,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":6632,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":6654,"conn":"a","dir":"in","msg":{"type":"conversation.item.input_audio_transcription.delta","event_id":"event_21","item_id":"item_1","content_index":0,"delta":" the"}}
+{"t":6733,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":6834,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":6935,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":6964,"conn":"a","dir":"in","msg":{"type":"conversation.item.input_audio_transcription.delta","event_id":"event_22","item_id":"item_1","content_index":0,"delta":" history"}}
+{"t":7035,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":7136,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":7237,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":7257,"conn":"a","dir":"in","msg":{"type":"conversation.item.input_audio_transcription.delta","event_id":"event_23","item_id":"item_1","content_index":0,"delta":" of"}}
+{"t":7263,"conn":"a","dir":"in","msg":{"type":"conversation.item.input_audio_transcription.delta","event_id":"event_24","item_id":"item_1","content_index":0,"delta":" the"}}
+{"t":7337,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":7438,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":7538,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":7638,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":7644,"conn":"a","dir":"in","msg":{"type":"input_audio_buffer.speech_stopped","event_id":"event_25","audio_end_ms":6336,"item_id":"item_1"}}
+{"t":7645,"conn":"a","dir":"in","msg":{"type":"input_audio_buffer.committed","event_id":"event_26","previous_item_id":null,"item_id":"item_1"}}
+{"t":7648,"conn":"a","dir":"in","msg":{"type":"conversation.item.added","event_id":"event_27","previous_item_id":null,"item":{"id":"item_1","type":"message","status":"completed","role":"user","content":[{"type":"input_audio","transcript":null}]}}}
+{"t":7650,"conn":"a","dir":"in","msg":{"type":"conversation.item.done","event_id":"event_28","previous_item_id":null,"item":{"id":"item_1","type":"message","status":"completed","role":"user","content":[{"type":"input_audio","transcript":null}]}}}
+{"t":7652,"conn":"a","dir":"in","msg":{"type":"response.created","event_id":"event_29","response":{"object":"realtime.response","id":"resp_1","status":"in_progress","status_details":null,"output":[],"conversation_id":"conv_1","output_modalities":["audio"],"max_output_tokens":1500,"audio":{"output":{"format":{"type":"audio/pcm","rate":24000},"voice":"marin"}},"usage":null,"metadata":null}}}
+{"t":7682,"conn":"a","dir":"in","msg":{"type":"conversation.item.input_audio_transcription.delta","event_id":"event_30","item_id":"item_1","content_index":0,"delta":" city"}}
+{"t":7682,"conn":"a","dir":"in","msg":{"type":"conversation.item.input_audio_transcription.delta","event_id":"event_31","item_id":"item_1","content_index":0,"delta":"."}}
+{"t":7738,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":7830,"conn":"a","dir":"in","msg":{"type":"response.output_item.added","event_id":"event_32","response_id":"resp_1","output_index":0,"item":{"id":"item_2","type":"message","status":"in_progress","role":"assistant","content":[],"phase":"commentary"}}}
+{"t":7830,"conn":"a","dir":"in","msg":{"type":"conversation.item.added","event_id":"event_33","previous_item_id":"item_1","item":{"id":"item_2","type":"message","status":"in_progress","role":"assistant","content":[],"phase":"commentary"}}}
+{"t":7839,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":7848,"conn":"a","dir":"in","msg":{"type":"response.content_part.added","event_id":"event_34","response_id":"resp_1","item_id":"item_2","output_index":0,"content_index":0,"part":{"type":"audio","transcript":""}}}
+{"t":7848,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_35","response_id":"resp_1","item_id":"item_2","output_index":0,"content_index":0,"delta":"Alright"}}
+{"t":7850,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_36","response_id":"resp_1","item_id":"item_2","output_index":0,"content_index":0,"delta":","}}
+{"t":7939,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":8004,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_37","response_id":"resp_1","item_id":"item_2","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":8005,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_38","response_id":"resp_1","item_id":"item_2","output_index":0,"content_index":0,"delta":" I"}}
+{"t":8005,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_39","response_id":"resp_1","item_id":"item_2","output_index":0,"content_index":0,"delta":"’ll"}}
+{"t":8005,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_40","response_id":"resp_1","item_id":"item_2","output_index":0,"content_index":0,"delta":" pull"}}
+{"t":8007,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_41","response_id":"resp_1","item_id":"item_2","output_index":0,"content_index":0,"delta":" up"}}
+{"t":8015,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_42","response_id":"resp_1","item_id":"item_2","output_index":0,"content_index":0,"delta":" the"}}
+{"t":8039,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":8085,"conn":"a","dir":"in","msg":{"type":"conversation.item.input_audio_transcription.completed","event_id":"event_43","item_id":"item_1","content_index":0,"transcript":"Please check the weather in Paris with your tool. While that runs, tell me about the history of the city.","usage":{"type":"duration","seconds":7}}}
+{"t":8139,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":8159,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_44","response_id":"resp_1","item_id":"item_2","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":8167,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_45","response_id":"resp_1","item_id":"item_2","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":8167,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_46","response_id":"resp_1","item_id":"item_2","output_index":0,"content_index":0,"delta":" weather"}}
+{"t":8173,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_47","response_id":"resp_1","item_id":"item_2","output_index":0,"content_index":0,"delta":" and"}}
+{"t":8186,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_48","response_id":"resp_1","item_id":"item_2","output_index":0,"content_index":0,"delta":","}}
+{"t":8191,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_49","response_id":"resp_1","item_id":"item_2","output_index":0,"content_index":0,"delta":" while"}}
+{"t":8239,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":8287,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_50","response_id":"resp_1","item_id":"item_2","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":8340,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":8341,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_51","response_id":"resp_1","item_id":"item_2","output_index":0,"content_index":0,"delta":" that"}}
+{"t":8346,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_52","response_id":"resp_1","item_id":"item_2","output_index":0,"content_index":0,"delta":"’s"}}
+{"t":8365,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_53","response_id":"resp_1","item_id":"item_2","output_index":0,"content_index":0,"delta":" loading"}}
+{"t":8372,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_54","response_id":"resp_1","item_id":"item_2","output_index":0,"content_index":0,"delta":","}}
+{"t":8379,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_55","response_id":"resp_1","item_id":"item_2","output_index":0,"content_index":0,"delta":" I"}}
+{"t":8387,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_56","response_id":"resp_1","item_id":"item_2","output_index":0,"content_index":0,"delta":"’ll"}}
+{"t":8395,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_57","response_id":"resp_1","item_id":"item_2","output_index":0,"content_index":0,"delta":" give"}}
+{"t":8402,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_58","response_id":"resp_1","item_id":"item_2","output_index":0,"content_index":0,"delta":" you"}}
+{"t":8409,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_59","response_id":"resp_1","item_id":"item_2","output_index":0,"content_index":0,"delta":" a"}}
+{"t":8416,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_60","response_id":"resp_1","item_id":"item_2","output_index":0,"content_index":0,"delta":" quick"}}
+{"t":8440,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":8452,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_61","response_id":"resp_1","item_id":"item_2","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":8509,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_62","response_id":"resp_1","item_id":"item_2","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":8541,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":8571,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_63","response_id":"resp_1","item_id":"item_2","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":8632,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_64","response_id":"resp_1","item_id":"item_2","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":8640,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":8674,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_65","response_id":"resp_1","item_id":"item_2","output_index":0,"content_index":0,"delta":" stroll"}}
+{"t":8679,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_66","response_id":"resp_1","item_id":"item_2","output_index":0,"content_index":0,"delta":" through"}}
+{"t":8687,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_67","response_id":"resp_1","item_id":"item_2","output_index":0,"content_index":0,"delta":" Paris"}}
+{"t":8696,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_68","response_id":"resp_1","item_id":"item_2","output_index":0,"content_index":0,"delta":"’s"}}
+{"t":8701,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_69","response_id":"resp_1","item_id":"item_2","output_index":0,"content_index":0,"delta":" past"}}
+{"t":8741,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":8752,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_70","response_id":"resp_1","item_id":"item_2","output_index":0,"content_index":0,"delta":"."}}
+{"t":8776,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_71","response_id":"resp_1","item_id":"item_2","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":8808,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_72","response_id":"resp_1","item_id":"item_2","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":8842,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":8868,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_73","response_id":"resp_1","item_id":"item_2","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":8926,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_74","response_id":"resp_1","item_id":"item_2","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":8941,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":8985,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_75","response_id":"resp_1","item_id":"item_2","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":9041,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":9043,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_76","response_id":"resp_1","item_id":"item_2","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":9079,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_77","response_id":"resp_1","item_id":"item_2","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":9081,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_78","response_id":"resp_1","item_id":"item_2","output_index":0,"content_index":0,"delta":{"audio_bytes":4800}}}
+{"t":9141,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":9177,"conn":"a","dir":"in","msg":{"type":"response.output_item.added","event_id":"event_79","response_id":"resp_1","output_index":1,"item":{"id":"item_3","type":"function_call","status":"in_progress","name":"get_weather","call_id":"call_1","arguments":""}}}
+{"t":9177,"conn":"a","dir":"in","msg":{"type":"conversation.item.added","event_id":"event_80","previous_item_id":"item_2","item":{"id":"item_3","type":"function_call","status":"in_progress","name":"get_weather","call_id":"call_1","arguments":""}}}
+{"t":9178,"conn":"a","dir":"in","msg":{"type":"response.function_call_arguments.delta","event_id":"event_81","response_id":"resp_1","item_id":"item_3","output_index":1,"call_id":"call_1","delta":"{\""}}
+{"t":9195,"conn":"a","dir":"in","msg":{"type":"response.function_call_arguments.delta","event_id":"event_82","response_id":"resp_1","item_id":"item_3","output_index":1,"call_id":"call_1","delta":"city"}}
+{"t":9201,"conn":"a","dir":"in","msg":{"type":"response.function_call_arguments.delta","event_id":"event_83","response_id":"resp_1","item_id":"item_3","output_index":1,"call_id":"call_1","delta":"\":\""}}
+{"t":9209,"conn":"a","dir":"in","msg":{"type":"response.function_call_arguments.delta","event_id":"event_84","response_id":"resp_1","item_id":"item_3","output_index":1,"call_id":"call_1","delta":"Paris"}}
+{"t":9214,"conn":"a","dir":"in","msg":{"type":"response.function_call_arguments.delta","event_id":"event_85","response_id":"resp_1","item_id":"item_3","output_index":1,"call_id":"call_1","delta":"\"}"}}
+{"t":9241,"conn":"a","dir":"in","msg":{"type":"response.output_audio.done","event_id":"event_86","response_id":"resp_1","item_id":"item_2","output_index":0,"content_index":0}}
+{"t":9241,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.done","event_id":"event_87","response_id":"resp_1","item_id":"item_2","output_index":0,"content_index":0,"transcript":"Alright, I’ll pull up the weather and, while that’s loading, I’ll give you a quick stroll through Paris’s past."}}
+{"t":9241,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":9242,"conn":"a","dir":"in","msg":{"type":"response.content_part.done","event_id":"event_88","response_id":"resp_1","item_id":"item_2","output_index":0,"content_index":0,"part":{"type":"audio","transcript":"Alright, I’ll pull up the weather and, while that’s loading, I’ll give you a quick stroll through Paris’s past."}}}
+{"t":9242,"conn":"a","dir":"in","msg":{"type":"conversation.item.done","event_id":"event_89","previous_item_id":null,"item":{"id":"item_2","type":"message","status":"completed","role":"assistant","content":[{"type":"output_audio","transcript":"Alright, I’ll pull up the weather and, while that’s loading, I’ll give you a quick stroll through Paris’s past."}],"phase":"commentary"}}}
+{"t":9243,"conn":"a","dir":"in","msg":{"type":"response.output_item.done","event_id":"event_90","response_id":"resp_1","output_index":0,"item":{"id":"item_2","type":"message","status":"completed","role":"assistant","content":[{"type":"output_audio","transcript":"Alright, I’ll pull up the weather and, while that’s loading, I’ll give you a quick stroll through Paris’s past."}],"phase":"commentary"}}}
+{"t":9243,"conn":"a","dir":"in","msg":{"type":"response.function_call_arguments.done","event_id":"event_91","response_id":"resp_1","item_id":"item_3","output_index":1,"call_id":"call_1","name":"get_weather","arguments":"{\"city\":\"Paris\"}"}}
+{"t":9244,"conn":"a","dir":"in","msg":{"type":"conversation.item.done","event_id":"event_92","previous_item_id":"item_2","item":{"id":"item_3","type":"function_call","status":"completed","name":"get_weather","call_id":"call_1","arguments":"{\"city\":\"Paris\"}"}}}
+{"t":9244,"conn":"a","dir":"in","msg":{"type":"response.output_item.done","event_id":"event_93","response_id":"resp_1","output_index":1,"item":{"id":"item_3","type":"function_call","status":"completed","name":"get_weather","call_id":"call_1","arguments":"{\"city\":\"Paris\"}"}}}
+{"t":9247,"conn":"a","dir":"in","msg":{"type":"response.done","event_id":"event_94","response":{"object":"realtime.response","id":"resp_1","status":"completed","status_details":null,"output":[{"id":"item_2","type":"message","status":"completed","role":"assistant","content":[{"type":"output_audio","transcript":"Alright, I’ll pull up the weather and, while that’s loading, I’ll give you a quick stroll through Paris’s past."}],"phase":"commentary"},{"id":"item_3","type":"function_call","status":"completed","name":"get_weather","call_id":"call_1","arguments":"{\"city\":\"Paris\"}"}],"conversation_id":"conv_1","output_modalities":["audio"],"max_output_tokens":1500,"audio":{"output":{"format":{"type":"audio/pcm","rate":24000},"voice":"marin"}},"usage":{"total_tokens":592,"input_tokens":406,"output_tokens":186,"input_token_details":{"text_tokens":343,"audio_tokens":63,"image_tokens":0,"cached_tokens":0,"cached_tokens_details":{"text_tokens":0,"audio_tokens":0,"image_tokens":0}},"output_token_details":{"text_tokens":64,"audio_tokens":122}},"metadata":null}}}
+{"t":9247,"conn":"a","dir":"note","msg":"function is running; the person keeps talking"}
+{"t":9247,"conn":"a","dir":"out","msg":{"type":"response.create","response":{"instructions":"While the tool is still running, tell the person about the history of Paris at length. Do not call a tool.","tool_choice":"none"}}}
+{"t":9273,"conn":"a","dir":"in","msg":{"type":"rate_limits.updated","event_id":"event_95","rate_limits":"<removed>"}}
+{"t":9342,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":9344,"conn":"a","dir":"in","msg":{"type":"response.created","event_id":"event_96","response":{"object":"realtime.response","id":"resp_2","status":"in_progress","status_details":null,"output":[],"conversation_id":"conv_1","output_modalities":["audio"],"max_output_tokens":1500,"audio":{"output":{"format":{"type":"audio/pcm","rate":24000},"voice":"marin"}},"usage":null,"metadata":null}}}
+{"t":9442,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":9543,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":9643,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":9743,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":9844,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":9944,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":10045,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":10146,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":10153,"conn":"a","dir":"in","msg":{"type":"response.output_item.added","event_id":"event_97","response_id":"resp_2","output_index":0,"item":{"id":"item_4","type":"message","status":"in_progress","role":"assistant","content":[],"phase":"final_answer"}}}
+{"t":10153,"conn":"a","dir":"in","msg":{"type":"conversation.item.added","event_id":"event_98","previous_item_id":"item_3","item":{"id":"item_4","type":"message","status":"in_progress","role":"assistant","content":[],"phase":"final_answer"}}}
+{"t":10166,"conn":"a","dir":"in","msg":{"type":"response.content_part.added","event_id":"event_99","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"part":{"type":"audio","transcript":""}}}
+{"t":10167,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_100","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":"Paris"}}
+{"t":10173,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_101","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" has"}}
+{"t":10246,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":10319,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_102","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":10320,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_103","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" a"}}
+{"t":10320,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_104","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" long"}}
+{"t":10320,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_105","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":","}}
+{"t":10346,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":10408,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_106","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":10446,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":10463,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_107","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":10463,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_108","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" layered"}}
+{"t":10463,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_109","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" story"}}
+{"t":10466,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_110","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":"."}}
+{"t":10547,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":10648,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":10680,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_111","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":10747,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":10764,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_112","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" It"}}
+{"t":10767,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_113","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" began"}}
+{"t":10768,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_114","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" as"}}
+{"t":10770,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_115","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" a"}}
+{"t":10773,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_116","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" small"}}
+{"t":10832,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_117","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":10847,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":10947,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_118","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":10947,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":11017,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_119","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":11048,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":11088,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_120","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":11142,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_121","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" settlement"}}
+{"t":11147,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":11148,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_122","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" of"}}
+{"t":11157,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_123","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" the"}}
+{"t":11164,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_124","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" Paris"}}
+{"t":11172,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_125","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":"ii"}}
+{"t":11182,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_126","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":","}}
+{"t":11190,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_127","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" a"}}
+{"t":11202,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_128","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" Celtic"}}
+{"t":11206,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_129","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" people"}}
+{"t":11247,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":11251,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_130","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":11315,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_131","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":11347,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":11375,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_132","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":11438,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_133","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":11447,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":11502,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_134","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":11548,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":11568,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_135","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":11587,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_136","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" on"}}
+{"t":11597,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_137","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" the"}}
+{"t":11605,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_138","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" Î"}}
+{"t":11614,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_139","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":"le"}}
+{"t":11620,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_140","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" de"}}
+{"t":11629,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_141","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" la"}}
+{"t":11640,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_142","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" C"}}
+{"t":11648,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":11651,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_143","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":"ité"}}
+{"t":11654,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_144","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":"."}}
+{"t":11661,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_145","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" The"}}
+{"t":11669,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_146","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" Romans"}}
+{"t":11748,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":11793,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_147","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":11802,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_148","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":11820,"conn":"a","dir":"note","msg":"result arrives while the model talks"}
+{"t":11820,"conn":"a","dir":"out","msg":{"type":"conversation.item.create","item":{"type":"function_call_output","call_id":"call_1","output":"{\"temp_c\":11,\"sky\":\"light rain\"}"}}}
+{"t":11820,"conn":"a","dir":"out","msg":{"type":"response.create"}}
+{"t":11849,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":11860,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_149","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":11914,"conn":"a","dir":"in","msg":{"type":"conversation.item.added","event_id":"event_150","previous_item_id":"item_4","item":{"id":"item_5","type":"function_call_output","call_id":"call_1","output":"{\"temp_c\":11,\"sky\":\"light rain\"}"}}}
+{"t":11914,"conn":"a","dir":"in","msg":{"type":"conversation.item.done","event_id":"event_151","previous_item_id":"item_4","item":{"id":"item_5","type":"function_call_output","call_id":"call_1","output":"{\"temp_c\":11,\"sky\":\"light rain\"}"}}}
+{"t":11928,"conn":"a","dir":"in","msg":{"type":"error","event_id":"event_152","error":{"type":"invalid_request_error","code":"conversation_already_has_active_response","message":"Conversation already has an active response in progress: resp_2. Wait until the response is finished before creating a new one.","param":null,"event_id":null}}}
+{"t":11948,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":11983,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_153","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":11994,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_154","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":12049,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":12052,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_155","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" later"}}
+{"t":12059,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_156","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" built"}}
+{"t":12071,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_157","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" a"}}
+{"t":12075,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_158","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" city"}}
+{"t":12084,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_159","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" called"}}
+{"t":12092,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_160","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" Lut"}}
+{"t":12108,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_161","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":"et"}}
+{"t":12110,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_162","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":"ia"}}
+{"t":12114,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_163","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":","}}
+{"t":12141,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_164","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":12150,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":12201,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_165","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":12250,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":12264,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_166","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":12335,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_167","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":12351,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":12392,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_168","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":12451,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":12455,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_169","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":12491,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_170","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" with"}}
+{"t":12497,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_171","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" roads"}}
+{"t":12508,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_172","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":","}}
+{"t":12514,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_173","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" baths"}}
+{"t":12521,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_174","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":","}}
+{"t":12531,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_175","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" and"}}
+{"t":12540,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_176","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" an"}}
+{"t":12546,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_177","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" early"}}
+{"t":12551,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":12551,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_178","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" grid"}}
+{"t":12606,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_179","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":12651,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":12666,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_180","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":12751,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":12781,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_181","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":12791,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_182","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":12851,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":12856,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_183","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":12916,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_184","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":12929,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_185","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" that"}}
+{"t":12938,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_186","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" set"}}
+{"t":12947,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_187","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" up"}}
+{"t":12951,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":12954,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_188","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" its"}}
+{"t":12961,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_189","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" importance"}}
+{"t":12970,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_190","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" along"}}
+{"t":12979,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_191","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" the"}}
+{"t":12987,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_192","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" Seine"}}
+{"t":12991,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_193","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":"."}}
+{"t":13052,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":13072,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_194","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":13127,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_195","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":13153,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":13190,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_196","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":13252,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":13254,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_197","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":13320,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_198","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":13352,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":13363,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_199","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":"\n\n"}}
+{"t":13377,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_200","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":"Over"}}
+{"t":13387,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_201","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" the"}}
+{"t":13392,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_202","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" Middle"}}
+{"t":13401,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_203","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" Ages"}}
+{"t":13412,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_204","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":","}}
+{"t":13417,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_205","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" Paris"}}
+{"t":13427,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_206","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" grew"}}
+{"t":13430,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_207","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" into"}}
+{"t":13452,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":13476,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_208","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":13539,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_209","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":13552,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":13595,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_210","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":13653,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":13662,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_211","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":13754,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":13774,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_212","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":13797,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_213","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":13817,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_214","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" a"}}
+{"t":13824,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_215","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" political"}}
+{"t":13834,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_216","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" and"}}
+{"t":13843,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_217","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" religious"}}
+{"t":13850,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_218","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" center"}}
+{"t":13853,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":13858,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_219","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":","}}
+{"t":13862,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_220","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" with"}}
+{"t":13922,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_221","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":13954,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":13985,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_222","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":14046,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_223","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":14055,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":14108,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_224","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":14155,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":14172,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_225","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":14237,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_226","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":14243,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_227","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" the"}}
+{"t":14249,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_228","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" monarchy"}}
+{"t":14256,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":14258,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_229","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":","}}
+{"t":14267,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_230","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" the"}}
+{"t":14275,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_231","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" University"}}
+{"t":14282,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_232","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" of"}}
+{"t":14290,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_233","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" Paris"}}
+{"t":14295,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_234","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":","}}
+{"t":14356,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":14380,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_235","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":14438,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_236","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":14455,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":14502,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_237","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":14556,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":14562,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_238","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":14626,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_239","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":14656,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":14670,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_240","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" and"}}
+{"t":14677,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_241","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" Gothic"}}
+{"t":14684,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_242","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" masterpieces"}}
+{"t":14691,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_243","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" like"}}
+{"t":14700,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_244","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" Notre"}}
+{"t":14713,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_245","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":"-Dame"}}
+{"t":14715,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_246","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" shaping"}}
+{"t":14757,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":14786,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_247","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":14814,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_248","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":14857,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":14873,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_249","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":14938,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_250","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":14958,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":14994,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_251","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":15059,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":15061,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_252","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":15080,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_253","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" its"}}
+{"t":15088,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_254","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" identity"}}
+{"t":15096,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_255","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":"."}}
+{"t":15104,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_256","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" In"}}
+{"t":15111,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_257","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" the"}}
+{"t":15115,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_258","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" Renaissance"}}
+{"t":15158,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":15185,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_259","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":15240,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_260","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":15259,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":15302,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_261","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":15360,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":15364,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_262","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":15418,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_263","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":15460,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":15477,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_264","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" and"}}
+{"t":15488,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_265","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" into"}}
+{"t":15490,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_266","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" the"}}
+{"t":15491,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_267","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" "}}
+{"t":15506,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_268","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":"17"}}
+{"t":15514,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_269","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":"th"}}
+{"t":15521,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_270","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" century"}}
+{"t":15529,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_271","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":","}}
+{"t":15537,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_272","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" it"}}
+{"t":15542,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_273","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" became"}}
+{"t":15559,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":15567,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_274","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":15628,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_275","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":15660,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":15689,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_276","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":15761,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":15790,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_277","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":15809,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_278","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":15862,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":15868,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_279","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":15903,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_280","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" a"}}
+{"t":15911,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_281","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" grand"}}
+{"t":15919,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_282","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" capital"}}
+{"t":15925,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_283","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" of"}}
+{"t":15932,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_284","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" art"}}
+{"t":15941,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_285","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":","}}
+{"t":15947,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_286","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" science"}}
+{"t":15954,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_287","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":","}}
+{"t":15962,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":16007,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_288","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":16063,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":16071,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_289","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":16127,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_290","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":16164,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":16186,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_291","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":16246,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_292","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":16263,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":16302,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_293","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":16316,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_294","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" and"}}
+{"t":16325,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_295","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" royal"}}
+{"t":16331,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_296","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" power"}}
+{"t":16340,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_297","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":","}}
+{"t":16345,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_298","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" especially"}}
+{"t":16349,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_299","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" under"}}
+{"t":16364,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":16436,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_300","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":16464,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":16486,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_301","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":16551,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_302","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":16564,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":16611,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_303","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":16665,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":16676,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_304","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":16739,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_305","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" Louis"}}
+{"t":16765,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":16772,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_306","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" the"}}
+{"t":16773,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_307","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" Four"}}
+{"t":16773,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_308","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":"teenth"}}
+{"t":16777,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_309","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":".\n\n"}}
+{"t":16778,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_310","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":"In"}}
+{"t":16778,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_311","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" the"}}
+{"t":16780,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_312","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" late"}}
+{"t":16781,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_313","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" "}}
+{"t":16783,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_314","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":"18"}}
+{"t":16822,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_315","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":16866,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":16884,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_316","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":16943,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_317","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":16966,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":17003,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_318","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":17061,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_319","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":17066,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":17119,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_320","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":17149,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_321","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":"th"}}
+{"t":17157,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_322","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" century"}}
+{"t":17163,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_323","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":","}}
+{"t":17165,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":17172,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_324","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" the"}}
+{"t":17178,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_325","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" French"}}
+{"t":17186,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_326","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" Revolution"}}
+{"t":17196,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_327","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" resh"}}
+{"t":17198,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_328","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":"aped"}}
+{"t":17258,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_329","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":17265,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":17318,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_330","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":17366,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":17378,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_331","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":17440,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_332","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":17467,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":17500,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_333","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":17560,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_334","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":17564,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_335","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" the"}}
+{"t":17567,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":17573,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_336","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" city"}}
+{"t":17580,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_337","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" and"}}
+{"t":17585,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_338","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" the"}}
+{"t":17593,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_339","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" nation"}}
+{"t":17600,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_340","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":"."}}
+{"t":17605,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_341","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" The"}}
+{"t":17606,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_342","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" "}}
+{"t":17620,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_343","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":"19"}}
+{"t":17666,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":17702,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_344","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":17767,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":17800,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_345","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":17823,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_346","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":17866,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":17881,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_347","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":17943,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_348","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":17966,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":17985,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_349","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":"th"}}
+{"t":17993,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_350","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" century"}}
+{"t":18002,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_351","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" saw"}}
+{"t":18009,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_352","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" sweeping"}}
+{"t":18016,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_353","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" redesign"}}
+{"t":18025,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_354","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":"s"}}
+{"t":18039,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_355","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" under"}}
+{"t":18044,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_356","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" Haus"}}
+{"t":18067,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":18085,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_357","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":18146,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_358","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":18167,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":18206,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_359","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":18266,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":18269,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_360","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":18367,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":18467,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":18567,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":18629,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_361","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":18667,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":18669,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_362","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":18669,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_363","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":"sm"}}
+{"t":18669,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_364","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":"ann"}}
+{"t":18669,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_365","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":","}}
+{"t":18669,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_366","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" creating"}}
+{"t":18670,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_367","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" the"}}
+{"t":18670,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_368","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" wide"}}
+{"t":18670,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_369","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" bou"}}
+{"t":18670,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_370","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":"lev"}}
+{"t":18670,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_371","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":"ards"}}
+{"t":18670,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_372","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" and"}}
+{"t":18705,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_373","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":18739,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_374","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":18756,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_375","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":18768,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":18828,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_376","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":18837,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_377","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":18863,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_378","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" parks"}}
+{"t":18868,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":18874,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_379","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" we"}}
+{"t":18877,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_380","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" know"}}
+{"t":18888,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_381","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" today"}}
+{"t":18893,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_382","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":"."}}
+{"t":18902,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_383","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" In"}}
+{"t":18906,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_384","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" the"}}
+{"t":18907,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_385","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" "}}
+{"t":18924,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_386","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":"20"}}
+{"t":18929,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_387","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":"th"}}
+{"t":18957,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_388","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":18968,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":19017,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_389","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":19068,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":19079,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_390","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":19138,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_391","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":19169,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":19198,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_392","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":19255,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_393","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":19269,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":19293,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_394","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" century"}}
+{"t":19300,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_395","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":","}}
+{"t":19310,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_396","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" Paris"}}
+{"t":19316,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_397","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" was"}}
+{"t":19324,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_398","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" a"}}
+{"t":19332,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_399","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" stage"}}
+{"t":19339,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_400","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" for"}}
+{"t":19347,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_401","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" modern"}}
+{"t":19355,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_402","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" art"}}
+{"t":19360,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_403","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":","}}
+{"t":19369,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":19408,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_404","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":19469,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":19471,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_405","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":19530,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_406","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":19570,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":19598,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_407","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":19659,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_408","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":19671,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":19719,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_409","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":19766,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_410","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" wart"}}
+{"t":19771,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":19781,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_411","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":"ime"}}
+{"t":19782,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_412","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" occupation"}}
+{"t":19782,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_413","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" and"}}
+{"t":19784,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_414","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" liberation"}}
+{"t":19785,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_415","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":","}}
+{"t":19847,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_416","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":19871,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":19894,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_417","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":19955,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_418","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":19971,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":20013,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_419","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":20066,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_420","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":20070,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":20116,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_421","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" and"}}
+{"t":20123,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_422","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" vibrant"}}
+{"t":20129,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_423","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" intellectual"}}
+{"t":20136,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_424","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" life"}}
+{"t":20140,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_425","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":","}}
+{"t":20170,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":20177,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_426","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":20271,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":20331,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_427","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":20371,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":20440,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_428","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":20447,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_429","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":20452,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_430","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":20468,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_431","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":20471,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":20494,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_432","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" continuing"}}
+{"t":20502,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_433","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" its"}}
+{"t":20514,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_434","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" role"}}
+{"t":20516,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_435","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" as"}}
+{"t":20521,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_436","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" a"}}
+{"t":20530,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_437","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" cultural"}}
+{"t":20536,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_438","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" capital"}}
+{"t":20540,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_439","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":"."}}
+{"t":20572,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":20598,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_440","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":20657,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_441","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":20671,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":20713,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_442","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":20772,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":20792,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_443","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":20833,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_444","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":20873,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":20889,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_445","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":20889,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_446","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":"\n\n"}}
+{"t":20900,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_447","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":"I"}}
+{"t":20910,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_448","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" can"}}
+{"t":20915,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_449","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":"’t"}}
+{"t":20924,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_450","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" provide"}}
+{"t":20930,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_451","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" the"}}
+{"t":20938,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_452","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" current"}}
+{"t":20945,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_453","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":" live"}}
+{"t":20973,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":21024,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_454","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":21074,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":21087,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_455","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":21139,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_456","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":21173,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":21181,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_457","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":21182,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_458","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"delta":{"audio_bytes":7200}}}
+{"t":21203,"conn":"a","dir":"in","msg":{"type":"response.output_audio.done","event_id":"event_459","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0}}
+{"t":21204,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.done","event_id":"event_460","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"transcript":"Paris has a long, layered story. It began as a small settlement of the Parisii, a Celtic people on the Île de la Cité. The Romans later built a city called Lutetia, with roads, baths, and an early grid that set up its importance along the Seine.\n\nOver the Middle Ages, Paris grew into a political and religious center, with the monarchy, the University of Paris, and Gothic masterpieces like Notre-Dame shaping its identity. In the Renaissance and into the 17th century, it became a grand capital of art, science, and royal power, especially under Louis the Fourteenth.\n\nIn the late 18th century, the French Revolution reshaped the city and the nation. The 19th century saw sweeping redesigns under Haussmann, creating the wide boulevards and parks we know today. In the 20th century, Paris was a stage for modern art, wartime occupation and liberation, and vibrant intellectual life, continuing its role as a cultural capital.\n\nI can’t provide the current live"}}
+{"t":21204,"conn":"a","dir":"in","msg":{"type":"response.content_part.done","event_id":"event_461","response_id":"resp_2","item_id":"item_4","output_index":0,"content_index":0,"part":{"type":"audio","transcript":"Paris has a long, layered story. It began as a small settlement of the Parisii, a Celtic people on the Île de la Cité. The Romans later built a city called Lutetia, with roads, baths, and an early grid that set up its importance along the Seine.\n\nOver the Middle Ages, Paris grew into a political and religious center, with the monarchy, the University of Paris, and Gothic masterpieces like Notre-Dame shaping its identity. In the Renaissance and into the 17th century, it became a grand capital of art, science, and royal power, especially under Louis the Fourteenth.\n\nIn the late 18th century, the French Revolution reshaped the city and the nation. The 19th century saw sweeping redesigns under Haussmann, creating the wide boulevards and parks we know today. In the 20th century, Paris was a stage for modern art, wartime occupation and liberation, and vibrant intellectual life, continuing its role as a cultural capital.\n\nI can’t provide the current live"}}}
+{"t":21206,"conn":"a","dir":"in","msg":{"type":"conversation.item.done","event_id":"event_462","previous_item_id":"item_3","item":{"id":"item_4","type":"message","status":"incomplete","role":"assistant","content":[{"type":"output_audio","transcript":"Paris has a long, layered story. It began as a small settlement of the Parisii, a Celtic people on the Île de la Cité. The Romans later built a city called Lutetia, with roads, baths, and an early grid that set up its importance along the Seine.\n\nOver the Middle Ages, Paris grew into a political and religious center, with the monarchy, the University of Paris, and Gothic masterpieces like Notre-Dame shaping its identity. In the Renaissance and into the 17th century, it became a grand capital of art, science, and royal power, especially under Louis the Fourteenth.\n\nIn the late 18th century, the French Revolution reshaped the city and the nation. The 19th century saw sweeping redesigns under Haussmann, creating the wide boulevards and parks we know today. In the 20th century, Paris was a stage for modern art, wartime occupation and liberation, and vibrant intellectual life, continuing its role as a cultural capital.\n\nI can’t provide the current live"}],"phase":"final_answer"}}}
+{"t":21206,"conn":"a","dir":"in","msg":{"type":"response.output_item.done","event_id":"event_463","response_id":"resp_2","output_index":0,"item":{"id":"item_4","type":"message","status":"incomplete","role":"assistant","content":[{"type":"output_audio","transcript":"Paris has a long, layered story. It began as a small settlement of the Parisii, a Celtic people on the Île de la Cité. The Romans later built a city called Lutetia, with roads, baths, and an early grid that set up its importance along the Seine.\n\nOver the Middle Ages, Paris grew into a political and religious center, with the monarchy, the University of Paris, and Gothic masterpieces like Notre-Dame shaping its identity. In the Renaissance and into the 17th century, it became a grand capital of art, science, and royal power, especially under Louis the Fourteenth.\n\nIn the late 18th century, the French Revolution reshaped the city and the nation. The 19th century saw sweeping redesigns under Haussmann, creating the wide boulevards and parks we know today. In the 20th century, Paris was a stage for modern art, wartime occupation and liberation, and vibrant intellectual life, continuing its role as a cultural capital.\n\nI can’t provide the current live"}],"phase":"final_answer"}}}
+{"t":21211,"conn":"a","dir":"in","msg":{"type":"response.done","event_id":"event_464","response":{"object":"realtime.response","id":"resp_2","status":"incomplete","status_details":{"type":"incomplete","reason":"max_output_tokens"},"output":[{"id":"item_4","type":"message","status":"incomplete","role":"assistant","content":[{"type":"output_audio","transcript":"Paris has a long, layered story. It began as a small settlement of the Parisii, a Celtic people on the Île de la Cité. The Romans later built a city called Lutetia, with roads, baths, and an early grid that set up its importance along the Seine.\n\nOver the Middle Ages, Paris grew into a political and religious center, with the monarchy, the University of Paris, and Gothic masterpieces like Notre-Dame shaping its identity. In the Renaissance and into the 17th century, it became a grand capital of art, science, and royal power, especially under Louis the Fourteenth.\n\nIn the late 18th century, the French Revolution reshaped the city and the nation. The 19th century saw sweeping redesigns under Haussmann, creating the wide boulevards and parks we know today. In the 20th century, Paris was a stage for modern art, wartime occupation and liberation, and vibrant intellectual life, continuing its role as a cultural capital.\n\nI can’t provide the current live"}],"phase":"final_answer"}],"conversation_id":"conv_1","output_modalities":["audio"],"max_output_tokens":1500,"audio":{"output":{"format":{"type":"audio/pcm","rate":24000},"voice":"marin"}},"usage":{"total_tokens":2066,"input_tokens":566,"output_tokens":1500,"input_token_details":{"text_tokens":503,"audio_tokens":63,"image_tokens":0,"cached_tokens":0,"cached_tokens_details":{"text_tokens":0,"audio_tokens":0,"image_tokens":0}},"output_token_details":{"text_tokens":361,"audio_tokens":1139,"reasoning_tokens":88}},"metadata":null}}}
+{"t":21233,"conn":"a","dir":"in","msg":{"type":"rate_limits.updated","event_id":"event_465","rate_limits":"<removed>"}}
+{"t":21274,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":21374,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":21475,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":21576,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":21676,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":21776,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":21877,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":21977,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":22077,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":22178,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":22278,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":22378,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":22479,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":22579,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":22680,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":22781,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":22880,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":22981,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":23082,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":23182,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":23283,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":23383,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":23484,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":23584,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":23685,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":23784,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":23885,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":23985,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":24085,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":24186,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":24286,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":24387,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":24487,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":24588,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":24688,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":24789,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":24889,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":24990,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":25090,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":25191,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":25291,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":25392,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":25492,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":25593,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":25693,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":25794,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":25893,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":25994,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":26095,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":26194,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":26295,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":26396,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":26496,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":26596,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":26697,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":26796,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":26897,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":26998,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":27098,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":27199,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":27298,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":27399,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":27500,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":27600,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":27701,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":27800,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":27901,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":28002,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":28101,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":28202,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":28303,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":28403,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":28504,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":28604,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":28704,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":28805,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":28906,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":29006,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":29105,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":29206,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":29307,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":29407,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":29507,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":29608,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":29709,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":29809,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":29909,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":30010,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":30110,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":30210,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":30310,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":30410,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":30509,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":30610,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":30712,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":30813,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":30914,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":31014,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":31113,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":31214,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":31315,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":31415,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":31515,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":31614,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":31715,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":31816,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":31917,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":32017,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":32117,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":32217,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":32317,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":32417,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":32517,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":32616,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":32717,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":32818,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":32918,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":33018,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":33118,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":33218,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":33318,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":33418,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":33519,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":33620,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":33720,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":33820,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":33920,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":34021,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":34122,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":34222,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":34322,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":34422,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":34521,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":34622,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":34723,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":34823,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":34923,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":35023,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":35123,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":35223,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":35324,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":35425,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":35525,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":35625,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":35725,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":35825,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":35925,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":36025,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":36126,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":36227,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":36328,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":36429,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":36529,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":36629,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":36729,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":36830,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":36931,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":37032,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":37132,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":37231,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":37332,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":37433,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":37534,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":37634,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":37733,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":37834,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":37934,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":38033,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":38134,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":38235,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":38335,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":38435,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":38535,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":38636,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":38737,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":38837,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":38937,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":39037,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":39138,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":39238,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":39337,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":39438,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":39539,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":39639,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":39739,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":39839,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":39939,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":40040,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":40141,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":40242,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":40343,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":40444,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":40544,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":40644,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":40744,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":40844,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":40945,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":41046,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":41146,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":41247,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":41348,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":41448,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":41548,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":41648,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":41749,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":41850,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":41950,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":42050,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":42150,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":42251,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":42351,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":42451,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":42551,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":42652,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":42752,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":42851,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":42951,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":43052,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":43153,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":43253,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":43353,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":43453,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":43554,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":43654,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":43754,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":43854,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":43954,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":44055,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":44156,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":44256,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":44356,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":44456,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":44555,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":44656,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":44757,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":44858,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":44958,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":45058,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":45158,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":45258,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":45358,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":45459,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":45559,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":45659,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":45758,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":45859,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":45960,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":46061,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":46161,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":46211,"conn":"a","dir":"note","msg":"ask for the reply again, now idle"}
+{"t":46211,"conn":"a","dir":"out","msg":{"type":"response.create"}}
+{"t":46261,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":46307,"conn":"a","dir":"in","msg":{"type":"response.created","event_id":"event_466","response":{"object":"realtime.response","id":"resp_3","status":"in_progress","status_details":null,"output":[],"conversation_id":"conv_1","output_modalities":["audio"],"max_output_tokens":1500,"audio":{"output":{"format":{"type":"audio/pcm","rate":24000},"voice":"marin"}},"usage":null,"metadata":null}}}
+{"t":46361,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":46438,"conn":"a","dir":"in","msg":{"type":"response.output_item.added","event_id":"event_467","response_id":"resp_3","output_index":0,"item":{"id":"item_6","type":"message","status":"in_progress","role":"assistant","content":[],"phase":"final_answer"}}}
+{"t":46438,"conn":"a","dir":"in","msg":{"type":"conversation.item.added","event_id":"event_468","previous_item_id":"item_5","item":{"id":"item_6","type":"message","status":"in_progress","role":"assistant","content":[],"phase":"final_answer"}}}
+{"t":46454,"conn":"a","dir":"in","msg":{"type":"response.content_part.added","event_id":"event_469","response_id":"resp_3","item_id":"item_6","output_index":0,"content_index":0,"part":{"type":"audio","transcript":""}}}
+{"t":46455,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_470","response_id":"resp_3","item_id":"item_6","output_index":0,"content_index":0,"delta":"Right"}}
+{"t":46460,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":46461,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_471","response_id":"resp_3","item_id":"item_6","output_index":0,"content_index":0,"delta":" now"}}
+{"t":46467,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_472","response_id":"resp_3","item_id":"item_6","output_index":0,"content_index":0,"delta":" in"}}
+{"t":46561,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":46660,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":46712,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_473","response_id":"resp_3","item_id":"item_6","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":46713,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_474","response_id":"resp_3","item_id":"item_6","output_index":0,"content_index":0,"delta":" Paris"}}
+{"t":46713,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_475","response_id":"resp_3","item_id":"item_6","output_index":0,"content_index":0,"delta":","}}
+{"t":46713,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_476","response_id":"resp_3","item_id":"item_6","output_index":0,"content_index":0,"delta":" it"}}
+{"t":46713,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_477","response_id":"resp_3","item_id":"item_6","output_index":0,"content_index":0,"delta":"’s"}}
+{"t":46715,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_478","response_id":"resp_3","item_id":"item_6","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":46761,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":46822,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_479","response_id":"resp_3","item_id":"item_6","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":46822,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_480","response_id":"resp_3","item_id":"item_6","output_index":0,"content_index":0,"delta":" about"}}
+{"t":46822,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_481","response_id":"resp_3","item_id":"item_6","output_index":0,"content_index":0,"delta":" "}}
+{"t":46823,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_482","response_id":"resp_3","item_id":"item_6","output_index":0,"content_index":0,"delta":"11"}}
+{"t":46823,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_483","response_id":"resp_3","item_id":"item_6","output_index":0,"content_index":0,"delta":" degrees"}}
+{"t":46861,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":46917,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_484","response_id":"resp_3","item_id":"item_6","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":46962,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":46972,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_485","response_id":"resp_3","item_id":"item_6","output_index":0,"content_index":0,"delta":" Celsius"}}
+{"t":46984,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_486","response_id":"resp_3","item_id":"item_6","output_index":0,"content_index":0,"delta":" with"}}
+{"t":46989,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_487","response_id":"resp_3","item_id":"item_6","output_index":0,"content_index":0,"delta":" light"}}
+{"t":47011,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_488","response_id":"resp_3","item_id":"item_6","output_index":0,"content_index":0,"delta":" rain"}}
+{"t":47016,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_489","response_id":"resp_3","item_id":"item_6","output_index":0,"content_index":0,"delta":"."}}
+{"t":47050,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_490","response_id":"resp_3","item_id":"item_6","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":47062,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":47115,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_491","response_id":"resp_3","item_id":"item_6","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":47163,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":47183,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_492","response_id":"resp_3","item_id":"item_6","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":47254,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_493","response_id":"resp_3","item_id":"item_6","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":47262,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":47302,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_494","response_id":"resp_3","item_id":"item_6","output_index":0,"content_index":0,"delta":" So"}}
+{"t":47310,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_495","response_id":"resp_3","item_id":"item_6","output_index":0,"content_index":0,"delta":","}}
+{"t":47319,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_496","response_id":"resp_3","item_id":"item_6","output_index":0,"content_index":0,"delta":" a"}}
+{"t":47329,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_497","response_id":"resp_3","item_id":"item_6","output_index":0,"content_index":0,"delta":" jacket"}}
+{"t":47338,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_498","response_id":"resp_3","item_id":"item_6","output_index":0,"content_index":0,"delta":" and"}}
+{"t":47346,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_499","response_id":"resp_3","item_id":"item_6","output_index":0,"content_index":0,"delta":" maybe"}}
+{"t":47353,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_500","response_id":"resp_3","item_id":"item_6","output_index":0,"content_index":0,"delta":" an"}}
+{"t":47362,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":47363,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_501","response_id":"resp_3","item_id":"item_6","output_index":0,"content_index":0,"delta":" umbrella"}}
+{"t":47368,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_502","response_id":"resp_3","item_id":"item_6","output_index":0,"content_index":0,"delta":" would"}}
+{"t":47415,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_503","response_id":"resp_3","item_id":"item_6","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":47463,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":47488,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_504","response_id":"resp_3","item_id":"item_6","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":47556,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_505","response_id":"resp_3","item_id":"item_6","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":47563,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":47619,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_506","response_id":"resp_3","item_id":"item_6","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":47664,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":47686,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_507","response_id":"resp_3","item_id":"item_6","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":47754,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_508","response_id":"resp_3","item_id":"item_6","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":47765,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":47810,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_509","response_id":"resp_3","item_id":"item_6","output_index":0,"content_index":0,"delta":" be"}}
+{"t":47811,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_510","response_id":"resp_3","item_id":"item_6","output_index":0,"content_index":0,"delta":" a"}}
+{"t":47812,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_511","response_id":"resp_3","item_id":"item_6","output_index":0,"content_index":0,"delta":" very"}}
+{"t":47814,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_512","response_id":"resp_3","item_id":"item_6","output_index":0,"content_index":0,"delta":" smart"}}
+{"t":47815,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_513","response_id":"resp_3","item_id":"item_6","output_index":0,"content_index":0,"delta":" move"}}
+{"t":47815,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.delta","event_id":"event_514","response_id":"resp_3","item_id":"item_6","output_index":0,"content_index":0,"delta":"."}}
+{"t":47864,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":47896,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_515","response_id":"resp_3","item_id":"item_6","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":47961,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_516","response_id":"resp_3","item_id":"item_6","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":47965,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":48026,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_517","response_id":"resp_3","item_id":"item_6","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":48065,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":48093,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_518","response_id":"resp_3","item_id":"item_6","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":48157,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_519","response_id":"resp_3","item_id":"item_6","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":48165,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":48215,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_520","response_id":"resp_3","item_id":"item_6","output_index":0,"content_index":0,"delta":{"audio_bytes":19200}}}
+{"t":48218,"conn":"a","dir":"in","msg":{"type":"response.output_audio.delta","event_id":"event_521","response_id":"resp_3","item_id":"item_6","output_index":0,"content_index":0,"delta":{"audio_bytes":12000}}}
+{"t":48234,"conn":"a","dir":"in","msg":{"type":"response.output_audio.done","event_id":"event_522","response_id":"resp_3","item_id":"item_6","output_index":0,"content_index":0}}
+{"t":48234,"conn":"a","dir":"in","msg":{"type":"response.output_audio_transcript.done","event_id":"event_523","response_id":"resp_3","item_id":"item_6","output_index":0,"content_index":0,"transcript":"Right now in Paris, it’s about 11 degrees Celsius with light rain. So, a jacket and maybe an umbrella would be a very smart move."}}
+{"t":48236,"conn":"a","dir":"in","msg":{"type":"response.content_part.done","event_id":"event_524","response_id":"resp_3","item_id":"item_6","output_index":0,"content_index":0,"part":{"type":"audio","transcript":"Right now in Paris, it’s about 11 degrees Celsius with light rain. So, a jacket and maybe an umbrella would be a very smart move."}}}
+{"t":48236,"conn":"a","dir":"in","msg":{"type":"conversation.item.done","event_id":"event_525","previous_item_id":"item_5","item":{"id":"item_6","type":"message","status":"completed","role":"assistant","content":[{"type":"output_audio","transcript":"Right now in Paris, it’s about 11 degrees Celsius with light rain. So, a jacket and maybe an umbrella would be a very smart move."}],"phase":"final_answer"}}}
+{"t":48238,"conn":"a","dir":"in","msg":{"type":"response.output_item.done","event_id":"event_526","response_id":"resp_3","output_index":0,"item":{"id":"item_6","type":"message","status":"completed","role":"assistant","content":[{"type":"output_audio","transcript":"Right now in Paris, it’s about 11 degrees Celsius with light rain. So, a jacket and maybe an umbrella would be a very smart move."}],"phase":"final_answer"}}}
+{"t":48240,"conn":"a","dir":"in","msg":{"type":"response.done","event_id":"event_527","response":{"object":"realtime.response","id":"resp_3","status":"completed","status_details":null,"output":[{"id":"item_6","type":"message","status":"completed","role":"assistant","content":[{"type":"output_audio","transcript":"Right now in Paris, it’s about 11 degrees Celsius with light rain. So, a jacket and maybe an umbrella would be a very smart move."}],"phase":"final_answer"}],"conversation_id":"conv_1","output_modalities":["audio"],"max_output_tokens":1500,"audio":{"output":{"format":{"type":"audio/pcm","rate":24000},"voice":"marin"}},"usage":{"total_tokens":909,"input_tokens":695,"output_tokens":214,"input_token_details":{"text_tokens":632,"audio_tokens":63,"image_tokens":0,"cached_tokens":0,"cached_tokens_details":{"text_tokens":0,"audio_tokens":0,"image_tokens":0}},"output_token_details":{"text_tokens":49,"audio_tokens":165}},"metadata":null}}}
+{"t":48263,"conn":"a","dir":"in","msg":{"type":"rate_limits.updated","event_id":"event_528","rate_limits":"<removed>"}}
+{"t":48265,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":48366,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":48467,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":48567,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":48667,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":48767,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":48867,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":48968,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":49068,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":49168,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":49269,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":49368,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":49469,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":49570,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":49671,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":49771,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":49871,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":49971,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":50072,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":50173,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":50273,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":50373,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":50474,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":50575,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":50675,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":50775,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":50876,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":50977,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":51078,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":51178,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":51278,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":51379,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":51480,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":51580,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":51681,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":51782,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":51883,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":51983,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":52083,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":52183,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":52284,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":52385,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":52486,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":52586,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":52686,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":52787,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":52887,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":52987,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":53088,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":53189,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":53290,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":53390,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":53490,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":53591,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":53692,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":53793,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":53894,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":53994,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":54095,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":54196,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":54297,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":54398,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":54499,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":54600,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":54700,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":54800,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}
+{"t":54901,"conn":"a","dir":"out","msg":{"type":"input_audio_buffer.append","audio":{"audio_bytes":4800}}}

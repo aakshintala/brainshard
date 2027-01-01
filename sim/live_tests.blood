@@ -1,0 +1,541 @@
+/// One conversation at a time, in each service's mode.
+namespace sim
+
+const STORY: str = "Old Thomas lived on a jagged rock where the sea never slept and for forty years his only company was the gulls and the steady beam of the lamp"
+
+fn story(ms: u64) -> Plan { Plan { talks: [Talk { text: STORY, ms }] } }
+fn start(kind: brainshard.Kind) -> World {
+    let w = World.new(kind)
+    w.feed(.Open)
+    w.run(1000)
+    w
+}
+/// Ends the conversation and checks the whole log. Replies and calls must have ended by themselves before that.
+fn finish(mut w: World) {
+    w.settle()
+    none(w.faults())
+    none(w.service.errors)
+    w.close()
+    none(w.faults())
+}
+/// On OpenAI, what the service believes was heard of each reply must be what the log says.
+fn beliefs(w: World) {
+    if w.service.kind != .OpenAI { return }
+    for n in 1..=w.service.resps {
+        let kept: u64 = 0
+        for i in w.service.items { if i.resp == n { kept += i.kept } }
+        assert kept == w.heard_of(n - 1).0
+    }
+}
+/// Where the story stands after the person asked for it and listened for about two seconds.
+fn telling(kind: brainshard.Kind, ms: u64) -> World {
+    let w = start(kind)
+    w.service.plans = [story(ms)]
+    w.person("tell me a story", 1000)
+    w.run(3300)
+    w
+}
+
+// a. A person interrupts.
+fn person_interrupts(kind: brainshard.Kind) {
+    let w = telling(kind, 20000)
+    w.person("wait how old is he", 800)
+    w.run(1500)
+    let h = w.heard_of(0)
+    assert h.1 == "person"
+    assert h.0 > 1000 && h.0 < 3000
+    assert h.0 == (w.heard.lookup(w.reply_id(0)) ?? 0)
+    w.settle()
+    let m = w.made_of(0)
+    assert m.0 > h.0 + 500
+    assert m.2.len() > h.2.len() && m.2.starts_with(h.2) && !h.2.is_empty()
+    assert w.heard_of(1).1 == "all"
+    assert w.count("said: wait how old is he") == 1
+    beliefs(w)
+    finish(mut w)
+}
+test "a: a person interrupts, openai" { person_interrupts(.OpenAI) }
+test "a: a person interrupts, gemini" { person_interrupts(.Gemini) }
+
+// a, with the service's ending and its answer about the truncation in every order.
+test "a: the cancelled reply ends before or after the truncation, openai" {
+    for late in [0u64, 20, 100, 400] {
+        for stop in [0u64, 20, 300] {
+            let w = start(.OpenAI)
+            w.service.cancel_ms = late
+            w.service.hide_usage = late == 20
+            w.stop_ms = stop
+            w.service.plans = [story(20000)]
+            w.person("tell me a story", 1000)
+            w.run(3300)
+            w.person("wait", 500)
+            w.settle()
+            assert w.heard_of(0).1 == "person"
+            beliefs(w)
+            finish(mut w)
+        }
+    }
+}
+
+// b. A slow function.
+fn slow_function(kind: brainshard.Kind) {
+    let w = start(kind)
+    w.fn_ms = 9000
+    w.service.plans = [Plan { talks: [Talk { text: "let me look", ms: 600 }], asks: [Ask { name: "weather", args: "{\"city\":\"Paris\"}" }] }, story(4000)]
+    w.person("what is the weather", 1000)
+    w.run(3500)
+    assert w.jobs.len() == 1
+    w.person("meanwhile tell me a story", 1000)
+    w.run(4500)
+    // Still running, and the story is being heard.
+    assert w.jobs.len() == 1
+    assert (w.heard.lookup(w.reply_id(1)) ?? 0) > 1000
+    w.settle()
+    assert w.ran == ["weather {\"city\":\"Paris\"}"]
+    assert w.heard_of(1).1 == "all"
+    assert w.heard_of(2).1 == "all"
+    assert w.made_of(2).2.contains("temp_c")
+    beliefs(w)
+    finish(mut w)
+}
+test "b: a slow function, openai" { slow_function(.OpenAI) }
+test "b: a slow function, gemini" { slow_function(.Gemini) }
+
+/// The result comes while the model talks.
+fn result_meanwhile(kind: brainshard.Kind, when: brainshard.When) {
+    let w = start(kind)
+    w.fn_ms = 5000
+    w.fn_when = when
+    w.service.plans = [Plan { asks: [Ask { name: "weather", args: "{}" }] }, story(12000)]
+    w.person("what is the weather", 500)
+    w.run(1500)
+    w.person("and a story", 500)
+    w.settle()
+    // On Gemini the turn that only called the function made no sound, so it is not a reply.
+    let s: u64 = if kind == .OpenAI { 1 } else { 0 }
+    match when {
+        .Idle => { assert w.heard_of(s).1 == "all"; assert w.made_of(s + 1).2.contains("temp_c") }
+        .Interrupt => {
+            assert w.heard_of(s).1 == "result"
+            assert w.heard_of(s).0 < w.made_of(s).0
+            assert w.made_of(s + 1).2.contains("temp_c")
+        }
+        .Silent => { assert w.heard_of(s).1 == "all"; assert w.count("reply") == s + 1; assert w.service.items[w.service.items.len() - 1].text.contains("temp_c") || kind == .OpenAI }
+    }
+    beliefs(w)
+    finish(mut w)
+}
+test "b: the result waits for the reply, openai" { result_meanwhile(.OpenAI, .Idle) }
+test "b: the result waits for the reply, gemini" { result_meanwhile(.Gemini, .Idle) }
+test "b: the result interrupts, openai" { result_meanwhile(.OpenAI, .Interrupt) }
+test "b: the result interrupts, gemini" { result_meanwhile(.Gemini, .Interrupt) }
+test "b: the result is silent, openai" { result_meanwhile(.OpenAI, .Silent) }
+test "b: the result is silent, gemini" { result_meanwhile(.Gemini, .Silent) }
+
+test "b: talking over a blocking function cancels it, gemini" {
+    let w = start(.Gemini)
+    w.service.blocking = true
+    w.service.plans = [Plan { asks: [Ask { name: "weather", args: "{}" }] }]
+    w.person("what is the weather", 500)
+    w.run(1500)
+    assert w.jobs.len() == 1
+    w.person("never mind", 500)
+    w.run(200)
+    assert w.jobs.is_empty()
+    assert w.count("returned: cancelled by the service") == 1
+    // The function had finished all the same. Its result must not count.
+    w.feed(.Result { call: brainshard_call(w), json: "{}", when: .Idle })
+    assert w.count("returned: done") == 0
+    finish(mut w)
+}
+fn brainshard_call(w: World) -> u64 { for r in w.core.log { if r is .Called { call, .. } { return call } }; 0 }
+
+test "b: a call cancelled before it was saved never runs, gemini" {
+    let w = start(.Gemini)
+    w.service.blocking = true
+    w.save_ms = 1500
+    w.service.plans = [Plan { asks: [Ask { name: "weather", args: "{}" }] }]
+    w.run(2000)
+    w.person("what is the weather", 500)
+    w.run(700)
+    w.person("never mind", 300)
+    w.settle()
+    assert w.count("called weather") == 1
+    assert w.ran.is_empty()
+    finish(mut w)
+}
+
+test "b: a function that does not exist gets a result" {
+    for kind in [brainshard.Kind.OpenAI, .Gemini] {
+        let w = start(kind)
+        w.service.plans = [Plan { asks: [Ask { name: "fly", args: "{}" }] }]
+        w.person("fly", 500)
+        w.settle()
+        assert w.ran.is_empty()
+        assert w.count("returned: done") == 1
+        assert w.made_of(w.count("reply") - 1).2.contains("no such function")
+        finish(mut w)
+    }
+}
+
+// c. "Stop now".
+fn stop_now(kind: brainshard.Kind, stop_ms: u64) {
+    let w = telling(kind, 8000)
+    w.stop_ms = stop_ms
+    let before = w.heard.lookup(w.reply_id(0)) ?? 0
+    w.feed(.StopNow)
+    // Silence at once, whatever the service does.
+    w.run(7000)
+    assert (w.heard.lookup(w.reply_id(0)) ?? 0) == before
+    assert w.heard_of(0).1 == "app" && w.heard_of(0).0 == before
+    // And the conversation goes on.
+    w.person("hello again", 500)
+    w.settle()
+    assert w.heard_of(1).1 == "all" && w.heard_of(1).0 > 0
+    beliefs(w)
+    finish(mut w)
+}
+test "c: stop now, openai" { stop_now(.OpenAI, 20); stop_now(.OpenAI, 400) }
+test "c: stop now, gemini" { stop_now(.Gemini, 20); stop_now(.Gemini, 400) }
+
+fn app_cuts_in(kind: brainshard.Kind) {
+    let w = telling(kind, 8000)
+    w.feed(.Say { text: "the score is 3 to 2", cut: true })
+    w.settle()
+    assert w.heard_of(0).1 == "app"
+    assert w.made_of(1).2.contains("3 to 2") && w.heard_of(1).1 == "all"
+    // Quiet text interrupts nothing and is not answered.
+    w.service.plans = [story(4000)]
+    w.person("another", 500)
+    w.run(2000)
+    w.feed(.Say { text: "the score is 4 to 2", cut: false })
+    w.settle()
+    assert w.heard_of(2).1 == "all"
+    assert w.count("reply") == 3
+    beliefs(w)
+    finish(mut w)
+}
+test "c: text from the app, openai" { app_cuts_in(.OpenAI) }
+test "c: text from the app, gemini" { app_cuts_in(.Gemini) }
+
+/// The next reply begins while the speaker has still not answered about the last one.
+fn slow_speaker(kind: brainshard.Kind) {
+    let w = telling(kind, 8000)
+    w.stop_ms = 900
+    w.feed(.Say { text: "now", cut: true })
+    w.settle()
+    assert w.heard_of(0).1 == "app"
+    assert w.heard_of(1).1 == "all" && w.heard_of(1).0 == 1600
+    finish(mut w)
+}
+test "c: a speaker slow to answer, openai" { slow_speaker(.OpenAI) }
+test "c: a speaker slow to answer, gemini" { slow_speaker(.Gemini) }
+
+// e. Finished, but still playing.
+fn finished_still_playing(kind: brainshard.Kind, who: u64) {
+    let w = start(kind)
+    w.service.plans = [story(5000)]
+    w.person("tell me a story", 500)
+    while w.made_of(0).1 != "completed" { w.tick() }
+    let before = w.heard.lookup(w.reply_id(0)) ?? 0
+    assert before < 4500 && !w.queue.is_empty()
+    if who == 0 { w.person("wait", 500) } else if who == 1 { w.feed(.StopNow) } else { w.feed(.Say { text: "now", cut: true }) }
+    w.settle()
+    let h = w.heard_of(0)
+    assert h.1 == if who == 0 { "person" } else { "app" }
+    assert h.0 >= before && h.0 < before + 200
+    assert w.made_of(0).0 == 5000
+    beliefs(w)
+    finish(mut w)
+}
+test "e: interrupted after it was finished, openai" { for who in 0..3 { finished_still_playing(.OpenAI, who) } }
+test "e: interrupted after it was finished, gemini" { for who in 0..3 { finished_still_playing(.Gemini, who) } }
+
+/// Two spoken parts. The second arrives while the first is being played.
+fn parts(kind: brainshard.Kind, listen: u64, first: u64) {
+    let w = start(kind)
+    w.service.plans = [Plan { talks: [Talk { text: "alright let us settle in", ms: 3600 }, Talk { text: STORY, ms: 9000 }] }]
+    w.person("tell me a story", 500)
+    while (w.heard.lookup(w.reply_id(0)) ?? 0) < listen { w.tick() }
+    w.person("wait", 500)
+    w.settle()
+    let h = w.heard_of(0)
+    assert h.1 == "person" && h.0 >= listen && h.0 < listen + 200
+    if kind == .OpenAI {
+        let kept: Vec<u64> = []
+        for i in w.service.items { if i.resp == 1 { kept.push(i.kept) } }
+        assert kept[0] == std.num.min(h.0, 3600)
+        assert kept[0] + kept[1] == h.0
+        assert h.2.contains("Old") == (listen > 3600)
+    }
+    assert first == 0 || h.0 > first
+    beliefs(w)
+    finish(mut w)
+}
+test "e: cut in the first of two parts, openai" { parts(.OpenAI, 1400, 0) }
+test "e: cut in the second of two parts, openai" { parts(.OpenAI, 4400, 3600) }
+test "e: cut in the second of two parts, gemini" { parts(.Gemini, 4400, 3600) }
+
+test "e: a reply cut off by a token limit, openai" {
+    let w = start(.OpenAI)
+    w.service.plans = [Plan { talks: [Talk { text: "and then he", ms: 2000 }], limit: true }]
+    w.person("go on", 500)
+    w.settle()
+    assert w.made_of(0).1 == "incomplete: max_output_tokens"
+    assert w.heard_of(0).1 == "all"
+    finish(mut w)
+}
+
+// f. The connection drops.
+test "f: gemini carries on with a piece missing" {
+    let w = telling(.Gemini, 12000)
+    w.drop()
+    w.settle()
+    assert w.count("dropped") == 1 && w.count("resumed") == 1
+    assert w.count("reply, continued") == 1
+    assert w.made_of(0).1 == "lost" && w.made_of(1).1 == "completed"
+    assert w.heard_of(0).1 == "service" && w.heard_of(1).1 == "all"
+    assert w.made_of(0).0 + w.made_of(1).0 < 12000
+    let lost = false
+    for r in w.core.log { if r is .Used { reply, known, .. } { if reply == w.reply_id(0) { lost = !known } } }
+    assert lost
+    finish(mut w)
+}
+test "f: gemini, when a new reply is not the old one" {
+    let w = telling(.Gemini, 12000)
+    w.service.carry_on = false
+    w.drop()
+    w.run(1500)
+    w.person("are you there", 500)
+    w.settle()
+    assert w.count("reply, continued") == 0
+    finish(mut w)
+}
+test "f: a stopped reply stays stopped when gemini carries it on" {
+    let w = telling(.Gemini, 12000)
+    w.feed(.StopNow)
+    w.run(200)
+    let before = w.heard.lookup(w.reply_id(0)) ?? 0
+    w.drop()
+    w.settle()
+    assert w.count("reply, continued") == 1
+    assert w.heard_of(1).0 == 0 && w.heard_of(1).1 == "app"
+    assert (w.heard.lookup(w.reply_id(0)) ?? 0) == before
+    finish(mut w)
+}
+test "f: dropped twice before gemini carries on" {
+    let w = telling(.Gemini, 12000)
+    w.drop()
+    w.run(60)
+    w.drop()
+    w.settle()
+    assert w.count("dropped") == 2 && w.count("reply, continued") == 1
+    finish(mut w)
+}
+test "f: gemini refuses the handle" {
+    let w = telling(.Gemini, 12000)
+    w.service.grips = []
+    w.drop()
+    w.settle()
+    assert w.count("opened") == 2 && w.count("resumed") == 0
+    let told = w.service.items[0].text
+    assert told.contains("person: tell me a story") && told.contains("you: Old Thomas")
+    finish(mut w)
+}
+test "f: openai starts empty and is told the story so far" {
+    let w = telling(.OpenAI, 40000)
+    w.drop()
+    w.run(600)
+    // The reply is still coming out of the speaker.
+    let told = w.service.items[0].text
+    assert told.contains("person: tell me a story") && told.contains("still being spoken")
+    w.person("wait", 500)
+    w.settle()
+    assert w.heard_of(0).1 == "person" && w.made_of(0).1 == "lost"
+    // It is told what was heard, and not asked to truncate something it never had.
+    assert w.service.items[1].text.contains("only this was heard: Old")
+    finish(mut w)
+}
+fn dropped_during_function(kind: brainshard.Kind, refuse: bool) {
+    let w = start(kind)
+    w.fn_ms = 4000
+    w.service.plans = [Plan { asks: [Ask { name: "weather", args: "{}" }] }]
+    w.person("what is the weather", 500)
+    w.run(1500)
+    if refuse { w.service.grips = [] }
+    w.drop()
+    w.settle()
+    assert w.ran.len() == 1
+    let n = w.count("reply")
+    assert n > 0
+    assert w.made_of(n - 1).2.contains("temp_c")
+    finish(mut w)
+}
+test "f: dropped while a function runs, openai" { dropped_during_function(.OpenAI, false) }
+test "f: dropped while a function runs, gemini" { dropped_during_function(.Gemini, false) }
+test "f: dropped while a function runs and the handle refused, gemini" { dropped_during_function(.Gemini, true) }
+
+/// The result is logged, but the connection goes before it can be sent.
+fn result_lost_on_the_way(kind: brainshard.Kind) {
+    let w = start(kind)
+    w.fn_ms = 1000
+    w.save_ms = 300
+    w.service.plans = [Plan { asks: [Ask { name: "weather", args: "{}" }] }]
+    w.person("what is the weather", 500)
+    while w.count("returned: done") == 0 { w.tick() }
+    w.drop()
+    w.settle()
+    assert w.made_of(w.count("reply") - 1).2.contains("temp_c")
+    finish(mut w)
+}
+test "f: a result still being saved when the connection goes, openai" { result_lost_on_the_way(.OpenAI) }
+test "f: a result still being saved when the connection goes, gemini" { result_lost_on_the_way(.Gemini) }
+
+// g. Save first.
+fn waits_for_save(kind: brainshard.Kind) {
+    let w = World.new(kind)
+    w.save_ms = 2000
+    w.feed(.Open)
+    w.run(1900)
+    assert w.connects == 0 && w.sends == 0
+    w.run(200)
+    assert w.connects == 1
+    w.settle()
+    finish(mut w)
+}
+test "g: nothing happens before the intent is saved" { waits_for_save(.OpenAI); waits_for_save(.Gemini) }
+fn save_fails(kind: brainshard.Kind, n: u64) {
+    let w = World.new(kind)
+    w.bad_save = n
+    w.fn_ms = 20000
+    w.service.plans = [Plan { talks: [Talk { text: STORY, ms: 3000 }], asks: [Ask { name: "weather", args: "{}" }] }, story(20000)]
+    w.feed(.Open)
+    w.run(1000)
+    w.person("go", 500)
+    w.run(4000)
+    w.person("go on", 500)
+    w.run(4000)
+    assert w.ended == "failed: could not save"
+    none(w.wrong)
+    assert w.queue.is_empty() && w.jobs.is_empty() && w.conn == 0
+    assert w.disk.len() == n - 1
+    if n == 1 { assert w.connects == 0 && w.sends == 0 }
+    let sends = w.sends
+    w.feed(.Say { text: "hello", cut: true })
+    w.feed(.Open)
+    w.run(1000)
+    assert w.sends == sends && w.saving.is_empty() && w.disk.len() == n - 1
+}
+test "g: a failed save stops everything, openai" { for n in 1..14 { save_fails(.OpenAI, n) } }
+test "g: a failed save stops everything, gemini" { for n in 1..14 { save_fails(.Gemini, n) } }
+
+test "closing ends what is open" {
+    for kind in [brainshard.Kind.OpenAI, .Gemini] {
+        let w = start(kind)
+        w.fn_ms = 20000
+        w.service.plans = [Plan { asks: [Ask { name: "weather", args: "{}" }] }, story(20000)]
+        w.person("weather", 500)
+        w.run(1500)
+        w.person("story", 500)
+        w.run(3000)
+        w.close()
+        none(w.faults())
+        assert w.jobs.is_empty() && w.queue.is_empty()
+        assert w.count("returned: cancelled") == 1 && w.count("closed") == 1
+    }
+}
+
+test "a: late words belong to the turn they were said in, openai" {
+    let w = start(.OpenAI)
+    w.person("first", 300)
+    w.run(500)
+    w.person("second", 300)
+    w.settle()
+    let turns: Vec<u64> = []
+    for r in w.core.log { if r is .PersonBegan { turn } { turns.push(turn) } }
+    assert turns.len() == 2
+    for r in w.core.log { if r is .PersonSaid { turn, text } { assert turn == turns[if text == "first" { 0 } else { 1 }] } }
+    assert w.count("said: first") == 1 && w.count("said: second") == 1
+    finish(mut w)
+}
+
+test "f: gemini warns, then goes away while a function runs" {
+    let w = start(.Gemini)
+    w.service.plans = [Plan { asks: [Ask { name: "weather", args: "{}" }] }]
+    w.person("what is the weather", 500)
+    w.run(1500)
+    let conn = w.conn
+    w.feed(.Message { conn, text: j("{'goAway':{'timeLeft':'10s'}}") })
+    w.feed(.Message { conn, text: j("{'sessionResumptionUpdate':{'newHandle':'','resumable':false}}") })
+    w.feed(.Message { conn, text: "not json" })
+    w.run(300)
+    w.drop()
+    w.settle()
+    assert w.count("resumed") == 1
+    assert w.made_of(w.count("reply") - 1).2.contains("temp_c")
+    finish(mut w)
+}
+
+// A FINDING, not a wish. If a resumed session has lost what came after its handle was given out, nobody notices:
+// the log says the text was handed over, and the model does not have it. Recorded sessions did not forget.
+test "finding: gemini forgets what came after an old handle, and the log does not know" {
+    let w = start(.Gemini)
+    w.service.forgetful = true
+    w.feed(.Say { text: "the gate code is blue", cut: false })
+    w.settle()
+    assert w.service.items.len() == 1
+    w.drop()
+    w.settle()
+    assert w.count("resumed") == 1 && w.on_disk("Handed")
+    assert w.service.items.is_empty()
+}
+
+/// Stopped as it begins: all of its sound comes while the speaker is still answering.
+fn stopped_at_birth(kind: brainshard.Kind) {
+    let w = start(kind)
+    w.stop_ms = 2000
+    w.service.plans = [Plan { talks: [Talk { text: "yes of course", ms: 900 }] }]
+    w.person("go", 300)
+    while w.count("reply") == 0 { w.tick() }
+    w.feed(.StopNow)
+    w.settle()
+    assert w.heard_of(0).1 == "app" && w.heard_of(0).0 == 0 && w.heard_of(0).2 == ""
+    assert w.heard.len() == 0
+    beliefs(w)
+    finish(mut w)
+}
+test "c: stopped before its sound came, openai" { stopped_at_birth(.OpenAI) }
+test "c: stopped before its sound came, gemini" { stopped_at_birth(.Gemini) }
+
+/// The result comes while the service is still making a reply, not just playing it.
+test "b: no new reply is asked for while one is being made, openai" {
+    let w = start(.OpenAI)
+    w.fn_ms = 2500
+    w.service.plans = [Plan { asks: [Ask { name: "weather", args: "{}" }] }, story(40000)]
+    w.person("what is the weather", 500)
+    w.run(1500)
+    w.person("and a story", 300)
+    while w.count("returned: done") == 0 { w.tick() }
+    assert w.core.making != 0
+    w.settle()
+    assert w.made_of(2).2.contains("temp_c")
+    finish(mut w)
+}
+/// The service starts a reply by itself just as the core asks for one. The refusal must not lose the question.
+test "b: two replies collide, openai" {
+    let collided: u64 = 0
+    for n in 0..30 {
+        let w = start(.OpenAI)
+        w.fn_ms = 1200 + n * 20
+        w.service.plans = [Plan { asks: [Ask { name: "weather", args: "{}" }] }, story(3000)]
+        w.person("what is the weather", 300)
+        while w.jobs.is_empty() { w.tick() }
+        w.run(800)
+        w.person("and a story", 500)
+        w.settle()
+        assert w.made_of(w.count("reply") - 1).2.contains("temp_c")
+        for e in w.service.errors { assert e == "conversation_already_has_active_response"; collided += 1 }
+        none(w.faults())
+    }
+    assert collided > 0
+}
