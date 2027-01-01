@@ -91,12 +91,19 @@ A reply with no function call would end the turn. **Proposed:** before it ends, 
 
 ### Live
 
+- The service starts replies by itself, so the core cannot save first or ask the policy before each one. Both happen before the session opens. After that, the core logs each reply as it begins, and reports its usage when the service gives it.
+- The core tells the host when the session is ready. The host sends no sound from the microphone before that.
 - Sound goes straight between the model and the device, past the core but not past the host. The host can copy it to the store on its way; the log then points to it, with timing.
-- When a reply is interrupted, the log keeps what was played, not everything that was generated. The host tells the core how much was played, counted across every spoken part of the reply. Services don't say which words that covers, so the log marks the text as approximate.
-- A reply being finished and a reply having been heard are separate facts. A service can finish a reply while most of it is still waiting to be played, so it can still be interrupted after that.
-- The log says what caused an interruption: a person, the app, or a function's result. On some services, sending text is enough to cause one.
+- When a reply is interrupted, the log keeps what was played, not everything that was generated. The host tells the core how much was played, counted across every spoken part of the reply. Services don't say which words that covers, so the log marks the text as approximate. When the log says that the time is exact, that is about the time only.
+- A reply being finished and a reply having been heard are separate facts. A service can finish a reply while most of it is still waiting to be played, so it can still be interrupted after that. The log has separate entries for a reply that began, was finished and was heard, and now and then notes how much has been heard so far.
+- Playing sound does not wait for a save, because that would delay every reply. A crash can therefore lose the last stretch that was heard. The log then gives what it knows and says that it is not exact.
+- The log says what caused an interruption: a person, the app, a function's result, the service itself, a lost connection or a crash. On some services, sending text is enough to cause one.
 - A slow function runs beside the conversation and does not block it. Whether the model goes on talking meanwhile is the model's choice.
-- After a lost connection, a service may carry on with the reply by itself, with a piece missing. The log marks the gap.
+- After a lost connection, a service may carry on with the reply by itself, with a piece missing. The log marks the gap, also after a crash. No message says that a reply is a continuation, so the mark is the core's best guess. If the reply had already been stopped, it stays stopped.
+- The log notes when a text or a result was handed to the service. What was saved but not handed over is sent after a reconnect or a restart. A crash between handing something over and noting it means it is sent again, so the model may see the same text or result twice. We accept that, because losing a result is worse. The function itself does not run again.
+- A service that starts with an empty memory gets the conversation as text, with only what was heard of each reply. Results for calls it doesn't know go as text too.
+- Some services can't be told how much was heard, so the model may remember a little more than the person heard.
+- The core has no clock, so the host decides how long to wait before reconnecting, and when to give up.
 - Usage arrives as reports. Each one says whether it is an addition or a running total, whether it counts tokens or seconds, and whether it is the last. A connection lost in the middle of a reply can lose its report, and the log then says that the usage is unknown.
 - The app can say "stop now" at any time. The host stops the sound first. Some services have no way to cancel, so telling the service is best effort.
 
@@ -104,7 +111,7 @@ A reply with no function call would end the turn. **Proposed:** before it ends, 
 
 The core asks:
 
-- before each model call, retries included;
+- before each model call, retries included. Replies that a live service starts by itself are the exception: there the core asks once, before the session opens;
 - before each function runs;
 
 **Proposed**, in the same form:
@@ -133,6 +140,8 @@ A function has a name, a description, a JSON Schema for its input, an optional t
 ### Spending
 
 Spending is policy. Before each model call the core asks, and obeys "no", "wait", or "yes, up to this many tokens or seconds". Afterwards it reports the usage, and says so when the provider gave none. It holds no prices, totals or groups.
+
+Replies that a live service starts by itself are not approved one by one. The core asks before the session opens, and a limit that came with that yes covers the whole session. When the reported usage reaches the limit, the core closes the session. Reports arrive after the fact, so a session can go somewhat over. A limit in seconds needs no report: the core asks the host to say when the time is up. No experiment has tried this yet.
 
 The ready-made policy holds the prices and the budget. It refuses, with a helpful message, when a money limit is set and the price is unknown. One policy given to several agents is one shared budget, so it sets money aside when it says yes. A budget that runs out during a reply lets the reply finish, unless the app chose the strict setting.
 
@@ -175,14 +184,17 @@ The app can mark an entry *temporary*. The core places each provider's cache mar
 
 - **The app can run the model itself.** The core then asks for an answer with the view and the functions allowed, and builds no web request. The app returns a function call or text. Brainshard still hosts no model.
 - **The functions on offer can be narrowed for each call.** The full list stays fixed, and the app names which of them are allowed this time. The core refuses any other.
-- **A late answer is dropped.** The app cancels the call when its deadline passes, and decides what to do instead. Stopping the model's own computation is the app's job.
-- **Target:** the core's own share of a decision stays under 0.25 ms at the 99th percentile, with a view of a few kilobytes and the log in memory. This has not been measured.
+- **A late answer is dropped, and the log says so.** The app cancels the call when its deadline passes, and decides what to do instead. Stopping the model's own computation is the app's job.
+- **Target:** the core's own share of a decision stays under 0.25 ms at the 99th percentile, with a view of a few kilobytes and the log in memory. A rough core met it on a server, at about a tenth of that. See "Measurements".
 
 **A game that doesn't wait for turns** is the live kind, with game state in place of sound:
 
-- **The history is a log of activity that favours what is recent.** The full game state is replaced at every decision. What happened stays as short lines, and the app decides which older ones to shorten or drop. Standing orders from a person stay.
-- **An action does not end the turn.** In a turn-based game it can. **Proposed:** actions can take time and overlap. The model can be asked again while they run, and can change or stop them. Their results arrive with the next game state, so no extra model call is needed just to read them.
-- **Proposed: one interface for two kinds of model:** one that takes input and gives output continuously, and an ordinary one called again every fraction of a second.
+- **The history is a log of activity that favours what is recent.** The app hands in the full game state again and again, and each one replaces the last. A service that only adds to what it was sent keeps the old ones, and the core can't change that. What happened stays as short lines, and the app decides which older ones to shorten or drop. Standing orders from a person stay.
+- **An action does not end the turn.** In a turn-based game it can. Actions can take time and overlap. The model can be asked again while they run, and can change or stop them. Changing and stopping are function calls with results of their own. A stop goes out at once; a change waits for its save. A change that arrives after the action has ended is logged as too late. Their results arrive with the next game state, so no extra model call is needed just to read them.
+- **One interface serves two kinds of model:** one that takes input and gives output continuously, and an ordinary one called again every fraction of a second. Each call to an ordinary model is saved first and put to the policy, as anywhere else.
+- **Here, "late" is counted in game states,** because the core has no clock. The app says how many states old an answer may be. With no slack, a model that thinks for longer than the time between states never acts at all. A continuous model has to say which state it is answering. If it doesn't, the core takes it to be the newest, and can't tell that the answer is late.
+- **Saving first delays every action.** A continuous model waits for one save, and an ordinary one for two: before the call and before the action. With a local file that is hardly noticeable. With a slow store, the app has to allow more slack.
+- **The log holds the number of each state, not the state,** which would make it grow very fast. **Proposed:** an app that wants to explain a decision later stores the state itself, like other large content, and gives the core an id for the log.
 
 ### Answers the app's code can read
 
@@ -211,6 +223,8 @@ Each rule needs a test. The first four also need a property test over random ord
 
 The goal is 6 to 10 MiB for one session, the whole engine included. It is what the design is held to, not a point at which anything is dropped. The core's own share, beyond any conversation text, is proposed to stay under 1 MiB.
 
+A game that decides several times a second fills a log quickly, so the core can't keep the whole log in memory, and a restart can't afford to go slower and slower as the log grows. The core lets go of what has ended and been saved.
+
 For scale, at about four characters a token, a million tokens of conversation is about 4 MB of text. Providers return some reasoning encrypted, which takes more bytes per token.
 
 ## Measurements
@@ -219,8 +233,11 @@ For scale, at about four characters a token, a million tokens of conversation is
 |---|---|---|
 | Time a list-only core adds to each model call, at about 4 MB, native and in a browser | Under 10 ms | Met with the text in memory as bytes. A file met it on fast cores only. JavaScript strings narrowly missed it in Chrome, and the browser's database missed it by far |
 | The core's own memory, beyond conversation text | Under 1 MiB | Met by a prototype that only builds the request: 64 KB for a list of 4,000 entries, plus buffers. The real core will hold more |
-| Time one save adds to each model call | None set | Not measured yet |
+| Time one save adds to each model call | None set | Not measured in a real loop. Adding one entry to a file, and waiting until it was safe, took 0.4 ms on one server, and 0.9 ms at the 99th percentile |
+| The core's own share of a game's decision, with a state of 4 KB | Under 0.25 ms at the 99th percentile | Met by a rough core: 0.024 ms on a server. Phones and browsers were not measured |
 | Size of the real protocol connectors | None set | Not measured yet |
+
+The row about a game comes from [the game experiment](https://github.com/brainshards/brainshard/issues/7), with made-up models. That core kept its whole log in memory, which cost about 0.67 KB a decision. It also paused once for about 8 ms, probably while the list was being moved to grow.
 
 The first two rows come from a prototype in Blood v0.0.28: 4,000 made-up entries, 4.1 MB of text, asked for 64 KB at a time. Median times to build one request:
 
@@ -265,6 +282,7 @@ Five more programs test that the kit fits into any host. They are listed in [aro
 
 ## Open
 
+- **What a "no" does in the middle of a live session,** other than a limit being reached, which closes it.
 - **World models.** They should fit the live kind, but nobody has tried one here.
 - **What each Blood release costs to follow.**
 
