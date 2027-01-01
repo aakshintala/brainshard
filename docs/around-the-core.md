@@ -16,7 +16,7 @@ Three words used below:
 
 - The kit is written once, in Blood. Every language gets access to both the core and the kit.
 - On the web, the same code runs as WebAssembly with a small piece of JavaScript.
-- JavaScript, Python and C come first.
+- TypeScript, Python, C and Rust come first, beside the native Blood API. The TypeScript package is published as plain JavaScript with its types, so a page with no build step can use it too.
 - The kit never blocks the program it lives in. From the first version it can wait in three ways: on its own background thread, inside the app's own event loop, or through the app's own network code.
 - Five test programs prove this: a web page, a Python server running many agents, a game loop in C, a plug-in that is loaded and unloaded repeatedly, and a script on a small computer that is killed and resumed.
 
