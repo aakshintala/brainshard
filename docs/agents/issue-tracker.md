@@ -1,4 +1,6 @@
-# Issue tracker: GitHub
+# Issue tracker
+
+**Work on the real core is tracked in Yard tickets,** not in GitHub issues. One ticket becomes one pull request. Exploration (the map and its questions) and reports from outside live in GitHub issues, and the rest of this page is about those.
 
 Issues for this repo live on GitHub. Use the `gh` CLI for all operations. The repo is public, so every issue and comment is too: include no secret, email address, host name or home path. Say when a post was written by an AI agent.
 
