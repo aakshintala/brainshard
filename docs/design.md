@@ -1,6 +1,6 @@
 # Design of the core
 
-This is how the core of Brainshard is meant to work. None of it is built yet. What surrounds the core (wrappers, ready-made parts, developer tools) is only sketched here, and gets its own pass.
+This is how the core of Brainshard is meant to work. None of it is built yet. What surrounds it is in [around-the-core.md](around-the-core.md): the *kit*, which is the ready-made parts, and the *bindings*, which make both feel natural in each language.
 
 A statement with no mark is settled, and can still be reopened with a reason. **Proposed** marks what has been suggested but not agreed. "Open" at the end lists what nobody has decided.
 
@@ -41,7 +41,7 @@ Three tests decide whether the core is right:
 
 ## Shape: a state machine
 
-The core has no clock, file, network or thread. The *host* (a wrapper, or the app itself) hands it one input, and it returns a list of requests and events.
+The core has no clock, file, network or thread. The *host* (the kit, or the app itself) hands it one input, and it returns a list of requests and events.
 
 ```text
           inputs: message, model bytes, function result, "saved", policy answer, "the time is now"
@@ -107,6 +107,11 @@ A function has a name, a description, a JSON Schema for its input, an optional t
 - **Effects,** as a list or as a small function of the arguments. The core knows no effect names; it carries them, remembers them and shows them to the policy.
 - **Safe to repeat.** The default is no. A function whose result is unknown is run again by the core only if it is marked safe.
 
+**Proposed,** for short scripts written by the model, which the kit runs:
+
+- **A function can say which of its inputs must be visible before a script runs.** The policy can check the others while the script runs.
+- **A call made by a script is still a function call.** The core asks the policy about it and logs it with its result. The result goes to the script, and the model sees only what the script returns. This is the one exception to rule 6 below.
+
 **Proposed:** a result can carry effects too, such as "this came from an untrusted page"; and if working out a call's effects fails, the call does not run.
 
 ### Spending
@@ -122,9 +127,12 @@ The ready-made policy holds the prices and the budget. It refuses, with a helpfu
 - **Each entry is one piece of JSON with an id.** The core hands entries out in order and does not compress them. The app may do what it likes with them.
 - **It is self-contained.** It refers to no shared file for instructions or function lists.
 - **The format version is written once, at the top,** and again only if a newer Brainshard carries on an old log. The core must be able to read old logs, because it rebuilds from them.
+- **The format is published,** and kept stable from version 1.0, once real apps have used it.
 - **Large content is stored by the host.** Images, sound, video and files carry a media type, and the entry holds only an id.
 
 A store does four things: append in order, say when an entry is safe, return many entries by id, and read back from a point. A file of JSON lines and rows in a database both fit. The ready-made ones are **proposed** to be a JSONL file for native programs, and for web pages the page's own memory, as UTF-8 bytes, with the browser's database as the saved copy. The database is too slow to read from on every model call. See "Measurements". With no store chosen, the log is kept in memory.
+
+**Playing a run back** without a real model means giving the core the same inputs again. The log explains a run, but it does not hold the exact bytes that arrived, or when. **Proposed:** the kit can save those beside the log when the developer asks for it. Every input passes through the host, so the core needs no change.
 
 ## What the model is sent
 
@@ -157,7 +165,7 @@ The app can mark an entry *temporary*. The core places each provider's cache mar
 **A game that doesn't wait for turns** is the live kind, with game state in place of sound:
 
 - **The history is a log of activity that favours what is recent.** The full game state is replaced at every decision. What happened stays as short lines, and the app decides which older ones to shorten or drop. Standing orders from a person stay.
-- **Proposed: an action does not end the turn.** Actions can take time and overlap. The model can be asked again while they run, and can change or stop them. Their results arrive with the next game state, so no extra model call is needed just to read them.
+- **An action does not end the turn.** In a turn-based game it can. **Proposed:** actions can take time and overlap. The model can be asked again while they run, and can change or stop them. Their results arrive with the next game state, so no extra model call is needed just to read them.
 - **Proposed: one interface for two kinds of model:** one that takes input and gives output continuously, and an ordinary one called again every fraction of a second.
 
 ### Answers the app's code can read
@@ -216,7 +224,7 @@ The machine was shared, the text was synthetic and the file was already cached b
 
 ## Where it runs
 
-One native library and one WASM build, each complete. Developers use a wrapper that feels natural in their language, and never need to build Brainshard or install Blood. The aim is to test every platform we claim. Support in Blood v0.0.28:
+One native library and one WASM build, each complete. Developers use bindings that feel natural in their language, and never need to build Brainshard or install Blood. TypeScript, Python, C and Rust come first, beside the native Blood API. The aim is to test every platform we claim. Support in Blood v0.0.28:
 
 | Platform | In Blood | Our tests |
 |---|---|---|
@@ -233,20 +241,12 @@ Brainshard follows each Blood release. The version in use is written in the repo
 
 Three small example programs, outside the library, are built alongside it: a coding agent without a screen, an agent in a web page, and a live agent that uses a computer. If one of them needs a change to the core that serves only that program, the design is wrong.
 
-## Open
+Five more programs test that the kit fits into any host. They are listed in [around-the-core.md](around-the-core.md).
 
-**In the core**
+## Open
 
 - **How an Android app includes the library,** given that Blood builds no static library for it. This is the biggest risk to running anywhere, so it is tried early.
 - **World models.** They should fit the live kind, but nobody has tried one here.
 - **What each Blood release costs to follow.**
 
-**Around it, to be designed next**
-
-- The wrappers: which languages first, and what each looks like. C is the likely base for the native ones.
-- The ready-made parts: stores, retries, shortening, spending, caching, and a reviewer that runs as a second agent.
-- The inspect command, which explains a run from its log in text and JSON.
-- A test kit with stand-in models and functions.
-- Several agents working together.
-- Signing in from a web page without exposing a key, and a relay with spending caps.
-- Whether the ready-made functions include one that runs a short script written by the model.
+What is open around the core is listed in [around-the-core.md](around-the-core.md).
