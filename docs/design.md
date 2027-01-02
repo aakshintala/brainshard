@@ -1,6 +1,6 @@
 # Design of the core
 
-This is how the core of Brainshard is meant to work. So far the core can begin a conversation, take turns with a model over OpenAI's Responses API, have the host run the functions the model calls, and rebuild from its log. An app can have a policy, which is asked before each model call and each function call. It can open and close a live session with OpenAI's Realtime API under that policy, and log what a person and the model said there and how much of the model's sound was heard. The app can hand news to the model in it, and the functions that the model calls there run beside the talk. If the service can take a session up again, it goes on after a lost connection or a restart. No host sends its requests to a real service. What surrounds it is in [around-the-core.md](around-the-core.md): the *kit*, which is the ready-made parts, and the *bindings*, which make both feel natural in each language.
+This is how the core of Brainshard is meant to work. So far the core can begin a conversation, take turns with a model over OpenAI's Responses API, have the host run the functions the model calls, and rebuild from its log. An app can have a policy, which is asked before each model call and each function call. It can open and close a live session with OpenAI's Realtime API under that policy, and log what a person and the model said there and how much of the model's sound was heard. The app can hand news to the model in it, and the functions that the model calls there run beside the talk. If the service can take a session up again, it goes on after a lost connection or a restart. A program can also make one text call on its own, with no loop, and log how it ended apart from what it cost. No host sends its requests to a real service. What surrounds it is in [around-the-core.md](around-the-core.md): the *kit*, which is the ready-made parts, and the *bindings*, which make both feel natural in each language.
 
 A statement with no mark is settled, and can still be reopened with a reason. **Proposed** marks what has been suggested but not agreed. "Open" at the end lists what nobody has decided.
 
@@ -133,6 +133,34 @@ Each is a first-class interface. Work that takes minutes runs as a job: the core
 - **The ending and the cost are separate entries.** The cost can come after the result, and a failure can cost money. Until the service gives a figure, the cost is an estimate or unknown, never zero. Some services report tokens and no price. The log then holds the tokens, and turning them into money is the policy's work. When nothing was started, the ending is logged before the cost of zero. The other way round, a crash between the two could start a job whose cost already reads zero.
 - After a crash, the log holds all but the last stretch of a text, and the id of each sound or preview. Progress is not logged. The host stores large content safely before it tells the core about it.
 - A link to a result can expire while the job is still there. The core then asks for a new one.
+
+### Single calls, as built
+
+`Single` makes one text call over OpenAI's Responses API: text in, text out, and no functions. Media, jobs and other services are still to come. It is a state machine of its own, with the same numbered requests as the core (`Read`, `Save`, `AskPolicy`, `Timer` and `Send`), and **each call has a log of its own.** A conversation's log can't hold one yet.
+
+1. The app opens the log. If it is empty, the app makes the call: a name, a model, the text, and if it likes instructions and an estimate of the cost. The core saves that as `single_call`, the intent.
+2. With a policy, the core saves `single_question`, asks, and saves the `policy_answer`. The policy can say yes, with limits as for any model call, or no, or that it answers later. A policy that can't be asked counts as a no.
+3. The core saves `single_sending` and then sends the request. A log holds that entry once at most, and nothing else leads to a request, so a call is sent once at most.
+4. It saves how the call ended, and after that what is known of the cost.
+
+| Ending | When |
+|---|---|
+| `done` | The text is in the log |
+| `failed` | The service refused, failed or stopped early; the policy said no; or a save failed before the request was sent |
+| `cancelled` | The app gave the call up, before it was sent or while the reply came. In the second case the host closes the connection, and the call can still cost money |
+| `lost` | The service said that the reply was complete, and it can't be used: a part is missing or unknown, or it calls a function |
+| `unknown` | The request was sent, and then the connection was lost, the time ran out, a message before the end could not be read, or the program stopped |
+
+**The cost says where it comes from.** It is `given` if the service reported tokens or the host handed in a figure: tokens, a price or both. Otherwise it is the app's estimate, `estimated`, or else `unknown`. It is `nothing` only if nothing was sent. The host can hand in a figure at any time after the request was sent, also after a restart. Each gets a new entry, and the last one counts. A figure that the new one lacks is kept from the given one before. Prices are whole billionths of a unit of a currency, and the core turns no tokens into money.
+
+**After a restart,** a call without a `single_sending` goes on where it was: an open question is asked again, a yes keeps its limits, and a no stands. With a `single_sending` and no ending, the call ends as unknown and is not sent again. A cost that is missing is added. If the program stops just after the app cancelled during the save of `single_sending`, the log can't show that nothing was sent, and the cost reads unknown.
+
+**If a save fails,** nothing that waits on it is sent, and the app is told an ending or a cost that is marked as not saved:
+
+- The intent: the app is told so, and can make the call again.
+- Anything else before the request is sent: the call ends as failed and costs nothing. The log still holds the intent, so opening it again goes on with the call. An app that no longer wants it cancels it then.
+- The ending, once the request was sent: the call ends as unknown, and the text that was streamed is not in the log. Opening the log again says unknown too.
+- The cost: the next figure from the host is saved together with what could not be saved. That also saves a missing ending first.
 
 ### One round of turn-taking
 
@@ -482,7 +510,7 @@ Each line is one flat JSON object with its `kind` and its `id`. The ids count up
 | `instructions` | `text`; `functions`, unless there are none: a list of `name`, `description`, `schema` and `safe_to_repeat`. Always entry 2 for now |
 | `message` | `text`: something the app gave the model to read. It begins a turn, which is named by this entry's id |
 | `policy_question` | `turn`, `model`. The policy is about to be asked whether this model may be called |
-| `policy_answer` | `question`: the `policy_question` or `live_question` it answers; `how`: `yes` or `no`; after a yes, `tokens` and `seconds`, each only if the policy set that limit; after a no, `why`, unless it is empty |
+| `policy_answer` | `question`: the `policy_question`, `live_question` or `single_question` it answers; `how`: `yes` or `no`; after a yes, `tokens` and `seconds`, each only if the policy set that limit; after a no, `why`, unless it is empty |
 | `model_call` | `turn`, `model`. The request is about to be sent |
 | `reply` | `call`: the `model_call` it answers; `model`; `output`: the service's own items, private reasoning included |
 | `usage` | `call`: the `model_call`; `tokens`: `input` and `output` as the service counted them, or `null` when that is unknown; `how` (`failed` or `unknown`) and `why`, only if the turn ends after this, and then no call lacks its result. One for each call that a policy allowed, and none for other calls |
@@ -510,6 +538,11 @@ Each line is one flat JSON object with its `kind` and its `id`. The ids count up
 | `live_handed` | `live`; `result`: the `function_result`. It was handed to the service, which does not mean that it was received. At most one for each result |
 | `live_refused` | `live`; `code`, unless it is empty; `why`. The service refused our request for a reply, news, the result of a function, or a piece of the history |
 | `live_closed` | Comes after the result of every function call of the session. `live`: the session, or the `live_question` if it ended before its opening; `how`: `stopped`, `limit`, `failed`, `lost` or `unknown`; `code` and `why`, unless they are empty; `tokens`: the sum of the session, or `null`; `exact`: whether that is all of it, as far as the core heard |
+| `single_call` | `call`: `name`, `model`, `text`; `instructions` and `estimate` (as `figures` below), each only if the app gave it. What the app wants from a single call. Always entry 2 of a log of its own, which holds only the `format`, this, a `policy_answer` and the kinds below |
+| `single_question` | `call`: the `single_call`, as in all kinds below. The policy is about to be asked about it. At most one |
+| `single_sending` | `call`. The request is about to be sent. At most one, and if there is a question, a yes comes first |
+| `single_ended` | `call`; `how`: `done`, `failed`, `cancelled`, `lost` or `unknown`; `text`, if it is done; otherwise `why`. `done`, `lost` and `unknown` need a `single_sending`. At most one |
+| `single_cost` | `call`; `basis`: `given`, `estimated`, `unknown` or `nothing`; `figures`, only for the first two: `tokens` (`input` and `output`), `price` (`billionths` and `currency`) or both. Comes after the ending. The last one counts, and none follows `nothing` |
 
 ```json
 {"kind":"format","id":1,"version":1}
@@ -570,6 +603,16 @@ A live session under a policy, with one reply that a person interrupts after the
 {"kind":"live_closed","id":11,"live":5,"how":"stopped","tokens":{"input":30,"output":20},"exact":true}
 ```
 
+A single call, in a log of its own:
+
+```
+{"kind":"format","id":1,"version":1}
+{"kind":"single_call","id":2,"call":{"name":"sum-1","model":"m","text":"Hello"}}
+{"kind":"single_sending","id":3,"call":2}
+{"kind":"single_ended","id":4,"call":2,"how":"done","text":"Hi"}
+{"kind":"single_cost","id":5,"call":2,"basis":"given","figures":{"tokens":{"input":12,"output":5}}}
+```
+
 A log that stops after entry 1 is valid: the core asks for the instructions and functions again. A line that the core can't read, of a kind it doesn't know, or out of place is refused with its number. Nothing is skipped, because the core can't know what it would lose. A store drops a last line that was cut off by a crash, since it never said that the line was safe.
 
 These kinds are still to come. They were listed before the format was chosen. The names may change.
@@ -578,7 +621,7 @@ These kinds are still to come. They were listed before the format was chosen. Th
 |---|---|
 | A plain turn | the usage of a call that no policy was asked about |
 | Functions | each change to the list of functions |
-| Jobs and single calls | the intent, with our own name for it; the service's id, and when the result must be collected by; a new link; a request to cancel; how it ended; its cost |
+| Jobs | the intent, with our own name for it; the service's id, and when the result must be collected by; a new link; a request to cancel; how it ended; its cost |
 | The view | a swap; a rewind to an entry; an entry marked temporary |
 | Any of them | a retry; a cache miss; a message from a service that could not be read, up to a cap |
 
@@ -648,7 +691,7 @@ Neither undoes what functions did. **Proposed:** a rewind stops what is still ru
 
 Each rule needs a test. The first four also need a property test over random orders of events, and a model check whose limits are written down.
 
-1. **Save first.** Nothing with an outside effect starts until the entry that leads to it is saved: functions, jobs, model calls and opening a live session. For model calls this adds one save to each call, and three more with a policy ("Model calls, as built"). A function call has one save for its run, and two more with a policy ("Function calls, as built"). A live session has one save before it opens, and two more with a policy ("Live sessions, as built"). It has one before each connection that goes on with it. A function call in it waits for one save more, that of the calls. Its other saves follow what has already happened, and nothing waits for them. That cost has to be measured.
+1. **Save first.** Nothing with an outside effect starts until the entry that leads to it is saved: functions, jobs, model calls and opening a live session. For model calls this adds one save to each call, and three more with a policy ("Model calls, as built"). A function call has one save for its run, and two more with a policy ("Function calls, as built"). A live session has one save before it opens, and two more with a policy ("Live sessions, as built"). It has one before each connection that goes on with it. A function call in it waits for one save more, that of the calls. Its other saves follow what has already happened, and nothing waits for them. A single call has two before it is sent, the intent and the sending, and two more with a policy ("Single calls, as built"). That cost has to be measured.
 2. **Never repeat a function by surprise.** If a crash leaves a call without a result, its outcome is recorded as unknown and the model is told. The core runs it again only if it is marked safe to repeat and was not called in a live session, and saves that it does so first. That entry records the earlier run as unknown, and the result tells the model of it.
 3. **Every turn ends,** as done, cancelled, failed or unknown, even when the host cannot do what it was asked. A single call can also end as lost. If a save fails, the turn ends as failed: the app is told, and nothing that waits on that save starts. A single call ends as unknown instead if its request had already been sent. That ending is not in the log, because the store could not take it; with a policy it is saved before the next message, and a rebuild finds the turn still open and carries on under rules 2, 4 and 5.
 4. **Any start of the log is a valid state.** Rebuilding from the first *n* entries gives an agent that can carry on, for every *n*.
@@ -791,12 +834,13 @@ They are samples, not products. If one of them needs a change to the core that s
 Every line of test code has to pay for itself many times over.
 
 - **Few harnesses, many cases.** A case is data: a row in a table, or a recording. It is not another copy of a test function. Adding one should add no code, or almost none, for the compiler.
-- **There are three harnesses, split by what they drive,** and they share case files where they can:
+- **There are three kinds of harness, split by what they drive,** and they share case files where they can:
   1. *The core,* in a made-up world with its own clock, network, store and crashes. Most cases live here.
   2. *Each service connector:* recorded messages in, their meaning out, and damaged messages. For OpenAI's Realtime API it is `core/realtime_tests.blood`. It cuts one recorded message of each type at every byte and puts wrong bytes at every place. The recordings are in `core/recordings`: a talk with an interruption and three refusals, and a talk whose connection was lost and replaced. Each connection is a case of its own, and its recorded end is given to the connector like its messages. They are unchanged, and only those that a test uses are there. Tests may read files for this; the core itself may not.
   3. *The finished library,* in Python and in a web page: a few of the core's cases, to prove the wiring.
 - **The harness does the multiplying.** The core's harness runs each case straight through, then again from every start of its log, as if the program had been killed there, and checks the rules each time: nothing is sent before its `model_call` is saved, or twice for one; each request holds what the log up to it leads to; every turn ends once; no function starts before its `function_run` is saved, or twice unless it is safe to repeat; each call has one result; a log that the core wrote opens again; and late, repeated or older answers change nothing. What a restart should do follows from the last entry, so a case does not say it. A case with functions says what each one returns and in which order. After a restart a safe function may run again and results may come in another order, so those logs are compared without their `function_run` entries and numbers. A case about the policy says what the policy answers. It is restarted from every start of its log with each answer, for an app with and without a policy; the harness works out how the turn must end, and does not compare the rest of the log. It also checks that each question is saved before it is asked, that a model call or a function has its saved yes, that the question about a function call names the right earlier call, that the limits reach the service and the host, that each allowed call has its usage, and that each turn has its ending in the log before the next message. A new check in the harness covers every case already written.
 - **Live sessions have their own harness for the core,** in `core/live_tests.blood`, because their connection stays open while other requests come and go. A case says what happens and lists what the host did, the events and the log. The harness checks that the opening and a yes are saved before the connection is asked for, and that nothing is sent on a closed one. It starts again from every start of each case's log, with the saves and answers after that failing in turn, and another session must then open and close. With functions, it also checks that none starts before its run is saved, that no call runs twice, and that each call in the log has exactly one result at the end, with one `live_handed` at most. The same result may still be sent more than once: the harness allows that only after the session was ready again on a new connection, and the explorations of recovery check that no reply has begun since it was last sent. Cases about going on after a lost connection cover it while nothing happens, during replies and while functions run, with failed saves, refusals and damaged messages. They too start again from every start of their logs. A table of logs says exactly what opening each of them does. The orders of playback, interruptions, function calls, news, saves, lost connections, restarts and crashes are explored too ("Model checking").
+- **Single calls have their own harness for the core too,** in `core/single_tests.blood`, because their inputs and their log are their own. A case says what the policy and the service do, and what fails or comes in while which request waits. The harness checks that `single_sending` is the last entry when the request is sent, after a saved yes if there is a policy. It opens every start of each case's log again: the request may then be sent only if that start holds no `single_sending`, no ending and no "no", and the log must end with one ending and a cost. The damaged replies are those of the core's table. Orders of events are not explored yet.
 - **Tests of the core go only through its outer door:** inputs in, requests and events out. They never look inside. If the door changes, the harness is adapted and the cases stay as they are.
 - **A harness grows when a case needs it.** It is not designed in full beforehand. Cases saved from a session driven by hand are rows of the same table, in `core/saved_tests.blood`.
 - **The time to compile the tests is one of the figures measured on every merge.**
