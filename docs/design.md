@@ -203,7 +203,7 @@ A video takes minutes, so the service runs it as a job. The call starts the job 
 1. The start is like any single call: `single_call`, the policy's questions, `single_sending`, and then the request.
 2. The core saves the service's id as `single_job` before it does anything else with the job. The app is told `Started`.
 3. It tells `Waiting` and asks for nothing: no request and no timer is open. **The host decides when to look.** It hands in `Check`, or `Told` with a message of the service's webhook, whose signature it has checked. If either comes while a request or a save is under way, the core looks once more after it.
-4. When the service says that the video is made, the core saves `single_ready`, with the time until which the service keeps it if it named one, and then collects. The app is told `Ready`.
+4. When the service says that the video is made, the core saves `single_ready`, with the time until which the service keeps it if it named one, and then collects. The app is told `Ready`. If a later look names a time for the first time, or another one, that is saved in one more `single_ready` and told before the core collects again. A look that names none leaves the last one.
 5. The host stores the video and hands in `Stored`. The core saves the ending, and then the cost.
 
 **A message from the webhook is only a reason to look.** What it says of the result is not used. One that can't be read or says nothing of an end is refused, and so is one about another job. One that comes before the id is known is kept until then.
@@ -229,7 +229,7 @@ A video takes minutes, so the service runs it as a job. The call starts the job 
 **If a save fails,** the job goes on at the service:
 
 - The id: the app is told `Started`, marked as not saved, and nothing is asked about the job. The next `Check` saves the id first. If the program stops before that, the call ends as unknown.
-- That it is ready: nothing is collected. The next `Check` saves it first.
+- That it is ready, or a new time for that: nothing is collected. The next `Check` saves it first.
 - The ending: the app is told the real one, marked as not saved. Opening the log again looks for the job again.
 
 Not built: an image or a sound as input beside text, a choice of size or format, more than one image on request, streamed media, and progress. A single call that goes on after the host's crash can't find what the host had stored: with no ending in the log it ends as unknown, without the ids.
@@ -614,7 +614,7 @@ Each line is one flat JSON object with its `kind` and its `id`. The ids count up
 | `single_question` | `call`: the `single_call`, as in all kinds below. The policy is about to be asked about it. At most one |
 | `single_sending` | `call`. The request is about to be sent. At most one, and if there is a question, a yes comes first |
 | `single_job` | `call`; `job`: the service's id for it. The service runs the call as this job, and nothing has been asked about it yet. Only for a `video`, after `single_sending` and before the ending. At most one |
-| `single_ready` | `call`; `by`, only if the service named a time: until when it keeps the result, in seconds since 1970. The result is made, and is about to be collected. Needs a `single_job`, and comes before the ending. At most one |
+| `single_ready` | `call`; `by`, only if the service named a time: until when it keeps the result, in seconds since 1970. The result is made, and is about to be collected. Needs a `single_job`, and comes before the ending. Another one only for a `by` that is new or has changed; the last one counts |
 | `single_ended` | `call`; `how`: `done`, `failed`, `cancelled`, `lost` or `unknown`; `text`, if it is done and made text; `why`, if it is not done; `media`, whatever the ending, if the host stored any: a list of `id`, `media_type` and `bytes`. An image, speech or a video that is done needs `media`. A video that is done also needs a `single_ready`, and one that is lost a `single_job`. `done`, `lost`, `unknown` and any `media` need a `single_sending`. At most one |
 | `single_cost` | `call`; `basis`: `given`, `estimated`, `unknown` or `nothing`; `figures`, only for the first two: `tokens` (`input` and `output`), `price` (`billionths` and `currency`) or both. Comes after the ending. `nothing` needs a log without a `single_sending`, or an ending of `cancelled`, since a cancel can come while `single_sending` is saved. The last one counts, and none follows `nothing` |
 

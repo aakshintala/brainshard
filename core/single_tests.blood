@@ -715,6 +715,8 @@ fn job_cases() -> Vec<SingleCase> {
         sent: r#"/v1/videos {"model":"sora-2","prompt":"A cat"}, keep nothing"#, gets: [LOOK.clone(), LOOK.clone(), COLLECT.clone()],
         events: job_done([.Waiting { progress: .Some(40), why: "" }]), log: job_done_log(),
     }
+    let no_expiry = JOB_MADE.replace("1713837228", "null")
+    let later = JOB_MADE.replace("1713837228", "1713839999")
     let no_time = "the policy's limit on seconds can't be kept for a job"
     [
         whole.clone(),
@@ -815,6 +817,29 @@ fn job_cases() -> Vec<SingleCase> {
         SingleCase {
             name: "a link that has expired is asked for again", looks: [looks(JOB_MADE), answers(403, JOB_GONE), looks(JOB_MADE), hands_over()],
             acts: [check()], gets: [LOOK.clone(), COLLECT.clone(), LOOK.clone(), COLLECT.clone()], events: job_done([]), ..whole.clone()
+        },
+        SingleCase {
+            name: "the time until which a video is kept is named late, changes and is left out",
+            looks: [
+                looks(no_expiry), answers(403, JOB_GONE), looks(JOB_MADE), answers(403, JOB_GONE), looks(later), answers(403, JOB_GONE),
+                answers(403, JOB_GONE), looks(no_expiry), hands_over(),
+            ],
+            acts: [check(), fails("save 6"), check(), check()],
+            gets: [
+                LOOK.clone(), COLLECT.clone(), LOOK.clone(), COLLECT.clone(), LOOK.clone(), COLLECT.clone(), COLLECT.clone(), LOOK.clone(),
+                COLLECT.clone(),
+            ],
+            events: made([
+                STARTED.clone(), waits(""), .Ready { by: .None }, waits("it could not be saved that the result is ready: disk full"),
+                JOB_READY.clone(), .Ready { by: .Some(1713839999) }, waits("the service answered 403: No such video"),
+                stored(.Done, "", [VIDEO]), costs(.Unknown),
+            ]),
+            log: job_log([
+                r#"{"kind":"single_ready","id":5,"call":2}"#, r#"{"kind":"single_ready","id":6,"call":2,"by":1713837228}"#,
+                r#"{"kind":"single_ready","id":7,"call":2,"by":1713839999}"#, VIDEO_DONE.replace("\"id\":6", "\"id\":8"),
+                cost_line(9, "unknown", ""),
+            ]),
+            ..whole.clone()
         },
         SingleCase {
             name: "answers about a job that can't be used",
@@ -1056,7 +1081,7 @@ fn SingleWorld.stream(mut w: SingleWorld, id: RequestId) needs { std.test.Assert
 fn SingleWorld.look(mut w: SingleWorld, id: RequestId, path: str, keep: Keep) needs { std.test.Asserts } {
     // Save first: the log has the id before the job is looked at, and that it is ready before it is collected.
     let collects = path.ends_with("/content")
-    assert count(w.store, "single_job") == 1 && (!collects || count(w.store, "single_ready") == 1)
+    assert count(w.store, "single_job") == 1 && (!collects || count(w.store, "single_ready") >= 1)
     w.gets.push("$path, keep ${if keep == .Body { "the body" } else { "nothing" }}")
     let next = if w.looks.try_remove(0) is .Some(look) { look.clone() } else if collects { hands_over() } else { looks(JOB_MADE) }
     w.hears(id, next, "look")
@@ -1178,6 +1203,7 @@ test "a damaged log of a single call is refused, and nothing is sent or written"
         ("a second job", job_log([]), JOB_LINE.replace("\"id\":4", "\"id\":5")),
         ("ready without a job", sent_media(VIDEO_JSON, []), JOB_READY_LINE.replace("\"id\":5", "\"id\":4")),
         ("ready twice", job_log([JOB_READY_LINE.clone()]), JOB_READY_LINE.replace("\"id\":5", "\"id\":6")),
+        ("ready again without a time", job_log([JOB_READY_LINE.clone()]), r#"{"kind":"single_ready","id":6,"call":2}"#),
         ("a job that is done and was not ready", job_log([]), VIDEO_DONE.replace("\"id\":6", "\"id\":5")),
         ("a job that is lost and had no id", sent_media(VIDEO_JSON, []), ended_line(4, "lost", "no")),
         ("a figure for what was not sent", free, cost_line(5, "given", USED_JSON)),

@@ -258,7 +258,10 @@ pub struct Single {
     priv ready: bool = false,
     /// The service said that the result is made, and has not taken that back.
     priv made: bool = false,
+    /// Until when the service keeps the result, as it last said.
     priv by: Option<u64> = .None,
+    /// What the log says of `by`.
+    priv by_saved: Option<u64> = .None,
     priv step: JobStep = .Start,
     /// There is a reason to ask the service about the job, or to collect it, as soon as nothing else is under way.
     priv again: bool = false,
@@ -477,7 +480,10 @@ priv fn Single.add(mut c: Single, entry: SingleEntry) -> bool {
         .SingleJob { call, job, .. } => {
             call == CALL_ENTRY && c.is_job() && c.sent && c.end.is_none() && !c.job_saved && is_job_id(job)
         }
-        .SingleReady { call, .. } => call == CALL_ENTRY && c.job_saved && c.end.is_none() && !c.ready,
+        .SingleReady { call, by, .. } => {
+            // Another one is there only for a new time.
+            call == CALL_ENTRY && c.job_saved && c.end.is_none() && (!c.ready || by.is_some() && by != c.by_saved)
+        }
         .SingleEnded { call, how, media, .. } => {
             // A job is collected only after the log says that it can be, and lost only if it was there.
             let job_fits = !c.is_job() || (how != .Done || c.ready) && (how != .Lost || c.job_saved)
@@ -512,6 +518,7 @@ priv fn Single.add(mut c: Single, entry: SingleEntry) -> bool {
         }
         .SingleReady { by, .. } => {
             c.by = by
+            c.by_saved = by
             c.made = true
             c.ready = true
         }
@@ -853,7 +860,7 @@ priv fn Single.job_on(mut c: Single) -> Vec<SingleOutput> {
     }
     c.again = false
     if !c.made { return c.get(.Check, job_path(c.job), .Nothing) }
-    if !c.ready { return c.save(.SingleReady { id, call: CALL_ENTRY, by: c.by }) }
+    if !c.ready || c.by != c.by_saved { return c.save(.SingleReady { id, call: CALL_ENTRY, by: c.by }) }
     c.get(.Collect, job_content_path(c.job), .Body)
 }
 
@@ -899,7 +906,8 @@ priv fn Single.job_heard(mut c: Single, broke: str) -> Vec<SingleOutput> {
                 .Failed { why: failure } => c.finish(.Failed, failure),
                 .Made { by } => {
                     c.made = true
-                    c.by = by
+                    // An answer without a time doesn't take back one that the service named before.
+                    if by.is_some() { c.by = by }
                     c.again = true
                     c.go_on()
                 }
