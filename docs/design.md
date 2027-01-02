@@ -443,7 +443,7 @@ Each line is one step. A blank line, or one that starts with `#`, does nothing. 
 
 A request to the model waits until a step gives its reply; a reply given early is kept for the next request. A bad step is reported with its line number and text, changes nothing, and the program goes on. It then ends with exit code 1.
 
-`save` writes the case into `core/saved_tests.blood`. It refuses a session that the harness cannot run as it happened: one with a `kill` (the harness already restarts every case from each entry of its log), with a step other than a reply while the model's reply is awaited, with a turn or a request still unfinished, or with a failure that has not happened, that reaches past the step after it, or that hits the request to the model.
+`save` writes the case into `core/saved_tests.blood`. It refuses a session that the harness cannot run as it happened: one with a `kill` (the harness already restarts every case from each entry of its log), with a step other than a reply while the model's reply is awaited, with a turn or a request still unfinished, or with a failure that has not happened, that reaches past the turn or step after it, or that hits the request to the model.
 
 **Model checking.** For small cases, a program tries every order of events and every point to crash, on the real core, and the limits it used are written down. It starts once the core runs functions. A separate written model is added only if the rules about jobs need one.
 

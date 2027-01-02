@@ -1,0 +1,35 @@
+namespace drive
+
+/// The program itself, with its input, output and files kept in memory.
+test "a turn from a file and from standard input, saved as a case that the harness runs" {
+    // The real files. The core's harness compiles and runs the first.
+    let committed = ""
+    let turn = ""
+    provide { std.sys.SystemFs } {
+        committed = std.sys.Fs.read_text("core/saved_tests.blood")?
+        turn = std.sys.Fs.read_text("drive/turn.txt")?
+    }
+    let steps = "${turn}save one plain turn, saved by hand"
+    let empty = "fn saved_cases() -> Vec<Case> {\n    [\n        // `save` in `drive/` adds cases above this line.\n    ]\n}\n"
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+        std.sys.Fs.make_dir_all("core")?
+        std.sys.write_text(CASES, empty)?
+        std.sys.Stdio.Capture.feed_text(steps)
+        std.test.assert_eq("standard input", main()?, 0u8)
+        let typed = std.sys.Stdio.Capture.stdout_text()?
+        assert typed.contains("event: .TurnEnded { turn: 3, how: .Done, why: \"\" }")
+
+        // The row is what the committed file holds, so it passes in the harness as it is.
+        let file = std.sys.Fs.read_text(CASES)?
+        let row = file.replace("fn saved_cases() -> Vec<Case> {\n    [\n", "").replace("        // `save` in `drive/` adds cases above this line.\n    ]\n}\n", "")
+        assert row.contains("name: \"one plain turn, saved by hand\"")
+        assert committed.contains(row)
+
+        std.sys.Stdio.Capture.clear_stdout()
+        std.sys.write_text(CASES, empty)?
+        std.sys.write_text("steps.txt", steps)?
+        std.sys.Env.Test.push_arg("steps.txt")
+        std.test.assert_eq("a file", main()?, 0u8)
+        std.test.assert_eq("the same output", std.sys.Stdio.Capture.stdout_text()?, typed)
+    }
+}

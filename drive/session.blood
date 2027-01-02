@@ -185,7 +185,8 @@ fn Session.answer_all(mut s: Session, mut done: Done) {
     let answered = false
     while !s.held && s.answer(mut done) { answered = true }
     // A case restarts the core in the middle of turns, and a failure meant for a later one is lost.
-    if answered && !s.held && s.fail_after.is_some() {
+    // A turn that waits for its reply is not over, so its failure can still happen.
+    if answered && !s.held && s.asked.is_none() && s.fail_after.is_some() {
         s.unsaved = "a `fail` reached past the step after it; use a smaller number"
     }
 }
