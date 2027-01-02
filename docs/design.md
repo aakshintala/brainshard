@@ -1151,6 +1151,8 @@ Whatever gets in the way is added to [what-got-in-the-way.md](what-got-in-the-wa
 - a web page where the agent uses one of the page's own functions
 - a live conversation that clicks through one screen
 
+The Python samples in `samples/` run the coding loop and live screen against made-up services without a key. Their instructions and checks are in `samples/README.md`.
+
 They are samples, not products. If one of them needs a change to the core that serves only that program, the design is wrong. The rebuild can replace the core whole or piece by piece; the tests decide whether it kept its behaviour.
 
 ### Tests
