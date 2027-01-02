@@ -654,6 +654,8 @@ test "a damaged log of a single call is refused, and nothing is sent or written"
         ("a second ending", sent_lines([SINGLE_DONE.clone()]), ended_line(5, "failed", "no")),
         ("a cost before the ending", sent_lines([]), cost_line(4, "unknown", "")),
         ("a given cost without a figure", over, cost_line(6, "given", "")),
+        ("no cost for a call that was sent and done", sent_lines([SINGLE_DONE.clone()]), cost_line(5, "nothing", "")),
+        ("no cost for a call that was sent and failed", sent_lines([ended_line(4, "failed", "no")]), cost_line(5, "nothing", "")),
         ("a figure for what was not sent", free, cost_line(5, "given", USED_JSON)),
     ]
     for (name, start, bad) in rows {

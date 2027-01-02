@@ -372,9 +372,11 @@ priv fn Single.add(mut c: Single, entry: SingleEntry) -> bool {
         }
         .SingleCost { call, basis, figures, .. } => {
             let some = figures is .Some(all) && all.any()
+            // Only a cancel can take a saved `single_sending` back before anything is sent.
+            let unpaid = !c.sent || c.end is .Some(SingleEnd { how: .Cancelled, .. })
             // What was never sent costs nothing, and no figure follows that.
             let free = c.cost is .Some(Cost { basis: .Nothing, .. })
-            call == CALL_ENTRY && c.end_saved && !free && (c.sent || basis == .Nothing)
+            call == CALL_ENTRY && c.end_saved && !free && (if basis == .Nothing { unpaid } else { c.sent })
                 && some == (basis == .Given || basis == .Estimated)
         }
     }

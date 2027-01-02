@@ -542,7 +542,7 @@ Each line is one flat JSON object with its `kind` and its `id`. The ids count up
 | `single_question` | `call`: the `single_call`, as in all kinds below. The policy is about to be asked about it. At most one |
 | `single_sending` | `call`. The request is about to be sent. At most one, and if there is a question, a yes comes first |
 | `single_ended` | `call`; `how`: `done`, `failed`, `cancelled`, `lost` or `unknown`; `text`, if it is done; otherwise `why`. `done`, `lost` and `unknown` need a `single_sending`. At most one |
-| `single_cost` | `call`; `basis`: `given`, `estimated`, `unknown` or `nothing`; `figures`, only for the first two: `tokens` (`input` and `output`), `price` (`billionths` and `currency`) or both. Comes after the ending. The last one counts, and none follows `nothing` |
+| `single_cost` | `call`; `basis`: `given`, `estimated`, `unknown` or `nothing`; `figures`, only for the first two: `tokens` (`input` and `output`), `price` (`billionths` and `currency`) or both. Comes after the ending. `nothing` needs a log without a `single_sending`, or an ending of `cancelled`, since a cancel can come while `single_sending` is saved. The last one counts, and none follows `nothing` |
 
 ```json
 {"kind":"format","id":1,"version":1}
