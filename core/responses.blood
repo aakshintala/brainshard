@@ -41,6 +41,7 @@ priv fn write_entry(mut w: std.json.Writer, entry: Entry, model: Model) fails { 
         .FunctionQuestion { .. } | .FunctionAnswer { .. } => {}
         .LiveQuestion { .. } | .LiveOpening { .. } | .LiveReady { .. } => {}
         .LiveUsage { .. } | .LiveRefused { .. } | .LiveClosed { .. } => {}
+        .LiveReply { .. } | .LiveFinished { .. } | .LivePlaying { .. } | .LiveHeard { .. } | .LiveInterrupted { .. } => {}
     }
 }
 

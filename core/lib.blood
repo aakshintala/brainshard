@@ -84,6 +84,16 @@ pub enum Input {
     LiveClosed { id: RequestId, code: u64, reason: str },
     /// Ask the model to speak now. If a reply is under way, it is asked once that one has ended.
     AskReply,
+    /// So much of reply `reply` was heard so far, in milliseconds over all its spoken parts. `reply` is the
+    /// service's own id, which comes with the sound, and `id` is the request that opened the connection. Give
+    /// it about once a second and at the end of the sound. It never has to wait for the log.
+    Played { id: RequestId, reply: str, ms: u64 },
+    /// Answers `Request.StopSound`: the sound has stopped after so much of the reply was heard, counted as in
+    /// `Played`.
+    SoundStopped { id: RequestId, ms: u64 },
+    /// Stop now: whatever the model is saying is not heard any further. The session goes on. The host can stop
+    /// the sound before it gives this.
+    Interrupt,
     /// Close the live session, at any time after `OpenLive`.
     StopLive,
 }
@@ -120,7 +130,11 @@ pub enum Request {
     Connect { model: str, first: str },
     /// Send this message on the connection that request `on` opened. It needs no answer.
     SendLive { on: RequestId, message: str },
-    /// Close that connection, or stop opening it. It needs no answer, and what still comes on it is ignored.
+    /// Play no more of reply `reply` on that connection, also not what still comes of it, and answer at once
+    /// with `Input.SoundStopped`.
+    StopSound { on: RequestId, reply: str },
+    /// Close that connection, or stop opening it, and play no more of its sound. It needs no answer, and what
+    /// still comes on it is ignored.
     CloseLive { on: RequestId },
 }
 
@@ -170,6 +184,19 @@ pub enum Event {
     LiveUsage { live: u64, usage: Option<LiveUsage> },
     /// The service refused the reply that `Input.AskReply` asked for. The session goes on.
     LiveRefused { live: u64, code: str, why: str },
+    /// The service began reply `reply`, which is the service's own id, as in the events below.
+    LiveReplyBegan { live: u64, reply: str },
+    /// The service has finished with it. It made `ms` of sound, and `text` is what that says. Much of it can
+    /// still be unheard.
+    LiveReplyFinished { live: u64, reply: str, how: Finish, why: str, ms: u64, text: str },
+    /// The log has noted that so much of it was heard so far.
+    LiveReplyPlaying { live: u64, reply: str, ms: u64 },
+    /// All of it was heard.
+    LiveReplyHeard { live: u64, reply: str, ms: u64 },
+    /// The rest of it will not be heard. `ms`, `exact` and `approximate_text` are as in the log.
+    LiveReplyInterrupted {
+        live: u64, reply: str, by: Interrupter, ms: u64, exact: bool, approximate_text: Option<str>,
+    },
     /// The service sent a message that is damaged. The session goes on, and the log does not say so.
     LiveUnreadable { live: u64, why: str },
     /// The live session is over. `live` is its `live_opening`, or its `live_question` if it never got that
@@ -324,6 +351,8 @@ priv enum Next {
     LiveNoted { event: Event },
     /// The end of the live session was saved.
     LiveEnded { event: Event },
+    /// Something about a reply that was told and could not be saved before is saved.
+    LiveSettled,
 }
 
 /// One conversation.
@@ -418,6 +447,7 @@ pub fn Core.step(mut c: Core, move input: Input) -> Vec<Output> {
                 return c.end_live(.Failed, "", "the host could not keep the policy's time limit: $why")
             }
             if c.live.link == .Some(id) { return c.lose_link("", move why) }
+            if c.live.silenced(id).is_some() { return c.sound_stopped(id, .None) }
             if c.times(id) { return c.lose_reply(.Unknown, "the host could not keep the policy's time limit: $why", .None) }
             c.failed(id, move why)
         }
@@ -429,6 +459,9 @@ pub fn Core.step(mut c: Core, move input: Input) -> Vec<Output> {
             []
         },
         .AskReply => c.ask_reply(),
+        .Played { id, reply, ms } => if c.live.link == .Some(id) { c.played(reply, ms) } else { [] },
+        .SoundStopped { id, ms } => c.sound_stopped(id, .Some(ms)),
+        .Interrupt => c.interrupt(),
         .StopLive => c.stop_live(),
     }
 }
@@ -496,6 +529,7 @@ priv fn Core.take_waiting(mut c: Core) -> Vec<Output> {
         }
         return c.save(.TurnEnded { id, turn: c.turn, how, why }, .Settled)
     }
+    if c.live.facts.len() > 0 && c.fact_entry(c.live.facts[0]) is .Some(entry) { return c.save(entry, .LiveSettled) }
     if !(c.live.stage is .None) { return c.save(c.live_ending(), .Settled) }
     match move std.mem.replace(mut c.waiting, .None) {
         .Some(.Message { text }) => c.save(.Message { id: c.entries + 1, text }, .BeginTurn),
@@ -589,7 +623,12 @@ priv fn Core.add(mut c: Core, move mark: Mark, bytes: u64) -> bool {
         .LiveOpening { question: .Some(question), model, voice } => c.live.allows(question, model, voice),
         .LiveReady { live } => c.live.is_open(live) && !(replay && c.live.ready),
         .LiveUsage { live, .. } | .LiveRefused { live } => c.live.is_open(live),
-        .LiveClosed { live, how } => how != .Refused && c.live.can_close(live),
+        .LiveReply { live, .. } => c.live.is_open(live),
+        .LiveFinished { reply, .. } => if c.live.logged(reply) is .Some(log) { !log.finished } else { false },
+        .LivePlaying { reply, ms } => if c.live.logged(reply) is .Some(log) { !log.over && ms > log.ms } else { false },
+        .LiveHeard { reply, ms } => if c.live.logged(reply) is .Some(log) { log.finished && !log.over && ms >= log.ms } else { false },
+        .LiveInterrupted { reply, ms } => if c.live.logged(reply) is .Some(log) { !log.over && ms >= log.ms } else { false },
+        .LiveClosed { live, how } => how != .Refused && c.live.can_close(live) && c.live.all_over(),
     }
     if !in_place { return false }
     c.entries = entry
@@ -696,6 +735,10 @@ priv fn Core.add(mut c: Core, move mark: Mark, bytes: u64) -> bool {
         .LiveReady { .. } => if replay { c.live.ready = true },
         .LiveUsage { tokens, .. } => if replay { c.live.count(tokens) },
         .LiveRefused { .. } => {}
+        .LiveReply { name, .. } => c.live.log_reply(entry, move name, replay),
+        .LiveFinished { reply, ms, text } => c.live.log_finished(reply, ms, move text, replay),
+        .LivePlaying { reply, ms } => c.live.log_played(reply, ms, false, replay),
+        .LiveHeard { reply, ms } | .LiveInterrupted { reply, ms } => c.live.log_played(reply, ms, true, replay),
         .LiveClosed { .. } => c.live = Live {},
     }
     true
@@ -843,6 +886,10 @@ priv fn Core.saved(mut c: Core, id: RequestId) -> Vec<Output> {
         }
         .TellEnd { how, why } => tell(.TurnEnded { turn, how, why }),
         .Settled => c.take_waiting(),
+        .LiveSettled => {
+            c.live.facts.try_remove(0)
+            c.take_waiting()
+        }
         .LiveGoOn => c.live_on(),
         .LiveConnect { first } => c.connect(move first),
         .LiveNoted { event } => {
@@ -1119,7 +1166,7 @@ priv fn Core.save_failed(mut c: Core, move then: Next, move why: str) -> Vec<Out
             if how == .Done { return c.tell_unsaved(.Failed, move why) }
             c.tell_unsaved(how, move first)
         }
-        .Settled => c.fail_waiting(move why),
+        .Settled | .LiveSettled => c.fail_waiting(move why),
         .LiveGoOn | .LiveConnect { .. } => c.live_unsaved([], move why),
         .LiveNoted { event } => c.live_unsaved([event], move why),
         .LiveEnded { event } => tell(move event),

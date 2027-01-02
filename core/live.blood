@@ -29,7 +29,9 @@ priv struct Live {
     /// The name of our last request for a reply, or empty once the service has refused it. It stays after a reply
     /// that was taken for its answer, because the service may have begun that one by itself.
     asked: str = "",
-    /// What was heard and is not in the log, in order.
+    /// The replies that are not both finished and over in the log, in the order they began.
+    replies: Vec<LiveReply> = [],
+    /// What happened and is not in the log, in order.
     facts: Vec<Event> = [],
     /// Why the session is over. The first reason stands.
     end: Option<End> = .None,
@@ -57,6 +59,43 @@ priv enum ReplyAsk {
     /// answered.
     Owed { open: bool },
 }
+
+/// A spoken reply. `seen` is how far it has come, and `logged` is what the log says of that.
+priv struct LiveReply {
+    /// The service's own id.
+    name: str,
+    /// Its `live_reply`, or 0.
+    entry: u64 = 0,
+    parts: Vec<Part> = [],
+    seen: Reach = Reach {},
+    logged: Reach = Reach {},
+    /// The words in `parts` are known.
+    worded: bool = true,
+    /// Why its sound was told to stop, and the request that did it, until the host has answered.
+    hush: Option<Hush> = .None,
+}
+
+/// One item of a reply.
+priv struct Part { item: str, bytes: u64 = 0, text: str = "" }
+
+@derive(Copy)
+priv struct Reach {
+    /// The service has finished with it.
+    finished: bool = false,
+    /// It was heard or interrupted.
+    over: bool = false,
+    /// So much was heard.
+    ms: u64 = 0,
+}
+
+@derive(Copy)
+priv struct Hush { request: RequestId, by: Interrupter }
+
+/// The log notes how much was heard each time that this much more was.
+priv const NOTE_MS: u64 = 5000
+
+/// The names of our requests to shorten an item begin with this.
+priv const SHORTEN: str = "shorten_"
 
 priv struct End { how: LiveEnd, code: str = "", why: str }
 
@@ -146,7 +185,7 @@ fn Core.live_ending(c: Core) -> Entry {
 }
 
 /// How the log puts what was heard.
-priv fn Core.fact_entry(c: Core, event: Event) -> Option<Entry> {
+fn Core.fact_entry(c: Core, event: Event) -> Option<Entry> {
     let id = c.entries + 1
     match event {
         .LiveReady { live } => .Some(.LiveReady { id, live }),
@@ -158,6 +197,19 @@ priv fn Core.fact_entry(c: Core, event: Event) -> Option<Entry> {
             }
             .Some(.LiveUsage { id, live, tokens, ms, given: one_line(usage.given) })
         }
+        .LiveReplyBegan { live, reply } => .Some(.LiveReply { id, live, name: reply.clone() }),
+        .LiveReplyFinished { reply, how, why, ms, text, .. } => if c.live.entry_of(reply) is .Some(reply) {
+            .Some(.LiveFinished { id, reply, how, why: why.clone(), ms, text: text.clone() })
+        } else {
+            .None
+        },
+        .LiveReplyPlaying { reply, ms, .. } => if c.live.entry_of(reply) is .Some(reply) { .Some(.LivePlaying { id, reply, ms }) } else { .None },
+        .LiveReplyHeard { reply, ms, .. } => if c.live.entry_of(reply) is .Some(reply) { .Some(.LiveHeard { id, reply, ms }) } else { .None },
+        .LiveReplyInterrupted { reply, by, ms, exact, approximate_text, .. } => if c.live.entry_of(reply) is .Some(reply) {
+            .Some(.LiveInterrupted { id, reply, by, ms, exact, approximate_text: approximate_text.clone() })
+        } else {
+            .None
+        },
         .LiveRefused { live, code, why } => .Some(.LiveRefused { id, live, code: code.clone(), why: why.clone() }),
         _ => .None,
     }
@@ -204,16 +256,27 @@ fn Core.hear(mut c: Core, move heard: LiveHeard) -> Vec<Output> {
         .ReplyBegan { reply } => {
             // The end of the reply before this one never came, and its usage with it.
             if c.live.reply is .Some(last) && last != reply { c.live.exact = false }
+            if c.live.find(reply).is_none() {
+                c.live.replies.push(LiveReply { name: reply.clone() })
+                c.live.facts.push(.LiveReplyBegan { live, reply: reply.clone() })
+            }
             c.live.reply = .Some(reply)
             if c.live.ask is .Sent { .. } { c.live.ask = .Sent { begun: true } }
         }
-        .ReplyEnded { how, used, .. } => {
+        .ReplyEnded { reply, how, used } => {
+            outputs.append_move(c.finish_reply(reply, how))
             c.live.reply = .None
             if used.is_none() { c.live.exact = false }
             c.note_usage(move used)
             if c.live.ask is .Sent { begun: true } { c.live.ask = .None }
-            if how is .Failed { code, why } { return c.end_live(.Failed, code.clone(), why.clone()) }
-            if c.over_limit() is .Some(why) { return c.end_live(.Limit, "", why) }
+            if how is .Failed { code, why } {
+                outputs.append_move(c.end_live(.Failed, code.clone(), why.clone()))
+                return outputs
+            }
+            if c.over_limit() is .Some(why) {
+                outputs.append_move(c.end_live(.Limit, "", why))
+                return outputs
+            }
             if c.live.ask is .Owed { .. } { outputs.append_move(c.send_ask()) }
         }
         .PersonSaid { used, .. } => if used.is_some() {
@@ -221,6 +284,8 @@ fn Core.hear(mut c: Core, move heard: LiveHeard) -> Vec<Output> {
             if c.over_limit() is .Some(why) { return c.end_live(.Limit, "", why) }
         },
         .Refused { what: .NothingToCancel, .. } => {}
+        // Telling the service what was heard is only our best effort.
+        .Refused { request: .Some(named), .. } if named.starts_with(SHORTEN) => {}
         .Refused { what, code, request, why } => {
             let busy = what is .Busy
             let ours = match request {
@@ -239,8 +304,16 @@ fn Core.hear(mut c: Core, move heard: LiveHeard) -> Vec<Output> {
             outputs.push(.Tell { event: .LiveUnreadable { live, why } })
         }
         .Closed { code, why } => { return c.lose_link("$code", move why) }
-        .Nothing | .PersonBegan { .. } | .PersonStopped { .. } | .PersonUnclear { .. } => {}
-        .Sound { .. } | .Words { .. } | .Shortened { .. } => {}
+        .PersonBegan { .. } => outputs.append_move(c.hush(.Person)),
+        .Sound { reply, item, bytes } => if c.live.find(reply) is .Some(at) {
+            let part = c.live.replies[at].part(item)
+            c.live.replies[at].parts[part].bytes = add_up(c.live.replies[at].parts[part].bytes, bytes)
+        },
+        .Words { reply, item, text } => if c.live.find(reply) is .Some(at) {
+            let part = c.live.replies[at].part(item)
+            c.live.replies[at].parts[part].text.push(text)
+        },
+        .Nothing | .PersonStopped { .. } | .PersonUnclear { .. } | .Shortened { .. } => {}
     }
     if c.state is .Talking { outputs.append_move(c.live_on()) }
     outputs
@@ -307,6 +380,19 @@ fn Core.end_live(mut c: Core, how: LiveEnd, move code: str, move why: str) -> Ve
 priv fn Core.cut_live(mut c: Core, how: LiveEnd, move code: str, move why: str) -> Vec<Output> {
     if c.live.end.is_some() { return [] }
     if c.live.reply.is_some() || c.live.ask is .Sent { .. } { c.live.exact = false }
+    let by: Interrupter = match how {
+        .Stopped => .App,
+        .Limit => .Limit,
+        .Lost => .Lost,
+        .Unknown => .Crash,
+        .Refused | .Failed => .Failed,
+    }
+    for at in 0..c.live.replies.len() {
+        if c.live.replies[at].seen.over { continue }
+        // A person or the app may have been first, and only the time is missing.
+        let cause = if c.live.replies[at].hush is .Some(hush) { hush.by } else { by }
+        c.cut_reply(at, cause, false)
+    }
     c.live.end = .Some(End { how, code, why })
     c.live.timer = .None
     let facts = move std.mem.replace(mut c.live.facts, [])
@@ -315,14 +401,276 @@ priv fn Core.cut_live(mut c: Core, how: LiveEnd, move code: str, move why: str) 
     [.Ask { id: c.next_request(), request: .CloseLive { on } }]
 }
 
-/// The store could not take an entry, so the session ends. What was heard is told and not saved. The next
-/// message or session saves the end first, and so does opening the log again.
+/// The store could not take an entry, so the session ends. What happened is told and not saved. The next
+/// message or session first saves the end, and what the log lacks of the replies that it has. Opening the log
+/// again does so too, and then knows only what the log says.
 fn Core.live_unsaved(mut c: Core, move untold: Vec<Event>, move why: str) -> Vec<Output> {
     let outputs = c.cut_live(.Failed, "", move why)
-    for event in untold { if !(event is .LiveReady { .. }) { outputs.push(.Tell { event: event.clone() }) } }
-    for event in move std.mem.replace(mut c.live.facts, []) { outputs.push(.Tell { event }) }
+    let facts = move untold
+    facts.append_move(move std.mem.replace(mut c.live.facts, []))
+    for event in facts {
+        if event is .LiveReady { .. } { continue }
+        outputs.push(.Tell { event: event.clone() })
+        let owed = match event {
+            .LiveReplyFinished { reply, .. } | .LiveReplyHeard { reply, .. } | .LiveReplyInterrupted { reply, .. } => c.live.entry_of(reply).is_some(),
+            _ => false,
+        }
+        if owed { c.live.facts.push(event.clone()) }
+    }
     if c.live.end is .Some(end) { outputs.push(.Tell { event: c.live.closed(end) }) }
     if c.live.stage is .New { c.live = Live {} }
     c.state = .Ready
+    outputs
+}
+
+priv fn Live.find(l: Live, name: str) -> Option<u64> {
+    for at in 0..l.replies.len() { if l.replies[at].name == name { return .Some(at) } }
+    .None
+}
+
+priv fn Live.at_entry(l: Live, entry: u64) -> Option<u64> {
+    for at in 0..l.replies.len() { if entry != 0 && l.replies[at].entry == entry { return .Some(at) } }
+    .None
+}
+
+/// The `live_reply` of this reply, if the log has it.
+priv fn Live.entry_of(l: Live, name: str) -> Option<u64> {
+    let .Some(at) = l.find(name) else { return .None }
+    if l.replies[at].entry == 0 { .None } else { .Some(l.replies[at].entry) }
+}
+
+/// What the log says of the reply of this entry, until that is all.
+fn Live.logged(l: Live, entry: u64) -> Option<Reach> {
+    if l.at_entry(entry) is .Some(at) { .Some(l.replies[at].logged) } else { .None }
+}
+
+/// Whether the log says of each of its replies that it was heard or interrupted.
+fn Live.all_over(l: Live) -> bool {
+    for reply in l.replies { if reply.entry != 0 && !reply.logged.over { return false } }
+    true
+}
+
+fn Live.log_reply(mut l: Live, entry: u64, move name: str, replay: bool) {
+    if replay {
+        l.replies.push(LiveReply { name, entry, worded: false })
+        return
+    }
+    if l.find(name) is .Some(at) { l.replies[at].entry = entry }
+}
+
+fn Live.log_finished(mut l: Live, entry: u64, ms: u64, move text: str, replay: bool) {
+    let .Some(at) = l.at_entry(entry) else { return }
+    l.replies[at].logged.finished = true
+    if replay {
+        l.replies[at].seen.finished = true
+        // How the reply was divided does not matter any more.
+        let most = if ms > MAX_SOUND { MAX_SOUND } else { ms }
+        l.replies[at].parts = [Part { item: "", bytes: most * SOUND_MS, text }]
+        l.replies[at].worded = true
+    }
+    l.forget(at)
+}
+
+fn Live.log_played(mut l: Live, entry: u64, ms: u64, over: bool, replay: bool) {
+    let .Some(at) = l.at_entry(entry) else { return }
+    l.replies[at].logged.ms = ms
+    l.replies[at].logged.over = over
+    if replay {
+        l.replies[at].seen.ms = ms
+        l.replies[at].seen.over = over
+    }
+    l.forget(at)
+}
+
+/// Nothing more can be said of a reply that is finished and over.
+priv fn Live.forget(mut l: Live, at: u64) {
+    if l.replies[at].logged.finished && l.replies[at].logged.over { let _ = l.replies.try_remove(at) }
+}
+
+/// The place of this item in the reply. A new one comes last.
+priv fn LiveReply.part(mut s: LiveReply, item: str) -> u64 {
+    for at in 0..s.parts.len() { if s.parts[at].item == item { return at } }
+    s.parts.push(Part { item: item.clone() })
+    s.parts.len() - 1
+}
+
+/// How much sound of the reply there is.
+priv fn LiveReply.sound(s: LiveReply) -> u64 {
+    let bytes = 0u64
+    for part in s.parts { bytes = add_up(bytes, part.bytes) }
+    bytes / SOUND_MS
+}
+
+priv fn LiveReply.text(s: LiveReply) -> str {
+    let text = ""
+    for part in s.parts { text.push(part.text) }
+    text
+}
+
+/// About what was said in the part of the sound that was heard. It takes the words to be spread evenly over the
+/// sound of their item, and keeps only whole ones.
+priv fn LiveReply.heard_text(s: LiveReply) -> Option<str> {
+    if !s.worded { return .None }
+    let text = ""
+    let left = s.seen.ms * SOUND_MS
+    for part in s.parts {
+        if left == 0 { break }
+        if left >= part.bytes {
+            left = left - part.bytes
+            text.push(part.text)
+            continue
+        }
+        let share = left.to_f64() / part.bytes.to_f64()
+        let end = part.text.floor_char_boundary((part.text.len().to_f64() * share).to_u64())
+        while end > 0 && part.text.byte(end) != 32 { end = part.text.floor_char_boundary(end - 1) }
+        text.push(part.text[0..end])
+        break
+    }
+    .Some(text)
+}
+
+/// The service has finished with a reply. One that it never began is not known here.
+priv fn Core.finish_reply(mut c: Core, name: str, how: LiveEnding) -> Vec<Output> {
+    let .Some(at) = c.live.find(name) else { return [] }
+    if c.live.replies[at].seen.finished { return [] }
+    c.live.replies[at].seen.finished = true
+    let (finish, why): (Finish, str) = match how {
+        .Whole => (.Whole, ""),
+        .CutByPerson => (.Person, ""),
+        .CutByApp => (.App, ""),
+        .CutByService { why } => (.Service, why.clone()),
+        .Failed { why, .. } => (.Failed, why.clone()),
+    }
+    let (ms, text) = (c.live.replies[at].sound(), c.live.replies[at].text())
+    c.live.facts.push(.LiveReplyFinished { live: c.live.entry, reply: name.clone(), how: finish, why, ms, text })
+    match finish {
+        // The message that a person began to talk may have been damaged.
+        .Person => c.hush_reply(at, .Person),
+        .App => c.hush_reply(at, .App),
+        .Whole | .Service => {
+            c.heard_all(at)
+            []
+        }
+        .Failed => [],
+    }
+}
+
+/// Notes that the reply was heard, if it was: the service has finished, and no sound is left.
+priv fn Core.heard_all(mut c: Core, at: u64) -> bool {
+    let reply = c.live.replies[at]
+    if !reply.seen.finished || reply.seen.over || reply.hush.is_some() || reply.seen.ms < reply.sound() { return false }
+    let fact: Event = .LiveReplyHeard { live: c.live.entry, reply: reply.name.clone(), ms: reply.seen.ms }
+    c.live.replies[at].seen.over = true
+    c.live.facts.push(fact)
+    true
+}
+
+fn Core.played(mut c: Core, name: str, ms: u64) -> Vec<Output> {
+    let .Some(at) = c.live.find(name) else { return [] }
+    if c.live.replies[at].seen.over { return [] }
+    // The host can't have played more than there is.
+    let most = c.live.replies[at].sound()
+    let now = if ms > most { most } else { ms }
+    if now > c.live.replies[at].seen.ms { c.live.replies[at].seen.ms = now }
+    if c.live.replies[at].hush.is_some() { return [] }
+    if !c.heard_all(at) { c.note_played(at) }
+    if c.state is .Talking { c.live_on() } else { [] }
+}
+
+/// Notes now and then how much was heard. While the log is behind, it gets one note and not many.
+priv fn Core.note_played(mut c: Core, at: u64) {
+    let now = c.live.replies[at].seen.ms
+    let noted = c.live.replies[at].logged.ms
+    if c.state is .Saving { mark: .LivePlaying { reply, ms }, .. } && reply == c.live.replies[at].entry { noted = ms }
+    if now < noted + NOTE_MS { return }
+    let name = c.live.replies[at].name.clone()
+    for i in 0..c.live.facts.len() {
+        if c.live.facts[i] is .LiveReplyPlaying { reply, .. } && reply == name {
+            c.live.facts[i] = .LiveReplyPlaying { live: c.live.entry, reply: name, ms: now }
+            return
+        }
+    }
+    c.live.facts.push(.LiveReplyPlaying { live: c.live.entry, reply: name, ms: now })
+}
+
+/// Stops the sound of every reply that is not over, without waiting for the log.
+priv fn Core.hush(mut c: Core, by: Interrupter) -> Vec<Output> {
+    let outputs: Vec<Output> = []
+    for at in 0..c.live.replies.len() { outputs.append_move(c.hush_reply(at, by)) }
+    outputs
+}
+
+priv fn Core.hush_reply(mut c: Core, at: u64, by: Interrupter) -> Vec<Output> {
+    let .Some(on) = c.live.link else { return [] }
+    if c.live.replies[at].seen.over || c.live.replies[at].hush.is_some() { return [] }
+    let request = c.next_request()
+    c.live.replies[at].hush = .Some(Hush { request, by })
+    [.Ask { id: request, request: .StopSound { on, reply: c.live.replies[at].name.clone() } }]
+}
+
+/// The reply that this request told the host to stop.
+fn Live.silenced(l: Live, id: RequestId) -> Option<u64> {
+    for at in 0..l.replies.len() { if l.replies[at].hush is .Some(hush) && hush.request == id { return .Some(at) } }
+    .None
+}
+
+/// The sound has stopped after `ms`, or none if the host can't say.
+fn Core.sound_stopped(mut c: Core, id: RequestId, ms: Option<u64>) -> Vec<Output> {
+    let (.Some(at), .Some(on)) = (c.live.silenced(id), c.live.link) else { return [] }
+    let .Some(hush) = move std.mem.replace(mut c.live.replies[at].hush, .None) else { return [] }
+    let exact = false
+    if ms is .Some(ms) {
+        exact = ms >= c.live.replies[at].seen.ms && ms <= c.live.replies[at].sound()
+        let most = c.live.replies[at].sound()
+        let now = if ms > most { most } else { ms }
+        if now > c.live.replies[at].seen.ms { c.live.replies[at].seen.ms = now }
+    }
+    // The sound may have run out just before it was stopped.
+    let outputs: Vec<Output> = []
+    if !c.heard_all(at) {
+        c.cut_reply(at, hush.by, exact)
+        outputs.append_move(c.shorten(at, on))
+    }
+    if c.state is .Talking { outputs.append_move(c.live_on()) }
+    outputs
+}
+
+/// Notes that the rest of this reply will not be heard.
+priv fn Core.cut_reply(mut c: Core, at: u64, by: Interrupter, exact: bool) {
+    let reply = c.live.replies[at]
+    let fact: Event = .LiveReplyInterrupted {
+        live: c.live.entry, reply: reply.name.clone(), by, ms: reply.seen.ms, exact, approximate_text: reply.heard_text(),
+    }
+    c.live.replies[at].hush = .None
+    c.live.replies[at].seen.over = true
+    c.live.facts.push(fact)
+}
+
+/// Tells the service how much of each item was heard, so that the model does not take the rest as said.
+priv fn Core.shorten(mut c: Core, at: u64, on: RequestId) -> Vec<Output> {
+    let cuts: Vec<(str, u64)> = []
+    let left = c.live.replies[at].seen.ms * SOUND_MS
+    for part in c.live.replies[at].parts {
+        if left < part.bytes { cuts.push((part.item.clone(), left / SOUND_MS)) }
+        left = if left < part.bytes { 0 } else { left - part.bytes }
+    }
+    let outputs: Vec<Output> = []
+    for (item, ms) in cuts {
+        let id = c.next_request()
+        outputs.push(.Ask { id, request: .SendLive { on, message: shorten_request("$SHORTEN${id.run}_${id.n}", item, ms) } })
+    }
+    outputs
+}
+
+/// The app says "stop now". The host is told first, and the service after it.
+fn Core.interrupt(mut c: Core) -> Vec<Output> {
+    if !c.live.told || c.live.end.is_some() { return tell(.Refused { why: .NoLive }) }
+    // A reply that waits for this one to end is not wanted either.
+    if c.live.ask is .Owed { open } { c.live.ask = if open { .Sent { begun: false } } else { .None } }
+    let outputs = c.hush(.App)
+    let .Some(on) = c.live.link else { return outputs }
+    let under_way: Vec<str> = []
+    for reply in c.live.replies { if !reply.seen.finished && reply.hush is .Some(Hush { by: .App, .. }) { under_way.push(reply.name.clone()) } }
+    for name in under_way { outputs.push(.Ask { id: c.next_request(), request: .SendLive { on, message: cancel_request(name) } }) }
     outputs
 }

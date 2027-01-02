@@ -5,6 +5,8 @@ namespace brainshard
 /// The most sound that one message can hold, in bytes: an hour of it, the longest that a session lasts. More
 /// than that is damage, and adding it up could overflow.
 priv const MAX_SOUND: u64 = 172_800_000
+/// How many bytes of sound make a millisecond: 24,000 samples a second, of two bytes each.
+priv const SOUND_MS: u64 = 48
 /// The same hour in milliseconds.
 priv const MAX_HEARD_MS: u64 = 3_600_000
 /// The longest time that a usage report can give, in seconds. It is a day, far more than a session lasts.
@@ -287,6 +289,29 @@ priv fn reply_request(name: str) -> str {
     w.begin_object()
     w.field_str("type", "response.create")
     w.field_str("event_id", name)
+    w.end_object()
+    w.finish()
+}
+
+/// Stops reply `reply`, if it is not finished. If it is, the service says that there is nothing to cancel.
+priv fn cancel_request(reply: str) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("type", "response.cancel")
+    w.field_str("response_id", reply)
+    w.end_object()
+    w.finish()
+}
+
+/// Tells the service that only the first `ms` of this item was heard. An error about it gives `name`.
+priv fn shorten_request(name: str, item: str, ms: u64) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("type", "conversation.item.truncate")
+    w.field_str("event_id", name)
+    w.field_str("item_id", item)
+    w.field("content_index", 0u64)
+    w.field("audio_end_ms", ms)
     w.end_object()
     w.finish()
 }

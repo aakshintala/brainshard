@@ -242,7 +242,7 @@ fn Session.answer(mut s: Session, mut done: Done) -> bool {
             s.tell_core(.Failed { id, why: "there is no policy here" }, mut done)
         }
         // No step opens a live session, so none of these comes either.
-        .AskLive { .. } | .Connect { .. } | .SendLive { .. } | .CloseLive { .. } => {
+        .AskLive { .. } | .Connect { .. } | .SendLive { .. } | .StopSound { .. } | .CloseLive { .. } => {
             s.tell_core(.Failed { id, why: "there is no live service here" }, mut done)
         }
     }
@@ -339,6 +339,7 @@ fn shown_request(request: brainshard.Request) -> str {
         .AskLive { question, model } => "ask the policy about entry $question: a live session with $model",
         .Connect { model, first } => "connect to $model: $first",
         .SendLive { message, .. } => "send on the connection: $message",
+        .StopSound { reply, .. } => "stop the sound of reply $reply",
         .CloseLive { .. } => "close the connection",
     }
 }
@@ -395,6 +396,8 @@ fn shown_event(event: brainshard.Event) -> str {
         }
         // No step opens a live session.
         .LiveReady { .. } | .LiveUsage { .. } | .LiveRefused { .. } | .LiveUnreadable { .. } | .LiveClosed { .. } => "$event",
+        .LiveReplyBegan { .. } | .LiveReplyFinished { .. } | .LiveReplyPlaying { .. } => "$event",
+        .LiveReplyHeard { .. } | .LiveReplyInterrupted { .. } => "$event",
     }
 }
 
