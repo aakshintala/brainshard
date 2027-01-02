@@ -1,0 +1,9 @@
+Package {
+    name: "native"
+    version: "0.0.0"
+    deps: [Dep { name: "brainshard", source: .Path { path: "../core" }, caps: [] }]
+    caps: []
+    ffi: Ffi {
+        symbols: ["brainshard_new", "brainshard_step", "brainshard_bytes", "brainshard_output", "brainshard_free"]
+    }
+}

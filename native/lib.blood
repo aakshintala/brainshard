@@ -1,0 +1,81 @@
+/// The C library: text conversations behind five exported functions. `brainshard.h` documents them.
+/// It holds no behaviour of its own: each function turns what it was given into an input of the core.
+namespace native
+
+/// What `brainshard_step` and `brainshard_bytes` return. 0 is not here: Blood returns it for a caught fault.
+priv const OK: u32 = 1
+priv const BAD_INPUT: u32 = 2
+priv const NO_CONVERSATION: u32 = 3
+
+pub struct Conversation {
+    /// None while it takes a step, and for good once a step had a fault.
+    priv core: Option<brainshard.Core>,
+    /// What the last step led to, as the caller reads it.
+    priv output: std.bytes.Bytes,
+}
+
+@export("brainshard_new")
+pub fn open_conversation(run: u64, model: [u8], reasons: bool) -> u64 {
+    let name = try { std.text.from_utf8_slice(model)? } catch { _ => return 0 }
+    let core = brainshard.Core.new(run, brainshard.Model { name, reasons })
+    let output = std.bytes.Bytes.new()
+    output.push_str("[]")
+    match std.hot.try_box_new_shared<Conversation>(Conversation { core: .Some(core), output }) {
+        .Ok(handle) => handle,
+        .Err(_) => 0,
+    }
+}
+
+@export("brainshard_step")
+pub fn step(conversation: u64, input: [u8]) -> u32 {
+    let input = try { std.json.decode_bytes<In>(input)? } catch { _ => return BAD_INPUT }
+    give(conversation, core_input(move input))
+}
+
+@export("brainshard_bytes")
+pub fn bytes(conversation: u64, run: u64, n: u64, bytes: [u8]) -> u32 {
+    give(conversation, .Bytes { id: brainshard.RequestId { run, n }, bytes: bytes.to_vec() })
+}
+
+@export("brainshard_output")
+pub fn output(conversation: u64, mut out: [u8]) -> u64 {
+    std.hot.try_with_box_mut<Conversation, u64>(conversation) { c =>
+        let len = c.output.len()
+        if len <= out.len() { for i in 0..len { out[i] = c.output.view_of()[i] } }
+        len
+    } ?? 0
+}
+
+@export("brainshard_free")
+pub fn free(conversation: u64) -> u32 {
+    if std.hot.try_box_drop<Conversation>(conversation) { OK } else { NO_CONVERSATION }
+}
+
+/// The core is out of its box while it takes a step. So a fault loses this core and nothing else, nobody can use what it
+/// left half done, and the box can still be freed.
+priv fn give(conversation: u64, move input: brainshard.Input) -> u32 {
+    let .Some(core) = take_core(conversation) else { return NO_CONVERSATION }
+    let list: Vec<Out> = []
+    let outputs = core.step(move input)
+    for output in move outputs {
+        let .Some(out) = wire_output(move output) else {
+            assert false
+            return NO_CONVERSATION
+        }
+        list.push(move out)
+    }
+    let text = std.json.encode(list)
+    let .Some(c) = std.hot.try_box_take<Conversation>(conversation) else { return NO_CONVERSATION }
+    c.core = .Some(move core)
+    c.output.push_str(text)
+    if std.hot.try_box_put<Conversation>(conversation, move c).is_none() { OK } else { NO_CONVERSATION }
+}
+
+/// Take the core for one step. Its old output is gone from then on.
+priv fn take_core(conversation: u64) -> Option<brainshard.Core> {
+    let .Some(c) = std.hot.try_box_take<Conversation>(conversation) else { return .None }
+    let core = c.core.take()
+    c.output.clear()
+    if std.hot.try_box_put<Conversation>(conversation, move c).is_some() { return .None }
+    core
+}

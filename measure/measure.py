@@ -20,9 +20,9 @@ def main():
     with tempfile.TemporaryDirectory(prefix="brainshard-measure-") as tmp:
         tmp = Path(tmp)
         binary = tmp / "host"
-        library = tmp / "core.a"
+        library = tmp / "libbrainshard.so"
         run("blood", "build", "measure.main", "--release", "-o", str(binary))
-        run("blood", "build", "measure", "--emit", "staticlib", "--release", "-o", str(library))
+        run("blood", "build", "native", "--emit", "cdylib", "--release", "-o", str(library))
         values = {}
         for line in run(str(binary)).splitlines():
             key, value = line.split()
@@ -45,7 +45,7 @@ def main():
         print(f"Request longest core step                {values['longest_fetch_ns'] / 1e6:.2f} ms")
         print(f"Restore 30,000 entries (host + core)     {values['restore_ns'] / 1e6:.2f} ms")
         print(f"Retained allocations beyond log          {values['retained_bytes'] / 1048576:.2f} MiB")
-        print(f"Native static library with wrapper       {library.stat().st_size / 1024:.1f} KiB")
+        print(f"Whole native library                     {library.stat().st_size / 1024:.1f} KiB")
         print(f"Cold test build, excluding test run      {compile_ms:.1f} ms")
         print(f"Core test / product lines                {counts['test']} / {counts['product']}")
 

@@ -1,0 +1,130 @@
+/// What crosses the C boundary as JSON: the part of the core's door that a text conversation uses.
+/// "The C interface, as built" in `docs/design.md` describes it for a caller.
+namespace native
+
+/// The core's `RequestId`. An answer repeats the one that came with the request.
+@derive(Copy, std.Json)
+priv struct Id { run: u64, n: u64 }
+
+/// One input. The bytes of a reply are not here: they can be cut inside a character, so they have a
+/// function of their own.
+@derive(std.Json)
+@std.Json(tag: "kind", rename_all: "snake_case", deny_unknown_fields)
+priv enum In {
+    Open,
+    Start { instructions: str, functions: Vec<brainshard.Function> = [] },
+    Message { text: str },
+    Lines { id: Id, lines: Vec<str> },
+    Saved { id: Id },
+    Status { id: Id, status: u64 },
+    End { id: Id },
+    Result { id: Id, output: str },
+    Failed { id: Id, why: str },
+}
+
+/// One request or event. Only requests have an `id`.
+@derive(std.Json)
+@std.Json(tag: "kind", rename_all: "snake_case")
+priv enum Out {
+    Read { id: Id, from: u64 },
+    Save { id: Id, entry: u64, line: str },
+    Fetch { id: Id, entries: Vec<u64> },
+    Send { id: Id, path: str, body: str },
+    Run { id: Id, name: str, arguments: str },
+    NeedsInstructions,
+    Opened { items: Vec<Item>, functions: Vec<brainshard.Function> },
+    MessageSaved { entry: u64 },
+    MessageFailed { why: str },
+    Text { text: str },
+    TurnEnded { turn: u64, how: brainshard.Ending, why: str },
+    StartFailed { why: str },
+    FunctionRefused { name: str, why: str },
+    OpenFailed { why: str },
+    LogRefused { entry: u64, why: str },
+    Refused { why: Refusal },
+}
+
+@derive(Copy, std.Json)
+priv struct Item { entry: u64, kind: ItemKind, bytes: u64 }
+
+@derive(Copy, std.Json)
+@std.Json(rename_all: "snake_case")
+priv enum ItemKind { Instructions, Message, Reply, FunctionResult }
+
+@derive(Copy, std.Json)
+@std.Json(rename_all: "snake_case")
+priv enum Refusal { Busy, NotOpen, AlreadyOpen, NeedsInstructions }
+
+priv fn core_id(id: Id) -> brainshard.RequestId { brainshard.RequestId { run: id.run, n: id.n } }
+
+priv fn core_input(move input: In) -> brainshard.Input {
+    match move input {
+        .Open => .Open,
+        .Start { instructions, functions } => .Start { instructions, functions },
+        .Message { text } => .Message { text },
+        .Lines { id, lines } => .Lines { id: core_id(id), lines },
+        .Saved { id } => .Saved { id: core_id(id) },
+        .Status { id, status } => .Status { id: core_id(id), status },
+        .End { id } => .End { id: core_id(id) },
+        .Result { id, output } => .Result { id: core_id(id), output },
+        .Failed { id, why } => .Failed { id: core_id(id), why },
+    }
+}
+
+/// None for what no input here leads to: a policy can't be given, and there is no live session or single call.
+priv fn wire_output(move output: brainshard.Output) -> Option<Out> {
+    match move output {
+        .Ask { id, request } => wire_request(Id { run: id.run, n: id.n }, move request),
+        .Tell { event } => wire_event(move event),
+    }
+}
+
+priv fn wire_request(id: Id, move request: brainshard.Request) -> Option<Out> {
+    match move request {
+        .Read { from } => .Some(.Read { id, from }),
+        .Save { entry, line } => .Some(.Save { id, entry, line }),
+        .Fetch { entries } => .Some(.Fetch { id, entries }),
+        .Send { path, body } => .Some(.Send { id, path, body }),
+        .Run { name, arguments } => .Some(.Run { id, name, arguments }),
+        .AskPolicy { .. } | .AskFunction { .. } | .AskLive { .. } | .Timer { .. } | .Clock | .SendMedia { .. } | .Get { .. }
+        | .Connect { .. } | .Reconnect { .. } | .SendLive { .. } | .StopSound { .. } | .CloseLive { .. } => .None,
+    }
+}
+
+priv fn wire_event(move event: brainshard.Event) -> Option<Out> {
+    match move event {
+        .NeedsInstructions => .Some(.NeedsInstructions),
+        .Opened { items, functions } => {
+            let list: Vec<Item> = []
+            for item in items {
+                let kind: ItemKind = match item.kind {
+                    .Instructions => .Instructions,
+                    .Message => .Message,
+                    .Reply => .Reply,
+                    .FunctionResult => .FunctionResult,
+                }
+                list.push(Item { entry: item.entry, kind, bytes: item.bytes })
+            }
+            .Some(.Opened { items: list, functions })
+        }
+        .MessageSaved { entry } => .Some(.MessageSaved { entry }),
+        .MessageFailed { why } => .Some(.MessageFailed { why }),
+        .Text { text } => .Some(.Text { text }),
+        .TurnEnded { turn, how, why } => .Some(.TurnEnded { turn, how, why }),
+        .StartFailed { why } => .Some(.StartFailed { why }),
+        .FunctionRefused { name, why } => .Some(.FunctionRefused { name, why }),
+        .OpenFailed { why } => .Some(.OpenFailed { why }),
+        .LogRefused { entry, why } => .Some(.LogRefused { entry, why }),
+        .Refused { why } => {
+            let why: Refusal = match why {
+                .Busy => .Busy,
+                .NotOpen => .NotOpen,
+                .AlreadyOpen => .AlreadyOpen,
+                .NeedsInstructions => .NeedsInstructions,
+                .NoLive => return .None,
+            }
+            .Some(.Refused { why })
+        }
+        _ => .None,
+    }
+}

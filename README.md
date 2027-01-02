@@ -15,6 +15,8 @@ blood check
 blood test
 ```
 
+To call it from C or another language, build the native library. [The C interface](docs/design.md#the-c-interface-as-built) says how, and what it can do so far. `python3 native/boundary/run.py` tests it.
+
 ## Licence
 
 [MIT](LICENSE)

@@ -3,5 +3,5 @@ Package {
     entry: "measure.main"
     deps: [Dep { name: "brainshard", source: .Path { path: "../core" }, caps: [] }]
     caps: [.Stdio]
-    ffi: Ffi { symbols: ["measure_live_bytes", "measure_core"], common: Link { c_sources: ["memory.c"] } }
+    ffi: Ffi { symbols: ["measure_live_bytes"], common: Link { c_sources: ["memory.c"] } }
 }

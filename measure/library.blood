@@ -1,9 +1,0 @@
-/// Root all of the core's step paths in a native library for a size measurement.
-namespace measure
-
-@export("measure_core")
-pub fn core_size(input: u64) -> u64 {
-    let core = brainshard.Core.new(input, brainshard.Model { name: "m" })
-    let outputs = core.step(.Open)
-    outputs.len()
-}
