@@ -1,0 +1,75 @@
+/// A synthetic host for measuring the real core. The clock stays outside the core.
+namespace measure
+
+extern service Memory { fn live() -> u64 = "measure_live_bytes" }
+
+fn log() -> Vec<str> {
+    let lines: Vec<str> = [r#"{"kind":"format","id":1,"version":1}"#, r#"{"kind":"instructions","id":2,"text":"Be brief."}"#]
+    let text = ""
+    for _ in 0..64 { text.push("abcdefgh") }
+    for n in 0..7499 {
+        let id = 3 + n * 4
+        lines.push("{\"kind\":\"message\",\"id\":$id,\"text\":\"$text\"}")
+        lines.push("{\"kind\":\"model_call\",\"id\":${id + 1},\"turn\":$id,\"model\":\"m\"}")
+        lines.push("{\"kind\":\"reply\",\"id\":${id + 2},\"call\":${id + 1},\"model\":\"m\",\"output\":[{\"type\":\"message\",\"id\":\"x\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok\"}]}]}")
+        lines.push("{\"kind\":\"turn_ended\",\"id\":${id + 3},\"turn\":$id,\"how\":\"done\"}")
+    }
+    lines.push("{\"kind\":\"message\",\"id\":29999,\"text\":\"$text\"}")
+    lines.push(r#"{"kind":"turn_ended","id":30000,"turn":29999,"how":"failed"}"#)
+    lines
+}
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host, Memory } {
+    let lines = log()
+    assert lines.len() == 30000
+    let base = Memory.live()
+    let c = brainshard.Core.new(1, brainshard.Model { name: "m" })
+    let out = c.step(.Open)
+    let start = std.perf.now_ns()
+    while true {
+        let .Ask { id, request: .Read { from } } = out[0] else { break }
+        let end = std.num.min(from - 1 + 64, lines.len())
+        let page = lines.slice(from - 1, end)
+        out = c.step(.Lines { id, lines: move page })
+    }
+    let restored = std.perf.now_ns() - start
+    assert out[0] is .Tell { event: .Opened { .. } }
+    out = []
+    let live = Memory.live() - base
+    out = c.step(.Message { text: "next" })
+    let .Ask { id, request: .Save { line, .. } } = out[0] else { assert false; return }
+    lines.push(line.clone())
+    let start = std.perf.now_ns()
+    let before = std.perf.now_ns()
+    out = c.step(.Saved { id })
+    let longest = std.perf.now_ns() - before
+    while true {
+        let ask: Option<brainshard.Output> = .None
+        for o in out { if o is .Ask { .. } { ask = .Some(o.clone()) } }
+        let .Some(.Ask { id, request }) = move ask else { assert false; return }
+        match request {
+            .Fetch { entries } => {
+                let page: Vec<str> = []
+                for entry in entries { page.push(lines[entry - 1].clone()) }
+                let before = std.perf.now_ns()
+                out = c.step(.Lines { id, lines: move page })
+                longest = std.num.max(longest, std.perf.now_ns() - before)
+            }
+            .Save { .. } => {
+                let before = std.perf.now_ns()
+                out = c.step(.Saved { id })
+                longest = std.num.max(longest, std.perf.now_ns() - before)
+            }
+            .Send { body, .. } => {
+                assert body.len() > 3800000
+                assert body.contains("next")
+                break
+            }
+            _ => { assert false; return }
+        }
+    }
+    let total = std.perf.now_ns() - start
+    std.sys.Stdio.write_out(std.bytes.of_str("restore_ns $restored\nrequest_ns $total\nlongest_fetch_ns $longest\nretained_bytes $live\n"))?
+    }
+}

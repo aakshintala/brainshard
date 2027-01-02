@@ -358,6 +358,29 @@ For scale, at about four characters a token, a million tokens of conversation is
 | How often that session then used the history rightly, in two conversations told five times each | None set | As plain text 6 of 10, or 4 if naming the person's first request in place of the app's earlier one counts as wrong; as text with an opening 10 of 10, as items of their own kind 10 of 10 |
 | The longest a live conversation holds up the program it is in | None set | One call into the core took at most 0.16 ms in Python, 3.5 ms in Node and 5.0 ms in Chrome |
 
+**Real core, first native figures.** On Linux x86-64 with Blood 0.0.30, two consecutive runs gave:
+
+| Figure | First | Second |
+|---|---:|---:|
+| Build a request, total including host page copies | 21.88 ms | 23.26 ms |
+| Longest core step while building it | 0.31 ms | 0.32 ms |
+| Restore 30,000 entries including host page copies | 15.80 ms | 17.17 ms |
+| Retained allocations beyond the host's log | 0.39 MiB | 0.39 MiB |
+| Native static archive with measurement export and runtime | 1,611 KiB | 1,611 KiB |
+| Cold test build, excluding test execution | 1,183 ms | 1,138 ms |
+| Test lines / product lines | 862 / 769 | 862 / 769 |
+
+Run `python3 measure/measure.py` from the repository root on Linux with glibc, Python 3, Blood and its native build tools. It builds an optimized synthetic host and archive, then compiles and runs the core tests in a fresh compiler database. The request comes from 30,000 synthetic log entries, including about 3.8 MB of message text; the host serves 64 lines per restore page and all requested entries per fetch. The total includes host copies, while the longest step times calls into the core, not the host. Retained memory is the change in glibc allocated and mapped heap after opening, with the host's log already in memory; it is an approximation, not peak request memory, and may include allocator or host overhead. The archive includes Blood's runtime and an export that roots `Core.step`, not just the core's code, and is not a distributable API. The test figure is Blood's profiled wall time minus its test-run phase: it includes compiler startup and setup, with object and verdict caches disabled. Counts include all lines, including comments and blank lines, in the core's Blood test and product files. These figures vary by machine and block nothing.
+
+To run the command on each merge in a separate workflow change, append these lines to the `check` job's `steps` in `.github/workflows/check.yml`:
+
+```yaml
+      - name: Measure core (informational)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        run: python3 measure/measure.py
+```
+
 The row about a game comes from [the game experiment](https://github.com/brainshards/brainshard/issues/7), with made-up models. That core kept its whole log in memory, which cost about 0.67 KB a decision. It also paused once for about 8 ms, probably while the list was being moved to grow.
 
 The browser figure, the size and the last row come from [the embedding experiment](https://github.com/brainshards/brainshard/issues/11), with made-up services. With a worker, the page's own thread was held for at most 0.4 ms at a time; without one, 7.7 ms. Two steps got slower as the log grew, and must not in the real core. Telling a new OpenAI session the history took 3.5 ms for 1,000 replies and 30 ms for 3,000. Restoring took 45 ms for 3,000.
