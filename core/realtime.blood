@@ -10,7 +10,16 @@ priv const MAX_HEARD_MS: u64 = 3_600_000
 /// The longest time that a usage report can give, in seconds. It is a day, far more than a session lasts.
 priv const MAX_USED_SECONDS: f64 = 86400.0
 
-/// What one message of a live session means. `reply` and `item` are the service's own ids. An item of a reply
+/// What reaches the host on the connection to the service.
+priv enum LiveInput {
+    /// One whole message. The host has put `{"audio_bytes":N}` in the place of any sound in it.
+    Message { bytes: Vec<u8> },
+    /// The connection is over, however that came about. `code` and `reason` are those of the WebSocket, which
+    /// has a code of its own for a connection that ended without one.
+    Closed { code: u64, reason: str },
+}
+
+/// What one input of a live session means. `reply` and `item` are the service's own ids. An item of a reply
 /// is one spoken part of it.
 @derive(Eq, Show)
 priv enum LiveHeard {
@@ -38,6 +47,9 @@ priv enum LiveHeard {
     Refused { what: LiveRefusal, code: str, request: Option<str>, why: str },
     /// The message is damaged. The session can go on.
     Unreadable { why: str },
+    /// The connection is over, and nothing more comes on it. A reply that has not ended never will, and its
+    /// usage is unknown.
+    Closed { code: u64, why: str },
 }
 
 @derive(Eq, Show)
@@ -77,8 +89,18 @@ priv enum LiveAmount {
     Time { ms: u64 },
 }
 
-/// Reads one whole message. The host has put `{"audio_bytes":N}` in the place of any sound in it.
-priv fn read_live(message: [u8]) -> LiveHeard {
+/// Says what an input means. No input can make it fail.
+priv fn read_live(input: LiveInput) -> LiveHeard {
+    match input {
+        .Message { bytes } => read_message(bytes.view_of()),
+        .Closed { code, reason } => .Closed {
+            code,
+            why: if reason.is_empty() { "the connection closed with code $code" } else { excerpt(reason) },
+        },
+    }
+}
+
+priv fn read_message(message: [u8]) -> LiveHeard {
     try { find_meaning(message)? } catch {
         bad => .Unreadable {
             why: "the service sent what can't be read: expected ${bad.expected} at byte ${bad.at} of ${excerpt(std.text.from_utf8_lossy(message))}",
