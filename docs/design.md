@@ -983,12 +983,56 @@ The bytes of a reply go through `brainshard_bytes` instead. They can be cut insi
 
 ### How it looks to a developer
 
-None of this is built yet, except the C interface above, and names can change until the rebuild.
+The Python package is built for conversations in text; the next section says what it does. The other languages are not. Names can change until the rebuild.
 
 - **Each language follows its own habits** for names, errors, waiting and declaring functions. What happens, and what the log holds, is the same in all of them.
 - **An agent gets its functions when it is made,** with its model, instructions and log. In Python: `Agent(model=..., instructions=..., functions=[find_order, refund], log=...)`. There is no way to add one to an agent that already exists, because the instructions and functions are saved together in one entry (see **Declaring, as built** under [Functions](#functions)).
 - **In Python, a plain function can go in the list.** Its name, docstring and type hints give the name, description and schema. A decorator, `@brainshard.function(safe_to_repeat=True)`, is needed only to set options. It marks the function and ties it to no agent.
 - **In Python, a turn that fails or ends as unknown raises,** with a separate error for each. An error raised inside a developer's function goes to the model as that call's result, and the library also shows it to the developer.
+
+### The Python package, as built
+
+`python/` is a package for conversations in text with functions, over the C interface. It uses only Python's standard library. A built wheel holds the native library, so whoever installs it needs neither Blood nor this repository. No wheel is published yet. Building one needs Blood, and pip fetches setuptools for it:
+
+```text
+python3 -m pip wheel --no-deps -w dist ./python
+python3 -m pip install dist/brainshard-*.whl
+```
+
+```python
+import brainshard
+
+def find_order(number: int):
+    """Finds an order by its number."""
+    return {"number": number, "state": "sent"}
+
+@brainshard.function(safe_to_repeat=True)
+def opening_hours(day: str):
+    """Says when the shop is open."""
+    return "9 to 5"
+
+with brainshard.Agent(model="...", instructions="Be brief.", functions=[find_order, opening_hours]) as agent:
+    print(agent.ask("Where is order 7?"))
+```
+
+The key comes from `OPENAI_API_KEY`, or from `service=brainshard.OpenAI(api_key=...)`, which also takes another `url` and a `timeout`. `service` can be any function that takes a path and a JSON body, and returns the HTTP status and the pieces of the reply as bytes. `on_text` gets the text while it streams. `ask` returns what the model says after its last function call.
+
+**The log** is a list, or anything with `append`, `len` and an index. `append` must return only when the line is safe, and raise only if the line is not in the log. Without `log=`, it is a new list that ends with the program. An agent made with a log that is not empty goes on from it, with the instructions that it holds, and must get functions with the same names. If the log stops in the middle of a turn, making the agent finishes that turn, and `agent.resumed` says how it ended.
+
+**The schema** comes from the type hints: `str`, `int`, `float`, `bool`, `None`, `list`, `dict`, `Literal` and unions of them. Any other hint raises `TypeError` when the agent is made, and so do `*args`, positional-only parameters, async functions and generators. A parameter without a hint can be anything, and one with a default is optional. `**kwargs` allows other arguments. A result that is not a `str` is given to the model as JSON.
+
+| What happens | What the developer sees |
+|---|---|
+| The turn failed | `TurnFailed`, a `TurnError`. `.text` is what the model had said, and `__cause__` is the log's or the service's own error, if there was one |
+| The turn ended as unknown: the request may have reached the model | `TurnUnknown`, also a `TurnError`, with the same two |
+| The message could not be saved | `NotSaved`. No turn began |
+| The log could not be opened or begun | `OpenFailed` |
+| A function raised | The turn goes on, and the model gets the error's type and message. `on_function_error(name, error)` is called. Without one, the error goes to the logger `brainshard` with its traceback |
+| A fault in the core | `Fault`. This agent is closed, and the others go on |
+
+All but the function's own error are kinds of `brainshard.Error`. A fault, an interrupt, or an error raised in `on_text` or `on_function_error` closes the agent. A new one with the same log goes on.
+
+**Limits so far.** Nothing is sent again after an error, and nothing limits the rounds of functions. Everything runs on the thread that calls `ask`, functions one after another; different agents can run on different threads. There is no store on disk and no support for a proxy. The wheel fits systems like the one that built it. Only Linux on x86-64 with Python 3.14 was tried.
 
 ## Proving it
 
@@ -1028,7 +1072,11 @@ Every line of test code has to pay for itself many times over.
 - **There are three kinds of harness, split by what they drive,** and they share case files where they can:
   1. *The core,* in a made-up world with its own clock, network, store and crashes. Most cases live here.
   2. *Each service connector:* recorded messages in, their meaning out, and damaged messages. For OpenAI's Realtime API it is `core/realtime_tests.blood`. It cuts one recorded message of each type at every byte and puts wrong bytes at every place. The recordings are in `core/recordings`: a talk with an interruption and three refusals, a talk whose connection was lost and replaced, and one image, which `core/single_tests.blood` uses. Each connection of a talk is a case of its own, and its recorded end is given to the connector like its messages. They are unchanged, and only those that a test uses are there. Tests may read files for this; the core itself may not.
-  3. *The finished library,* in C, in Python and in a web page: a few cases, to prove the wiring. C is built. `python3 native/boundary/run.py` builds the library and a small C program that calls it through `brainshard.h`, and runs the cases in `native/boundary`, three times: on one thread, with each call on a thread of its own, and many times over with the conversations of a case at the same time, each on its own thread. The last fails if no two calls overlapped. It needs Linux, Python 3 and a C compiler. No input is known that makes the core have a fault, so `faults.txt` runs against a build of a copy of the source in which one message has one. CI does not run this yet.
+  3. *The finished library,* in C, in Python and in a web page: a few cases, to prove the wiring. C and Python are built. `python3 native/boundary/run.py` builds the library and a small C program that calls it through `brainshard.h`, and runs the cases in `native/boundary`, three times: on one thread, with each call on a thread of its own, and many times over with the conversations of a case at the same time, each on its own thread. The last fails if no two calls overlapped. It needs Linux, Python 3 and a C compiler. No input is known that makes the core have a fault, so `faults.txt` runs against a build of a copy of the source in which one message has one.
+
+     `python3 python/tests/run.py` builds the wheel, installs it in a temporary directory and tests it there, with a made-up service and no key. It needs Blood and pip; `--no-build-isolation` makes it use the setuptools that is installed, without a download. The rows are not copies: `rows.py` reads cases that `drive/` saved in `core/saved_tests.blood` and conversations in `native/boundary/cases.txt`, and `ROWS` in `test_package.py` names the ones to run. Each must lead to the same texts, endings and log, and to the same requests where its source lists them. The few other tests are about what only Python has: hints, exceptions, interrupts and the HTTP sender, against a server on the same computer. A last one uses the faulty build: one agent has a fault while another is in its turn.
+
+     CI does not run either command yet.
 - **The harness does the multiplying.** The core's harness runs each case straight through, then again from every start of its log, as if the program had been killed there, and checks the rules each time: nothing is sent before its `model_call` is saved, or twice for one; each request holds what the log up to it leads to; every turn ends once; no function starts before its `function_run` is saved, or twice unless it is safe to repeat; each call has one result; a log that the core wrote opens again; and late, repeated or older answers change nothing. What a restart should do follows from the last entry, so a case does not say it. A case with functions says what each one returns and in which order. After a restart a safe function may run again and results may come in another order, so those logs are compared without their `function_run` entries and numbers. A case about the policy says what the policy answers. It is restarted from every start of its log with each answer, for an app with and without a policy; the harness works out how the turn must end, and does not compare the rest of the log. It also checks that each question is saved before it is asked, that a model call or a function has its saved yes, that the question about a function call names the right earlier call, that the limits reach the service and the host, that each allowed call has its usage, and that each turn has its ending in the log before the next message. A new check in the harness covers every case already written.
 - **Live sessions have their own harness for the core,** in `core/live_tests.blood`, because their connection stays open while other requests come and go. A case says what happens and lists what the host did, the events and the log. The harness checks that the opening and a yes are saved before the connection is asked for, and that nothing is sent on a closed one. It starts again from every start of each case's log, with the saves and answers after that failing in turn, and another session must then open and close. With functions, it also checks that none starts before its run is saved, that no call runs twice, and that each call in the log has exactly one result at the end, with one `live_handed` at most. The same result may still be sent more than once: the harness allows that only after the session was ready again on a new connection, and the explorations of recovery check that no reply has begun since it was last sent. Cases about going on after a lost connection cover it while nothing happens, during replies and while functions run, with failed saves, refusals and damaged messages. They too start again from every start of their logs. A table of logs says exactly what opening each of them does. The orders of playback, interruptions, function calls, news, saves, lost connections, restarts and crashes are explored too ("Model checking").
 - **Single calls have their own harness for the core too,** in `core/single_tests.blood`, because their inputs and their log are their own. A case says what the policy and the service do, and what fails or comes in while which request waits. The harness checks that `single_sending` is the last entry when the request is sent, after a saved yes if there is a policy. It opens every start of each case's log again: the request may then be sent only if that start holds no `single_sending`, no ending and no "no", and the log must end with one ending and a cost. The damaged replies are those of the core's table. For media, each reply in JSON is also cut at every byte and gets wrong bytes at every place. One image case is a recorded request and reply. The other replies of the media services are written by hand, in the shape of OpenAI's published description. A case of a job also lists the answers to each look and each collecting, and what comes in while the job is waited for. A start of its log that holds the job's id must go on with that job and never send the start again. For a start that was lost, a case also lists what the clock says and what each further start gets. The harness checks that every start is the same, and that a further one follows a `single_restart` in a log without the job's id or a `single_cancel`. Answers to a lookup are damaged like the others: only a whole one that lists no job leads to another start. "Model checking" below says which orders of events and crashes are explored.
