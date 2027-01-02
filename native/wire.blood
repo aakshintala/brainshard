@@ -4,6 +4,7 @@ namespace native
 
 /// The core's `RequestId`. An answer repeats the one that came with the request.
 @derive(Copy, std.Json)
+@std.Json(deny_unknown_fields)
 priv struct Id { run: u64, n: u64 }
 
 /// One input. The bytes of a reply are not here: they can be cut inside a character, so they have a

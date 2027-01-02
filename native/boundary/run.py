@@ -28,9 +28,9 @@ def check(source, cases, out):
     run("cc", "-Wall", "-Wextra", "-Werror", "-I", HERE.parent, "-I", out, HERE / "host.c", library,
         "-Wl,-rpath," + str(out), "-pthread", "-o", out / "host", cwd=out)
     results = []
-    for threads in [], ["threads"]:
-        ran = subprocess.run([out / "host", HERE / cases, *threads], text=True, capture_output=True, timeout=60)
-        label = cases + (", each call on its own thread" if threads else "")
+    for mode, how in ("one", ""), ("threads", ", each call on its own thread"), ("together", ", conversations at the same time"):
+        ran = subprocess.run([out / "host", HERE / cases, mode], text=True, capture_output=True, timeout=60)
+        label = cases + how
         results.append((f"{label}: {ran.stdout}{ran.stderr if ran.returncode else ''}".rstrip(), ran.returncode == 0))
     return results
 

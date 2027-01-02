@@ -1,7 +1,8 @@
 # Cases for host.c: "case NAME" begins one, and a line "= STATUS OUTPUT" is what the line before it has to lead to.
 # The other lines are calls, each on the conversation with that letter:
 #   new a RUN MODEL    step a JSON    bytes a RUN N BYTES    free a
-# %C3 is the byte C3.
+# %C3 is the byte C3. Conversations of one case also run at the same time, each in its own order, so what one leads to
+# can't depend on a line of another.
 
 case a turn with a function call, and a reply cut inside a character
 new a 7 m
@@ -139,6 +140,8 @@ step a {"kind":"message","text":"Too early"}
 step a {"kind":"open"}
 = ok [{"kind":"read","id":{"run":1,"n":1},"from":1}]
 step a {"kind":"opne"}
+= bad input [{"kind":"read","id":{"run":1,"n":1},"from":1}]
+step a {"kind":"lines","id":{"run":1,"n":1,"extra":1},"lines":[]}
 = bad input [{"kind":"read","id":{"run":1,"n":1},"from":1}]
 step a {"kind":"lines","id":{"run":1,"n":1},"lines":[]}
 = ok [{"kind":"needs_instructions"}]
