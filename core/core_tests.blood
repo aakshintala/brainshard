@@ -32,6 +32,17 @@ struct Plain {
     item: str,
 }
 
+/// What a function does when the host runs it for this call. The host answers the calls that run in the
+/// order of these rows.
+struct Work {
+    call: str,
+    output: str = "",
+    /// Why it fails, if it does.
+    fails: str = "",
+    /// The answer comes while the store still saves something. Otherwise it waits until nothing else does.
+    early: bool = false,
+}
+
 struct Case {
     name: str,
     model: Model = Model { name: "m" },
@@ -42,6 +53,8 @@ struct Case {
     steps: Vec<Step>,
     /// One for each request to the model.
     replies: Vec<Reply> = [],
+    /// One for each call that runs from any start of the log. Each call of a case has its own id.
+    works: Vec<Work> = [],
     plain: Vec<Plain> = [],
     /// Every request body, in order, for a case that is about them. The harness checks all bodies
     /// against the log.
@@ -125,7 +138,33 @@ fn cut_off_line(n: u64, turn: u64) -> str {
     "{\"kind\":\"turn_ended\",\"id\":$n,\"turn\":$turn,\"how\":\"unknown\",\"why\":\"$CUT_OFF\"}"
 }
 
-/// What a log holds for the model. A reply counts once its turn has ended as done.
+/// A function call in a line of the log.
+struct Called { id: str, name: str }
+
+/// What stands in `text` between `key` and the next quote, or "" without the key.
+fn quoted_after(text: str, key: str) -> str {
+    if !text.contains(key) { return "" }
+    let rest = after(text, key, 0)
+    rest[0..rest.find("\"") ?? rest.len()].clone()
+}
+
+fn calls_in(reply: str) -> Vec<Called> {
+    let calls: Vec<Called> = []
+    let rest = reply.clone()
+    while rest.contains("\"call_id\":\"") {
+        rest = after(rest, "\"call_id\":\"", 0)
+        calls.push(Called { id: rest[0..rest.find("\"") ?? 0].clone(), name: quoted_after(rest, "\"name\":\"") })
+    }
+    calls
+}
+
+/// The entries of this kind for a function call.
+fn entries_for(log: Vec<str>, kind: str, call: str) -> Vec<u64> {
+    [i + 1 for i in 0..log.len() if is_kind(log[i], kind) && log[i].contains("\"call_id\":\"$call\"")]
+}
+
+/// What a log holds for the model. A reply counts once its turn has ended as done, or once each of its
+/// function calls has a result. The results follow it in the order of the calls.
 fn items_of(log: Vec<str>) -> Vec<Item> {
     let items: Vec<Item> = []
     for i in 0..log.len() {
@@ -133,6 +172,15 @@ fn items_of(log: Vec<str>) -> Vec<Item> {
             .Instructions
         } else if is_kind(log[i], "message") {
             .Message
+        } else if is_kind(log[i], "reply") && !calls_in(log[i]).is_empty() {
+            let found: Vec<u64> = []
+            let calls = calls_in(log[i])
+            for call in calls { found.append_move(entries_for(log, "function_result", call.id)) }
+            if found.len() == calls.len() {
+                items.push(Item { entry: i + 1, kind: .Reply, bytes: log[i].len() })
+                for entry in found { items.push(Item { entry, kind: .FunctionResult, bytes: log[entry - 1].len() }) }
+            }
+            continue
         } else if is_kind(log[i], "reply") && i + 1 < log.len() && log[i + 1].ends_with(r#""how":"done"}"#) {
             .Reply
         } else {
@@ -150,14 +198,13 @@ fn after(line: str, key: str, less: u64) -> str {
 }
 
 /// The request that a log leads to: everything in it that counts, and nothing else.
-fn body_for(log: Vec<str>, model: Model, plain: Vec<Plain>) -> str {
+fn body_for(log: Vec<str>, model: Model, functions: Vec<Function>, plain: Vec<Plain>) -> str {
     let instructions = ""
     let input: Vec<str> = []
     for item in items_of(log) {
         let line = log[item.entry - 1].clone()
         match item.kind {
             .Instructions => {
-                // The model is not offered the functions yet.
                 let end = line.find(",\"functions\":") ?? line.len() - 1
                 instructions = after(line, "\"text\":", line.len() - end)
             }
@@ -167,10 +214,19 @@ fn body_for(log: Vec<str>, model: Model, plain: Vec<Plain>) -> str {
                 for other in plain { if line.contains(other.holds) { sent = other.item.clone() } }
                 input.push(sent)
             }
+            .FunctionResult => {
+                let call = quoted_after(line, "\"call_id\":\"")
+                input.push("{\"type\":\"function_call_output\",\"call_id\":\"$call\",\"output\":${after(line, "\"output\":", 1)}}")
+            }
         }
     }
+    let tools = [
+        "{\"type\":\"function\",\"name\":\"${f.name}\",\"description\":${std.json.encode(f.description)},\"parameters\":${f.schema},\"strict\":false}"
+        for f in functions
+    ]
+    let offered = if tools.is_empty() { "" } else { "\"tools\":[${std.text.join(tools, ",")}]," }
     let include = if model.reasons { "\"include\":[\"reasoning.encrypted_content\"]," } else { "" }
-    "{\"model\":\"${model.name}\",\"stream\":true,\"store\":false,$include\"instructions\":$instructions,\"input\":[${std.text.join(input, ",")}]}"
+    "{\"model\":\"${model.name}\",\"stream\":true,\"store\":false,$include\"instructions\":$instructions,$offered\"input\":[${std.text.join(input, ",")}]}"
 }
 
 /// A saved conversation whose one turn goes wrong, and then a turn that goes well.
@@ -257,7 +313,7 @@ fn bad_replies() -> Vec<BadReply> {
         BadReply {
             name: "a completed response that says nothing",
             reply: Reply { body: "data: {\"type\":\"response.completed\",\"response\":{\"output\":[]}}\n\n" },
-            why: "the reply holds no message",
+            why: "the reply holds no message and no function call",
         },
         BadReply {
             name: "a completed response whose text is missing",
@@ -274,11 +330,21 @@ fn bad_replies() -> Vec<BadReply> {
             why: "the reply holds content that was not asked for: dream",
         },
         BadReply {
-            name: "a function call, though no function was offered",
+            name: "a function call without the id that its result needs",
             reply: Reply {
-                body: "data: {\"type\":\"response.completed\",\"response\":{\"output\":[{\"type\":\"function_call\"}]}}\n\n",
+                body: "data: {\"type\":\"response.completed\",\"response\":{\"output\":[{\"type\":\"function_call\",\"name\":\"look\",\"arguments\":\"{}\",\"call_id\":\"\"}]}}\n\n",
             },
-            why: "the reply holds an item that was not asked for: function_call",
+            why: "the reply holds a function call without an id",
+        },
+        BadReply {
+            name: "two function calls with one id",
+            reply: asks([call("a", "look", "{}"), call("a", "look", "{}")]),
+            why: "the reply holds two function calls with one id",
+        },
+        BadReply {
+            name: "an item nobody knows",
+            reply: asks([r#"{"type":"dream"}"#]),
+            why: "the reply holds an item that was not asked for: dream",
         },
         BadReply {
             name: "a stream that ends too soon",
@@ -345,6 +411,8 @@ fn cases() -> Vec<Case> {
     for bad in bad_replies() { all.push(bad_reply_case(bad)) }
     all.append_move(function_cases())
     for bad in bad_functions() { all.push(bad_function_case(bad)) }
+    all.append_move(round_cases())
+    for one in arguments() { all.push(arguments_case(one)) }
     all
 }
 
@@ -367,12 +435,12 @@ fn function_cases() -> Vec<Case> {
     let log: Vec<str> = [FORMAT.clone(), brief]
     [
         Case {
-            name: "functions are declared, and the model is not offered them yet",
+            name: "functions are declared, and the model is offered them",
             functions: functions.clone(),
             steps: [open(), declare(spread), say("Hello")],
             replies: [hi()],
             sent: .Some([
-                r#"{"model":"m","stream":true,"store":false,"instructions":"Be brief.","input":[{"role":"user","content":"Hello"}]}"#,
+                "{\"model\":\"m\",\"stream\":true,\"store\":false,\"instructions\":\"Be brief.\",\"tools\":[{\"type\":\"function\",\"name\":\"look\",\"description\":\"Looks.\",\"parameters\":$FULL_SCHEMA,\"strict\":false},{\"type\":\"function\",\"name\":\"Send_mail-2\",\"description\":\"Says \\\"hi\\\".\\nOnce.\",\"parameters\":{ \"type\": \"object\", \"$$schema\": \"http://json-schema.org/draft-07/schema#\" },\"strict\":false},{\"type\":\"function\",\"name\":\"${"n".repeat(64)}\",\"description\":\"\",\"parameters\":$deepest,\"strict\":false}],\"input\":[{\"role\":\"user\",\"content\":\"Hello\"}]}",
             ]),
             events: join([.NeedsInstructions, .Opened { items: items_of(log), functions: functions.clone() }], turn_events(3)),
             log: join(log.clone(), turn_lines(3, "Hello")),
@@ -464,6 +532,271 @@ fn bad_function_case(bad: BadDeclaration) -> Case {
         ],
         log: [FORMAT, BRIEF],
     }
+}
+
+/// An item that calls a function.
+fn call(id: str, name: str, arguments: str) -> str {
+    "{\"type\":\"function_call\",\"id\":\"fc_$id\",\"call_id\":\"$id\",\"name\":\"$name\",\"arguments\":${std.json.encode(arguments)}}"
+}
+
+/// A reply of these items.
+fn asks(items: Vec<str>) -> Reply {
+    Reply { body: "data: {\"type\":\"response.completed\",\"response\":{\"output\":[${std.text.join(items, ",")}]}}\n\n" }
+}
+
+/// The entry of that reply, right after its model call.
+fn asked_line(n: u64, items: Vec<str>) -> str {
+    "{\"kind\":\"reply\",\"id\":$n,\"call\":${n - 1},\"model\":\"m\",\"output\":[${std.text.join(items, ",")}]}"
+}
+
+fn run_line(n: u64, reply: u64, call: str) -> str {
+    "{\"kind\":\"function_run\",\"id\":$n,\"reply\":$reply,\"call_id\":\"$call\"}"
+}
+
+/// A run after a crash cut off the one before it.
+fn rerun_line(n: u64, reply: u64, call: str) -> str {
+    "{\"kind\":\"function_run\",\"id\":$n,\"reply\":$reply,\"call_id\":\"$call\",\"earlier\":\"unknown\"}"
+}
+
+fn result_line(n: u64, reply: u64, call: str, how: str, output: str) -> str {
+    "{\"kind\":\"function_result\",\"id\":$n,\"reply\":$reply,\"call_id\":\"$call\",\"how\":\"$how\",\"output\":${std.json.encode(output)}}"
+}
+
+const TO: str = r#"{"type":"object","properties":{"to":{"type":"string"}},"required":["to"]}"#
+const TO_ANN: str = r#"{"to":"Ann"}"#
+const HIDDEN: str = "The result is unknown: the program stopped while the function ran. It may have done its work, or a part of it. It was not run again."
+const AGAIN: str = "The result of an earlier run is unknown: the program stopped while the function ran. It may have done its work, or a part of it. The function was run again, and this is the result of that run:\n"
+
+/// `look` can run twice, and `send` can't.
+fn tools() -> Vec<Function> {
+    [
+        Function { safe_to_repeat: true, ..look(r#"{"type":"object"}"#) },
+        Function { name: "send", description: "Sends.", schema: TO },
+    ]
+}
+
+/// The entry with the instructions and these functions.
+fn brief_with(functions: Vec<Function>) -> str {
+    if functions.is_empty() { return BRIEF.clone() }
+    let all = [
+        "{\"name\":\"${f.name}\",\"description\":${std.json.encode(f.description)},\"schema\":${f.schema},\"safe_to_repeat\":${f.safe_to_repeat}}"
+        for f in functions
+    ]
+    "{\"kind\":\"instructions\",\"id\":2,\"text\":\"Be brief.\",\"functions\":[${std.text.join(all, ",")}]}"
+}
+
+/// A turn whose first reply holds these items, and whose second is `hi()`. `log` is what comes between.
+fn round(name: str, functions: Vec<Function>, items: Vec<str>, works: Vec<Work>, log: Vec<str>) -> Case {
+    let before: Vec<str> = [FORMAT.clone(), brief_with(functions)]
+    let all = join(join(before.clone(), [HELLO.clone(), CALL.clone(), asked_line(5, items)]), log.clone())
+    let next = all.len()
+    Case {
+        name: name.clone(),
+        before: before.clone(),
+        functions: functions.clone(),
+        steps: [open(), say("Hello")],
+        replies: [asks(items), hi()],
+        works: works.clone(),
+        events: join([.Opened { items: items_of(before), functions: functions.clone() }], turn_events(3)),
+        log: join(all, end_lines(next, 3)),
+    }
+}
+
+/// What ends turn `turn` after entry `n`: a model call, the reply of `hi()`, and the end.
+fn end_lines(n: u64, turn: u64) -> Vec<str> {
+    [
+        "{\"kind\":\"model_call\",\"id\":${n + 1},\"turn\":$turn,\"model\":\"m\"}",
+        turn_lines(n, "")[2].clone(),
+        "{\"kind\":\"turn_ended\",\"id\":${n + 3},\"turn\":$turn,\"how\":\"done\"}",
+    ]
+}
+
+/// A turn that a failed save ends, and then one that goes well. `log` is what stands between the first
+/// reply and the next message.
+fn round_goes_wrong(name: str, fail_after: u64, items: Vec<str>, works: Vec<Work>, log: Vec<str>) -> Case {
+    let case = round(name, tools(), items, works, log)
+    let all = case.log.slice(0, case.log.len() - 3)
+    let next = all.len() + 1
+    case.steps = [open(), .FailAfter { n: fail_after }, say("Hello"), .FailNext, say("Again"), say("Again")]
+    case.events = join(
+        [
+            case.events[0].clone(), .MessageSaved { entry: 3 }, .TurnEnded { turn: 3, how: .Failed, why: "disk full" },
+            .MessageFailed { why: "disk full" },
+        ],
+        turn_events(next),
+    )
+    case.log = join(all, turn_lines(next, "Again"))
+    case
+}
+
+fn round_cases() -> Vec<Case> {
+    let first = call("a", "send", TO_ANN)
+    let second = call("b", "look", "{}")
+    let third = call("c", "send", TO_ANN)
+    let one = round(
+        "one call", tools(), [first.clone()], [Work { call: "a", output: "Sent \"it\".\n" }],
+        [run_line(6, 5, "a"), result_line(7, 5, "a", "done", "Sent \"it\".\n")],
+    )
+    let offered = r#""tools":[{"type":"function","name":"look","description":"Looks.","parameters":{"type":"object"},"strict":false},{"type":"function","name":"send","description":"Sends.","parameters":{"type":"object","properties":{"to":{"type":"string"}},"required":["to"]},"strict":false}]"#
+    one.sent = .Some([
+        "{\"model\":\"m\",\"stream\":true,\"store\":false,\"instructions\":\"Be brief.\",$offered,\"input\":[{\"role\":\"user\",\"content\":\"Hello\"}]}",
+        "{\"model\":\"m\",\"stream\":true,\"store\":false,\"instructions\":\"Be brief.\",$offered,\"input\":[{\"role\":\"user\",\"content\":\"Hello\"},{\"type\":\"function_call\",\"id\":\"fc_a\",\"call_id\":\"a\",\"name\":\"send\",\"arguments\":\"{\\\"to\\\":\\\"Ann\\\"}\"},{\"type\":\"function_call_output\",\"call_id\":\"a\",\"output\":\"Sent \\\"it\\\".\\n\"}]}",
+    ])
+
+    let rounds = round(
+        "three rounds, and the first also says something", tools(),
+        [r#"{"type":"message","content":[{"type":"output_text","text":"Wait"}]}"#.clone(), second.clone()],
+        [Work { call: "b", output: "B" }, Work { call: "a", output: "A" }, Work { call: "c", output: "C" }],
+        [
+            run_line(6, 5, "b"), result_line(7, 5, "b", "done", "B"),
+            r#"{"kind":"model_call","id":8,"turn":3,"model":"m"}"#.clone(),
+            asked_line(9, [first.clone()]), run_line(10, 9, "a"), result_line(11, 9, "a", "done", "A"),
+            r#"{"kind":"model_call","id":12,"turn":3,"model":"m"}"#.clone(),
+            asked_line(13, [third.clone()]), run_line(14, 13, "c"), result_line(15, 13, "c", "done", "C"),
+        ],
+    )
+    rounds.replies = [rounds.replies[0].clone(), asks([first.clone()]), asks([third.clone()]), hi()]
+
+    let crashed: Vec<str> = [
+        FORMAT.clone(), brief_with(tools()), HELLO.clone(), CALL.clone(),
+        asked_line(5, [first.clone(), second.clone()]), run_line(6, 5, "a"), run_line(7, 5, "b"),
+    ]
+    let other: Vec<str> = [
+        FORMAT.clone(), brief_with(tools()), HELLO.clone(),
+        r#"{"kind":"model_call","id":4,"turn":3,"model":"other"}"#.clone(),
+        "{\"kind\":\"reply\",\"id\":5,\"call\":4,\"model\":\"other\",\"output\":[{\"type\":\"reasoning\",\"id\":\"rs_1\",\"summary\":[],\"encrypted_content\":\"abc\"},$second]}",
+        run_line(6, 5, "b"), result_line(7, 5, "b", "done", "B"),
+    ]
+    [
+        one,
+        round(
+            "three calls side by side, whose results come in another order", tools(), [first.clone(), second.clone(), third.clone()],
+            [Work { call: "c", output: "C" }, Work { call: "a", output: "A" }, Work { call: "b", output: "B" }],
+            [
+                run_line(6, 5, "a"), run_line(7, 5, "b"), run_line(8, 5, "c"), result_line(9, 5, "c", "done", "C"),
+                result_line(10, 5, "a", "done", "A"), result_line(11, 5, "b", "done", "B"),
+            ],
+        ),
+        round(
+            "results that come while the store is saving", tools(), [first.clone(), second.clone(), third.clone()],
+            [
+                Work { call: "b", output: "B", early: true }, Work { call: "a", output: "A", early: true },
+                Work { call: "c", output: "C", early: true },
+            ],
+            [
+                run_line(6, 5, "a"), run_line(7, 5, "b"), run_line(8, 5, "c"), result_line(9, 5, "a", "done", "A"),
+                result_line(10, 5, "b", "done", "B"), result_line(11, 5, "c", "done", "C"),
+            ],
+        ),
+        rounds,
+        round(
+            "a function that is not there does not stop the others", tools(), [call("x", "dream", "{}"), first.clone()],
+            [Work { call: "a", output: "A" }],
+            [
+                run_line(6, 5, "a"), result_line(7, 5, "x", "refused", "The function did not run: there is no function dream"),
+                result_line(8, 5, "a", "done", "A"),
+            ],
+        ),
+        round(
+            "a call, though no function was declared", [], [call("x", "look", "{}")], [],
+            [result_line(6, 5, "x", "refused", "The function did not run: there is no function look")],
+        ),
+        round(
+            "a function that fails, or that the host can't run", tools(), [first.clone()], [Work { call: "a", fails: "no such host" }],
+            [run_line(6, 5, "a"), result_line(7, 5, "a", "failed", "The function failed: no such host")],
+        ),
+        round_goes_wrong(
+            "a run can't be saved, so the function does not start", 6, [first.clone(), third.clone()],
+            [Work { call: "a", output: "A" }, Work { call: "c", output: "C" }],
+            [
+                run_line(6, 5, "a"), result_line(7, 5, "c", "failed", "The function did not run: disk full"),
+                result_line(8, 5, "a", "done", "A"),
+            ],
+        ),
+        round_goes_wrong(
+            "a result can't be saved, and is saved before the next message", 6, [first.clone()], [Work { call: "a", output: "A" }],
+            [run_line(6, 5, "a"), result_line(7, 5, "a", "done", "A")],
+        ),
+        Case {
+            name: "a crash while two functions ran: only the one that is safe to repeat runs again",
+            before: crashed.clone(),
+            functions: tools(),
+            steps: [open()],
+            replies: [hi()],
+            works: [Work { call: "a", output: "A" }, Work { call: "b", output: "B" }],
+            events: [
+                .Opened { items: items_of(crashed), functions: tools() }, .Text { text: "Hi" },
+                .TurnEnded { turn: 3, how: .Done, why: "" },
+            ],
+            log: join(
+                join(crashed.clone(), [
+                    rerun_line(8, 5, "b"), result_line(9, 5, "a", "unknown", HIDDEN), result_line(10, 5, "b", "done", "${AGAIN}B"),
+                ]),
+                end_lines(10, 3),
+            ),
+        },
+        Case {
+            name: "a function call goes to another model unchanged, and the private reasoning does not",
+            before: other.clone(),
+            functions: tools(),
+            plain: [Plain { holds: "rs_1", item: second.clone() }],
+            steps: [open()],
+            replies: [hi()],
+            works: [Work { call: "b", output: "B" }],
+            events: [
+                .Opened { items: items_of(other), functions: tools() }, .Text { text: "Hi" },
+                .TurnEnded { turn: 3, how: .Done, why: "" },
+            ],
+            log: join(other.clone(), end_lines(7, 3)),
+        },
+    ]
+}
+
+/// A call to `look` with this schema. `why` says what is wrong with the arguments. If it is empty, the function runs.
+struct Arguments { schema: str, text: str, why: str = "" }
+
+/// The schema of an object whose property `a` has this schema.
+fn with_a(schema: str, text: str, why: str) -> Arguments {
+    Arguments { schema: "{\"type\":\"object\",\"properties\":{\"a\":$schema}}", text: text.clone(), why: why.clone() }
+}
+
+fn arguments() -> Vec<Arguments> {
+    [
+        Arguments {
+            schema: FULL_SCHEMA,
+            text: r#"{"city":"R\u00f6m","unit":1.0,"days":[1,-2.0,1e2,10.0e-1,0.0],"at":{"x":0.5,"ok":true,"more":{}},"pattern":null}"#,
+        },
+        with_a(r#"{"enum":["\u0043",1.50,null]}"#, r#"{"a":"C"}"#, ""),
+        with_a(r#"{"enum":["C",1.50,null]}"#, r#"{"a":15e-1}"#, ""),
+        with_a(r#"{"enum":["1",-1,false]}"#, r#"{"a":1}"#, "input.a: has to be one of [\"1\",-1,false]"),
+        with_a(r#"{"enum":[9007199254740993]}"#, r#"{"a":9007199254740992}"#, "input.a: has to be one of [9007199254740993]"),
+        with_a(r#"{"type":"integer"}"#, r#"{"a":1.5}"#, "input.a: the type has to be \"integer\""),
+        with_a(r#"{"type":"integer"}"#, r#"{"a":1e-99999999999999999999}"#, "input.a: the type has to be \"integer\""),
+        with_a(r#"{"type":"integer"}"#, r#"{"a":1e99999999999999999999}"#, ""),
+        with_a(r#"{"enum":[1e1000000000000001]}"#, r#"{"a":1e1000000000000002}"#, "input.a: has to be one of [1e1000000000000001]"),
+        with_a(r#"{"enum":[1e99999999999999999999]}"#, r#"{"a":0.10e100000000000000000000}"#, ""),
+        with_a(r#"{"enum":[-1e-99999999999999999999]}"#, r#"{"a":-10e-100000000000000000000}"#, ""),
+        with_a(r#"{"enum":[1e-100000000000000000000]}"#, r#"{"a":0.1e-99999999999999999999}"#, ""),
+        with_a(r#"{"type":["array","null"]}"#, r#"{"a":{}}"#, "input.a: the type has to be [\"array\",\"null\"]"),
+        with_a(r#"{"items":{"type":"string"}}"#, r#"{"a":["x",1]}"#, "input.a[]: the type has to be \"string\""),
+        with_a(r#"{"items":{"type":"string"},"required":["b"]}"#, r#"{"a":1}"#, ""),
+        with_a(r#"{"required":["b"]}"#, r#"{"a":{}}"#, "input.a.b: the property is missing"),
+        with_a("{}", r#"{"a":[{"b":1,"\u0062":2}]}"#, "input.a[].b: the property is there twice"),
+        Arguments { schema: FULL_SCHEMA, text: "{}", why: "input.city: the property is missing" },
+        Arguments { schema: FULL_SCHEMA, text: r#"{"city":"x","town":"y"}"#, why: "input.town: the schema has no such property" },
+        Arguments { schema: FULL_SCHEMA, text: "[]", why: "input: the type has to be \"object\"" },
+        Arguments { schema: FULL_SCHEMA, text: "", why: "the arguments can't be read: expected a JSON value at byte 0 of them" },
+        Arguments { schema: FULL_SCHEMA, text: "{} {}", why: "the arguments can't be read: expected the end of the input at byte 3 of them" },
+    ]
+}
+
+fn arguments_case(one: Arguments) -> Case {
+    let log: Vec<str> = if one.why.is_empty() {
+        [run_line(6, 5, "a"), result_line(7, 5, "a", "done", "A")]
+    } else {
+        [result_line(6, 5, "a", "refused", "The function did not run: ${one.why}")]
+    }
+    round("the arguments ${one.text} for ${one.schema}", [look(one.schema)], [call("a", "look", one.text)], [Work { call: "a", output: "A" }], log)
 }
 
 fn plain_cases() -> Vec<Case> {
@@ -633,7 +966,25 @@ fn plain_cases() -> Vec<Case> {
 struct Damaged { name: str, log: Vec<str>, entry: u64 }
 
 fn damaged() -> Vec<Damaged> {
+    let called: Vec<str> = [
+        FORMAT.clone(), brief_with(tools()), HELLO.clone(), CALL.clone(),
+        asked_line(5, [call("a", "send", TO_ANN), call("b", "look", "{}")]), run_line(6, 5, "a"),
+    ]
+    let settled = join(called.clone(), [result_line(7, 5, "a", "done", "A")])
     [
+        Damaged { name: "a run of a call nobody made", log: join(called.clone(), [run_line(7, 5, "x")]), entry: 7 },
+        Damaged { name: "a run for another reply", log: join(called.clone(), [run_line(7, 4, "b")]), entry: 7 },
+        Damaged { name: "an unsafe function that ran twice", log: join(called.clone(), [run_line(7, 5, "a")]), entry: 7 },
+        Damaged { name: "a first run that says it is a second one", log: join(called.clone(), [rerun_line(7, 5, "b")]), entry: 7 },
+        Damaged {
+            name: "a second run that does not say so",
+            log: join(called.clone(), [run_line(7, 5, "b"), run_line(8, 5, "b")]), entry: 8,
+        },
+        Damaged { name: "a run after the result", log: join(settled.clone(), [run_line(8, 5, "a")]), entry: 8 },
+        Damaged { name: "two results for a call", log: join(settled.clone(), [result_line(8, 5, "a", "done", "A")]), entry: 8 },
+        Damaged { name: "a model call before every result", log: join(settled.clone(), [r#"{"kind":"model_call","id":8,"turn":3,"model":"m"}"#.clone()]), entry: 8 },
+        Damaged { name: "a message before every result", log: join(settled.clone(), [r#"{"kind":"message","id":8,"text":"Hello"}"#.clone()]), entry: 8 },
+        Damaged { name: "a turn that ends before every result", log: join(settled.clone(), [r#"{"kind":"turn_ended","id":8,"turn":3,"how":"failed","why":"x"}"#.clone()]), entry: 8 },
         Damaged { name: "cut off", log: [FORMAT, BRIEF, r#"{"kind":"message","id":3,"te"#], entry: 3 },
         Damaged { name: "an empty line", log: [FORMAT, ""], entry: 2 },
         Damaged { name: "a newer format", log: [r#"{"kind":"format","id":1,"version":2}"#, BRIEF], entry: 1 },
@@ -654,6 +1005,8 @@ fn damaged() -> Vec<Damaged> {
     ]
 }
 
+struct Running { id: RequestId, call: str }
+
 /// The made-up host: a store that hands out `page` lines at a time, a service that plays back
 /// replies in pieces of `piece` bytes, and what the core told it.
 struct World {
@@ -667,7 +1020,15 @@ struct World {
     /// What the log led to at each of those requests.
     due: Vec<str> = [],
     model: Model,
+    functions: Vec<Function>,
     plain: Vec<Plain>,
+    works: Vec<Work>,
+    /// The functions that run now.
+    running: Vec<Running> = [],
+    /// Every call that has started, also before a restart.
+    started: Vec<str> = [],
+    /// The runs that have had their answer.
+    answered: Vec<RequestId> = [],
     asked: Option<Output> = .None,
     held: bool = false,
     /// How many requests go well before one fails.
@@ -678,15 +1039,20 @@ struct World {
     dead: bool = false,
     /// The last model call that was in the log at the start, or has been sent.
     called: u64,
+    /// The same for the last run of a function.
+    ran: u64,
     /// The turn under way, or 0.
     turn: u64 = 0,
     events: Vec<Event> = [],
 }
 
 /// A small page goes with the smallest pieces, so each reply is also cut at every byte.
-fn World.new(run: u64, page: u64, model: Model, plain: Vec<Plain>, move store: Vec<str>, move replies: Vec<Reply>) -> World {
+fn World.new(run: u64, page: u64, case: Case, move store: Vec<str>, move replies: Vec<Reply>) -> World {
     let piece = if page == 1 { 1u64 } else { 1000000 }
-    World { core: Core.new(run, model.clone()), run, page, piece, model: model.clone(), plain: plain.clone(), called: store.len(), store, replies }
+    World {
+        core: Core.new(run, case.model.clone()), run, page, piece, model: case.model.clone(), functions: case.functions.clone(),
+        plain: case.plain.clone(), works: case.works.clone(), called: store.len(), ran: store.len(), store, replies,
+    }
 }
 
 fn World.give(mut w: World, move input: Input) {
@@ -697,6 +1063,7 @@ fn World.give(mut w: World, move input: Input) {
 fn World.take(mut w: World, move outputs: Vec<Output>) {
     for output in move outputs {
         match move output {
+            .Ask { id, request: .Run { name, arguments } } => w.start(id, name, arguments),
             .Ask { id, request } => {
                 assert w.asked.is_none()
                 w.asked = .Some(.Ask { id, request })
@@ -723,10 +1090,63 @@ fn World.take(mut w: World, move outputs: Vec<Output>) {
     }
 }
 
+/// A function starts.
+fn World.start(mut w: World, id: RequestId, name: str, arguments: str) {
+    // Save first: the last entry is this run, and nothing has started for it.
+    let line = w.store[w.store.len() - 1].clone()
+    assert is_kind(line, "function_run")
+    assert w.store.len() > w.ran
+    w.ran = w.store.len()
+    let id_of_call = quoted_after(line, "\"call_id\":\"")
+    let made = false
+    for entry in w.store { if is_kind(entry, "reply") && entry.contains(call(id_of_call, name, arguments)) { made = true } }
+    assert made
+    // Only a function that is safe to repeat starts twice.
+    assert !w.started.contains(id_of_call) || is_safe(w.functions, name)
+    w.started.push(id_of_call.clone())
+    w.running.push(Running { id, call: id_of_call })
+}
+
+fn is_safe(functions: Vec<Function>, name: str) -> bool {
+    for function in functions { if function.name == name { return function.safe_to_repeat } }
+    false
+}
+
+/// Ends the next function that is due to, if one is.
+fn World.end_function(mut w: World) -> bool {
+    for work in w.works.clone() {
+        if w.asked.is_some() && !work.early { continue }
+        for at in 0..w.running.len() {
+            if w.running[at].call != work.call { continue }
+            let id = w.running[at].id
+            if w.asked.is_none() {
+                // The turn is still under way.
+                let refused = w.core.step(.Message { text: "Busy" })
+                assert refused.len() == 1 && refused[0] is .Tell { event: .Refused { why: .Busy } }
+            }
+            // An answer of another kind is not one.
+            assert w.core.step(.Saved { id }).is_empty()
+            assert w.core.step(.End { id }).is_empty()
+            w.running.try_remove(at)
+            w.give(if work.fails.is_empty() { .Result { id, output: work.output.clone() } } else { .Failed { id, why: work.fails.clone() } })
+            w.answered.push(id)
+            w.repeat_results()
+            return true
+        }
+    }
+    false
+}
+
+/// A function that has had its answer answers again.
+fn World.repeat_results(mut w: World) {
+    for id in w.answered.clone() { w.ignores_answers_to(id) }
+}
+
 /// Answers that name a request the core is not waiting for.
 fn World.ignores_answers_to(mut w: World, id: RequestId) {
     assert w.core.step(.Saved { id }).is_empty()
     assert w.core.step(.Failed { id, why: "late" }).is_empty()
+    assert w.core.step(.Result { id, output: "late" }).is_empty()
     assert w.core.step(.Lines { id, lines: [] }).is_empty()
     assert w.core.step(.Status { id, status: 500 }).is_empty()
     assert w.core.step(.Bytes { id, bytes: std.bytes.of_str(DELTA) }).is_empty()
@@ -740,13 +1160,19 @@ fn World.fails_now(mut w: World) -> bool {
 }
 
 fn World.answer_all(mut w: World) {
-    while !w.held && !w.dead && w.asked.is_some() { w.answer() }
+    while !w.held && !w.dead {
+        if w.end_function() { continue }
+        if w.asked.is_none() { return }
+        w.answer()
+    }
 }
 
 fn World.answer(mut w: World) {
     let .Some(.Ask { id, request }) = std.mem.replace(mut w.asked, .None) else { return }
     // An answer from before a restart has the same number, and the run before.
     w.ignores_answers_to(RequestId { run: w.run - 1, n: id.n })
+    w.repeat_results()
+    assert w.core.step(.Result { id, output: "not a function" }).is_empty()
     if w.fails_now() {
         w.give(.Failed { id, why: "disk full" })
     } else {
@@ -769,9 +1195,10 @@ fn World.answer(mut w: World) {
             .Send { path, body } => {
                 assert path == "/v1/responses"
                 w.sent.push(body)
-                w.due.push(body_for(w.store, w.model, w.plain))
+                w.due.push(body_for(w.store, w.model, w.functions, w.plain))
                 w.reply(id)
             }
+            .Run { .. } => {}
         }
     }
     w.ignores_answers_to(id)
@@ -827,13 +1254,28 @@ fn World.play(mut w: World, step: Step) {
     w.answer_all()
 }
 
-/// When the steps are over, every turn has ended, the service has played every reply, and each
-/// request held what the log led to.
+/// When the steps are over, every turn has ended, the service has played every reply, each request held
+/// what the log led to, and each function call has one result. A new core takes the log as it is.
 fn World.finish(w: World, label: str) needs { std.test.Asserts } {
     std.test.assert_eq("$label: a request is unanswered", w.asked.is_some(), false)
     std.test.assert_eq("$label: the turn left open", w.turn, 0)
     std.test.assert_eq("$label: request bodies", w.sent, w.due)
     std.test.assert_eq("$label: replies left", w.replies.len(), 0)
+    std.test.assert_eq("$label: functions still running", w.running.len(), 0)
+    for line in w.store {
+        if !is_kind(line, "reply") { continue }
+        for call in calls_in(line) {
+            std.test.assert_eq("$label: results of ${call.id}", entries_for(w.store, "function_result", call.id).len(), 1)
+        }
+    }
+    let new = Core.new(9, w.model.clone())
+    let outputs = new.step(.Open)
+    while !outputs.is_empty() && outputs[0] is .Ask { id, request: .Read { from } } {
+        outputs = new.step(.Lines { id, lines: w.store.slice(std.num.min(from - 1, w.store.len()), w.store.len()) })
+    }
+    std.test.assert_eq("$label: answers to a new core", outputs.len(), 1)
+    let opened: Option<Event> = if outputs[0] is .Tell { event } { .Some(event.clone()) } else { .None }
+    std.test.assert_eq("$label: opened again", opened, .Some(.Opened { items: items_of(w.store), functions: w.functions.clone() }))
 }
 
 /// The line with each entry number after `from` moved, so that `from` becomes `to`.
@@ -847,12 +1289,98 @@ fn moved(line: str, from: u64, to: u64, last: u64) -> str {
     out
 }
 
+fn has_functions(case: Case) -> bool {
+    for line in case.log { if is_kind(line, "function_run") || is_kind(line, "function_result") { return true } }
+    false
+}
+
+/// A log without what a crash can change when functions run: how often a safe one started, the order the
+/// results came in, and so the numbers. The results stand in the order of the calls.
+fn story(log: Vec<str>) -> Vec<str> {
+    let lines: Vec<str> = []
+    for line in log {
+        if is_kind(line, "function_run") || is_kind(line, "function_result") { continue }
+        lines.push(unnumbered(line))
+        if !is_kind(line, "reply") { continue }
+        for call in calls_in(line) {
+            for entry in entries_for(log, "function_result", call.id) { lines.push(unnumbered(log[entry - 1])) }
+        }
+    }
+    lines
+}
+
+fn unnumbered(line: str) -> str {
+    let out = line.clone()
+    for key in ["id", "turn", "call", "reply"] {
+        for n in 0..50 { out = out.replace("\"$key\":$n,", "\"$key\":_,") }
+    }
+    out
+}
+
+/// Events that name a turn by its place among the messages of this log.
+fn by_message(events: Vec<Event>, log: Vec<str>) -> Vec<Event> {
+    [
+        match event {
+            .MessageSaved { entry } => .MessageSaved { entry: messages_up_to(log, entry) },
+            .TurnEnded { turn, how, why } => .TurnEnded { turn: messages_up_to(log, turn), how, why: why.clone() },
+            _ => event.clone(),
+        }
+        for event in events
+    ]
+}
+
+fn messages_up_to(log: Vec<str>, entry: u64) -> u64 {
+    [line.len() for line in log.slice(0, entry) if is_kind(line, "message")].len()
+}
+
+/// The calls of the last reply that have no result yet.
+fn open_calls(log: Vec<str>) -> Vec<Called> {
+    let calls: Vec<Called> = []
+    for line in log { if is_kind(line, "reply") { calls = calls_in(line) } }
+    [Called { id: c.id.clone(), name: c.name.clone() } for c in calls if entries_for(log, "function_result", c.id).is_empty()]
+}
+
+/// Whether a function was running when the log stopped and can't run again.
+fn is_lost(case: Case, log: Vec<str>, call: Called) -> bool {
+    !entries_for(log, "function_run", call.id).is_empty() && !is_safe(case.functions, call.name)
+}
+
+/// The results that a new core adds to a log that stops here. The numbers don't count.
+fn missing_results(case: Case, log: Vec<str>) -> Vec<str> {
+    let lines: Vec<str> = []
+    for called in open_calls(log) {
+        if is_lost(case, log, called) {
+            lines.push(result_line(0, 0, called.id, "unknown", HIDDEN))
+            continue
+        }
+        for entry in entries_for(case.log, "function_result", called.id) {
+            if case.log[entry - 1].contains("\"how\":\"refused\"") { lines.push(case.log[entry - 1].clone()) }
+        }
+        for work in case.works {
+            if work.call != called.id || !entries_for(lines, "function_result", called.id).is_empty() { continue }
+            let note = if entries_for(log, "function_run", called.id).is_empty() { "" } else { AGAIN.clone() }
+            lines.push(if work.fails.is_empty() {
+                result_line(0, 0, called.id, "done", "$note${work.output}")
+            } else {
+                result_line(0, 0, called.id, "failed", "${note}The function failed: ${work.fails}")
+            })
+        }
+    }
+    lines
+}
+
+/// The first message after entry `n`, as a place in the log.
+fn next_message(log: Vec<str>, n: u64) -> u64 {
+    let at = n
+    while at < log.len() && !is_kind(log[at], "message") { at = at + 1 }
+    at
+}
+
 /// What the case expects from a new core once a crash at entry `n`, a model call, has cost the turn
 /// its reply: an unknown ending, and then the turns that follow it, under new numbers.
 fn after_lost_reply(case: Case, n: u64) -> (Vec<Event>, Vec<str>) {
     let turn = open_turn(case.log.slice(0, n))
-    let last = n
-    while last < case.log.len() && !is_kind(case.log[last], "message") { last = last + 1 }
+    let last = next_message(case.log, n)
     let log = case.log.slice(0, n)
     log.push(cut_off_line(n + 1, turn))
     for line in case.log.slice(last, case.log.len()) { log.push(moved(line, last, n + 1, case.log.len())) }
@@ -876,7 +1404,7 @@ fn after_lost_reply(case: Case, n: u64) -> (Vec<Event>, Vec<str>) {
 /// the rest of the case, and must do and say what the case expects.
 fn resume(case: Case, n: u64, page: u64) needs { std.test.Asserts } {
     let label = "${case.name}, resumed after entry $n"
-    let w = World.new(1, page, case.model, case.plain, case.before.clone(), case.replies.clone())
+    let w = World.new(1, page, case, case.before.clone(), case.replies.clone())
     w.dies_at = .Some(n)
     let next = 0u64
     while !w.dead {
@@ -887,8 +1415,18 @@ fn resume(case: Case, n: u64, page: u64) needs { std.test.Asserts } {
     std.test.assert_eq("$label: events before", w.events, case.events.slice(0, told))
 
     let lost = is_kind(case.log[n - 1], "model_call")
-    let replies = w.replies.slice(if lost { 1 } else { 0 }, w.replies.len())
-    let again = World.new(2, page, case.model, case.plain, w.store.clone(), move replies)
+    // A failed save had ended the turn, as the app knows but the log does not. The new core goes on with it.
+    let reopened = w.turn == 0 && is_kind(case.log[n - 1], "function_result")
+    // The rest of a turn that is cut off asks the model for nothing.
+    let skipped = if lost {
+        [line.len() for line in case.log.slice(n - 1, next_message(case.log, n)) if is_kind(line, "model_call")].len()
+    } else {
+        0
+    }
+    let replies = w.replies.slice(skipped, w.replies.len())
+    if reopened { replies = join([hi()], move replies) }
+    let again = World.new(2, page, case, w.store.clone(), move replies)
+    again.started = w.started.clone()
     again.held = true
     again.play(open())
     while again.asked is .Some(.Ask { request: .Read { .. }, .. }) { again.answer() }
@@ -900,8 +1438,10 @@ fn resume(case: Case, n: u64, page: u64) needs { std.test.Asserts } {
     again.held = false
     again.answer_all()
 
+    let functions = has_functions(case)
     let want: Vec<Event> = []
     let log = case.log.clone()
+    let changed = lost || reopened
     if n < 2 {
         // Only the format line was saved, so the app gives the instructions once more.
         want.push(.NeedsInstructions)
@@ -909,19 +1449,45 @@ fn resume(case: Case, n: u64, page: u64) needs { std.test.Asserts } {
     } else {
         want.push(.Opened { items: items_of(case.log.slice(0, n)), functions: case.functions.clone() })
         // Reading the log takes the place of the event that the crash swallowed, if the save had one.
-        if !lost && !is_kind(case.log[n - 1], "reply") { told = told + 1 }
+        let line = case.log[n - 1].clone()
+        if !lost && !is_kind(line, "reply") && !is_kind(line, "function_run") && !is_kind(line, "function_result") { told = told + 1 }
     }
     if lost {
         let (events, lines) = after_lost_reply(case, n)
-        want.append_move(events)
+        want.append_move(if functions { by_message(events, lines) } else { events })
         log = lines
+    } else if reopened {
+        let turn = open_turn(w.store)
+        want.append_move(by_message([.Text { text: "Hi" }, .TurnEnded { turn, how: .Done, why: "" }], w.store))
+        want.append_move(by_message(case.events.slice(told, case.events.len()), case.log))
+        log = join(join(w.store.clone(), missing_results(case, w.store)), end_lines(n, turn))
+        log.append_move(case.log.slice(next_message(case.log, n), case.log.len()))
+        // The message was not saved, so the app gives it again.
+        next = next - 1
     } else {
-        want.append_move(case.events.slice(told, case.events.len()))
+        let rest = case.events.slice(told, case.events.len())
+        want.append_move(if functions { by_message(rest, case.log) } else { rest })
+        // The result of a call that had begun to run says that a crash cut it off.
+        let results = missing_results(case, w.store)
+        for called in open_calls(w.store) {
+            if entries_for(w.store, "function_run", called.id).is_empty() { continue }
+            for entry in entries_for(case.log, "function_result", called.id) {
+                for at in entries_for(results, "function_result", called.id) {
+                    changed = true
+                    log[entry - 1] = results[at - 1].clone()
+                }
+            }
+        }
     }
     for step in case.steps.slice(next, case.steps.len()) { again.play(step) }
-    std.test.assert_eq("$label: events", again.events, want)
-    std.test.assert_eq("$label: log", again.store, log)
-    if !lost && case.sent is .Some(sent) {
+    if functions {
+        std.test.assert_eq("$label: events", by_message(again.events, again.store), want)
+        std.test.assert_eq("$label: log", story(again.store), story(log))
+    } else {
+        std.test.assert_eq("$label: events", again.events, want)
+        std.test.assert_eq("$label: log", again.store, log)
+    }
+    if !changed && case.sent is .Some(sent) {
         std.test.assert_eq("$label: sent", join(w.sent.clone(), again.sent.clone()), sent)
     }
     again.finish(label)
@@ -944,6 +1510,12 @@ fn restart(case: Case, n: u64, page: u64) needs { std.test.Asserts } {
         if is_kind(log[n - 1], "model_call") {
             log.push(cut_off_line(n + 1, turn))
             want.push(.TurnEnded { turn, how: .Unknown, why: CUT_OFF.clone() })
+        } else if !calls_in(log[n - 1]).is_empty() {
+            replies.push(hi())
+            log.append_move(missing_results(case, log))
+            log.append_move(end_lines(log.len(), turn))
+            want.push(.Text { text: "Hi" })
+            want.push(.TurnEnded { turn, how: .Done, why: "" })
         } else {
             if is_kind(log[n - 1], "message") {
                 replies.push(hi())
@@ -958,19 +1530,24 @@ fn restart(case: Case, n: u64, page: u64) needs { std.test.Asserts } {
     want.append_move(turn_events(entry))
     log.append_move(turn_lines(entry, "Again"))
 
-    let w = World.new(2, page, case.model, case.plain, case.log.slice(0, n), move replies)
+    let w = World.new(2, page, case, case.log.slice(0, n), move replies)
     w.play(open())
     if n < 2 { w.play(declare(case.functions)) }
     w.play(say("Again"))
-    std.test.assert_eq("$label: events", w.events, want)
-    std.test.assert_eq("$label: log", w.store, log)
+    if has_functions(case) {
+        std.test.assert_eq("$label: events", by_message(w.events, w.store), by_message(want, log))
+        std.test.assert_eq("$label: log", story(w.store), story(log))
+    } else {
+        std.test.assert_eq("$label: events", w.events, want)
+        std.test.assert_eq("$label: log", w.store, log)
+    }
     w.finish(label)
 }
 
 test "the core's cases, straight through and from every start of the log" {
     for case in cases() {
         for page in [1u64, 3] {
-            let w = World.new(1, page, case.model, case.plain, case.before.clone(), case.replies.clone())
+            let w = World.new(1, page, case, case.before.clone(), case.replies.clone())
             for step in case.steps { w.play(step) }
             std.test.assert_eq("${case.name}: events", w.events, case.events)
             std.test.assert_eq("${case.name}: log", w.store, case.log)
@@ -984,7 +1561,7 @@ test "the core's cases, straight through and from every start of the log" {
 
 test "a damaged log is refused, and nothing is written to it" {
     for case in damaged() {
-        let w = World.new(1, 2, Model { name: "m" }, [], case.log.clone(), [])
+        let w = World.new(1, 2, Case { name: case.name.clone(), steps: [], events: [], log: [] }, case.log.clone(), [])
         for step in [open(), say("Hello")] { w.play(step) }
         std.test.assert_eq("${case.name}: events", w.events.len(), 2)
         let blamed = if w.events[0] is .LogRefused { entry, .. } { entry } else { 0 }
