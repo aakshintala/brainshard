@@ -1,0 +1,669 @@
+/// The harness for a single call: a made-up host with a store, and the cases it runs. To add a case, add a row to
+/// `single_cases()`. The replies are those of `core_tests.blood`. See "Tests" in `docs/design.md`.
+namespace brainshard
+
+/// Something that happens while a request waits for its answer. `at` is "read", "save 3" for entry 3, "policy",
+/// "send" once the whole body has come and the end has not, or "idle" when no request waits.
+struct Act {
+    at: str,
+    /// What the host hands in at that moment. Without it, the request fails.
+    input: Option<SingleInput> = .None,
+}
+
+struct SingleCase {
+    name: str,
+    call: SingleCall = ONE_CALL,
+    policy: bool = false,
+    /// What the policy says, in order. After `.Wait` the next one comes later.
+    decisions: Vec<Decision> = [],
+    /// What the log holds before the case begins.
+    before: Vec<str> = [],
+    /// None when nothing may be sent.
+    reply: Option<Reply> = .None,
+    /// Each happens once, in order.
+    acts: Vec<Act> = [],
+    /// The body of the request, for a case that is about it.
+    sent: str = "",
+    events: Vec<SingleEvent>,
+    /// The whole log at the end.
+    log: Vec<str>,
+}
+
+const ONE_CALL: SingleCall = SingleCall { name: "sum-1", model: "m", text: "Hello" }
+const ONE_CALL_LINE: str = r#"{"kind":"single_call","id":2,"call":{"name":"sum-1","model":"m","text":"Hello"}}"#
+const SENDING: str = r#"{"kind":"single_sending","id":3,"call":2}"#
+const SINGLE_DONE: str = r#"{"kind":"single_ended","id":4,"call":2,"how":"done","text":"Hi"}"#
+const SINGLE_QUESTION: str = r#"{"kind":"single_question","id":3,"call":2}"#
+const CANCELLED: str = "the app cancelled the call"
+const NEVER_SAVED: str = "the log was opened again before the ending was saved"
+const USD: Figures = Figures { price: .Some(Price { billionths: 2500, currency: "USD" }) }
+const USED: Figures = Figures { tokens: TOKENS }
+const BOTH: Figures = Figures { tokens: TOKENS, price: .Some(Price { billionths: 2500, currency: "USD" }) }
+const USED_JSON: str = r#"{"tokens":{"input":12,"output":5}}"#
+const USD_JSON: str = r#"{"price":{"billionths":2500,"currency":"USD"}}"#
+const BOTH_JSON: str = r#"{"tokens":{"input":12,"output":5},"price":{"billionths":2500,"currency":"USD"}}"#
+
+fn fails(at: str) -> Act { Act { at: at.clone() } }
+fn gives(at: str, input: SingleInput) -> Act { Act { at: at.clone(), input: .Some(input.clone()) } }
+
+/// The lines of a call without a policy that was sent.
+fn sent_lines(rest: Vec<str>) -> Vec<str> { join([FORMAT.clone(), ONE_CALL_LINE.clone(), SENDING.clone()], rest.clone()) }
+
+/// The lines of a call with a policy, and the answer to its question.
+fn asked_single(answer: str, rest: Vec<str>) -> Vec<str> {
+    join([FORMAT.clone(), ONE_CALL_LINE.clone(), SINGLE_QUESTION.clone(), "{\"kind\":\"policy_answer\",\"id\":4,\"question\":3,$answer}"], rest.clone())
+}
+
+fn ended_line(id: u64, how: str, why: str) -> str {
+    "{\"kind\":\"single_ended\",\"id\":$id,\"call\":2,\"how\":\"$how\",\"why\":${std.json.encode(why)}}"
+}
+
+/// `figures` is empty for a cost without any.
+fn cost_line(id: u64, basis: str, figures: str) -> str {
+    let rest = if figures.is_empty() { "" } else { ",\"figures\":$figures" }
+    "{\"kind\":\"single_cost\",\"id\":$id,\"call\":2,\"basis\":\"$basis\"$rest}"
+}
+
+/// The events of a new call, before `rest`.
+fn made(rest: Vec<SingleEvent>) -> Vec<SingleEvent> {
+    join([SingleEvent.NeedsCall, .Made { name: "sum-1" }], rest.clone())
+}
+fn opened(rest: Vec<SingleEvent>) -> Vec<SingleEvent> { join([SingleEvent.Opened { name: "sum-1" }], rest.clone()) }
+fn ends(how: SingleEnding, why: str) -> SingleEvent { .Ended { how, why: why.clone(), text: "", saved: true } }
+fn ends_unsaved(how: SingleEnding, why: str) -> SingleEvent { .Ended { how, why: why.clone(), text: "", saved: false } }
+fn says_hi() -> SingleEvent { .Ended { how: .Done, why: "", text: "Hi", saved: true } }
+fn streams(text: str) -> SingleEvent { .Text { text: text.clone() } }
+fn costs(basis: Basis) -> SingleEvent { .Cost { cost: Cost { basis }, saved: true } }
+fn costs_unsaved(basis: Basis) -> SingleEvent { .Cost { cost: Cost { basis }, saved: false } }
+fn figures(basis: Basis, all: Figures) -> SingleEvent { .Cost { cost: Cost { basis, figures: .Some(all.clone()) }, saved: true } }
+
+/// A reply that stays open after its first words.
+fn half() -> Reply { Reply { body: DELTA } }
+
+fn single_cases() -> Vec<SingleCase> {
+    let cases = ending_cases()
+    cases.append_move(single_policy_cases())
+    cases.append_move(cost_cases())
+    cases.append_move(save_cases())
+    cases.append_move(refusal_cases())
+    for bad in bad_replies() { cases.push(bad_single(bad)) }
+    cases
+}
+
+/// A reply that can't be used. The rows say "failed" for what ends a turn; here the three are told apart.
+fn bad_single(bad: BadReply) -> SingleCase {
+    // The service said that the reply is complete.
+    let lost: Vec<str> = [
+        "a completed response without its output", "a completed response that says nothing",
+        "a completed response whose text is missing", "a completed response with a kind of content nobody knows",
+        "a function call without the id that its result needs", "two function calls with one id", "an item nobody knows",
+    ]
+    let unknown: Vec<str> = [
+        "a message that is not JSON", "a message without a type", "a message nested too deep",
+        "a stream that ends too soon", "a connection lost in the last message", "no connection",
+    ]
+    let (how, word) = if lost.contains(bad.name) {
+        (SingleEnding.Lost, "lost")
+    } else if unknown.contains(bad.name) {
+        (SingleEnding.Unknown, "unknown")
+    } else {
+        (SingleEnding.Failed, "failed")
+    }
+    let events: Vec<SingleEvent> = []
+    if !bad.text.is_empty() { events.push(streams(bad.text)) }
+    events.push(ends(how, bad.why))
+    events.push(costs(.Unknown))
+    SingleCase {
+        name: bad.name.clone(), reply: .Some(bad.reply.clone()), events: made(events),
+        log: sent_lines([ended_line(4, word, bad.why), cost_line(5, "unknown", "")]),
+    }
+}
+
+fn ending_cases() -> Vec<SingleCase> {
+    [
+        SingleCase {
+            name: "a call that is done",
+            reply: .Some(used(hi())),
+            sent: r#"{"model":"m","stream":true,"store":false,"input":[{"role":"user","content":"Hello"}]}"#,
+            events: made([streams("Hi"), says_hi(), figures(.Given, USED)]),
+            log: sent_lines([SINGLE_DONE.clone(), cost_line(5, "given", USED_JSON)]),
+        },
+        SingleCase {
+            name: "a call with instructions",
+            call: SingleCall { instructions: "Be brief.", ..ONE_CALL.clone() },
+            reply: .Some(used(hi())),
+            sent: r#"{"model":"m","stream":true,"store":false,"instructions":"Be brief.","input":[{"role":"user","content":"Hello"}]}"#,
+            events: made([streams("Hi"), says_hi(), figures(.Given, USED)]),
+            log: [
+                FORMAT.clone(),
+                r#"{"kind":"single_call","id":2,"call":{"name":"sum-1","model":"m","instructions":"Be brief.","text":"Hello"}}"#,
+                SENDING.clone(), SINGLE_DONE.clone(), cost_line(5, "given", USED_JSON),
+            ],
+        },
+        SingleCase {
+            name: "a failed call that used tokens",
+            reply: .Some(used(Reply { body: "data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"message\":\"Oops\"}}}\n\n" })),
+            events: made([ends(.Failed, "the service failed: Oops"), figures(.Given, USED)]),
+            log: sent_lines([ended_line(4, "failed", "the service failed: Oops"), cost_line(5, "given", USED_JSON)]),
+        },
+        SingleCase {
+            name: "a reply that calls a function",
+            reply: .Some(used(asks([call("a", "look", "{}")]))),
+            events: made([ends(.Lost, "the reply calls a function, and none was offered"), figures(.Given, USED)]),
+            log: sent_lines([
+                ended_line(4, "lost", "the reply calls a function, and none was offered"), cost_line(5, "given", USED_JSON),
+            ]),
+        },
+        SingleCase {
+            name: "cancelled while the reply comes",
+            reply: .Some(half()),
+            acts: [gives("send", .Cancel)],
+            events: made([streams("Hal"), ends(.Cancelled, CANCELLED), costs(.Unknown)]),
+            log: sent_lines([ended_line(4, "cancelled", CANCELLED), cost_line(5, "unknown", "")]),
+        },
+        SingleCase {
+            name: "cancelled while its intent is saved",
+            acts: [gives("save 2", .Cancel)],
+            events: made([ends(.Cancelled, CANCELLED), costs(.Nothing)]),
+            log: [FORMAT.clone(), ONE_CALL_LINE.clone(), ended_line(3, "cancelled", CANCELLED), cost_line(4, "nothing", "")],
+        },
+        SingleCase {
+            name: "cancelled just before it is sent",
+            acts: [gives("save 3", .Cancel)],
+            events: made([ends(.Cancelled, CANCELLED), costs(.Nothing)]),
+            log: sent_lines([ended_line(4, "cancelled", CANCELLED), cost_line(5, "nothing", "")]),
+        },
+        SingleCase {
+            name: "a crash after it was sent",
+            before: sent_lines([]),
+            events: opened([ends(.Unknown, NEVER_SAVED), costs(.Unknown)]),
+            log: sent_lines([ended_line(4, "unknown", NEVER_SAVED), cost_line(5, "unknown", "")]),
+        },
+        SingleCase {
+            name: "a crash before it was sent",
+            before: [FORMAT.clone(), ONE_CALL_LINE.clone()],
+            reply: .Some(used(hi())),
+            events: opened([streams("Hi"), says_hi(), figures(.Given, USED)]),
+            log: sent_lines([SINGLE_DONE.clone(), cost_line(5, "given", USED_JSON)]),
+        },
+    ]
+}
+
+/// The policy's time limit ends the reply.
+fn timed(name: str, clock: Clock, why: str) -> SingleCase {
+    SingleCase {
+        name: name.clone(), policy: true, decisions: [.Yes { limit: LIMITS }], reply: .Some(Reply { clock, ..half() }),
+        events: made([streams("Hal"), ends(.Unknown, why), costs(.Unknown)]),
+        log: asked_single(r#""how":"yes","tokens":100,"seconds":30"#, [
+            r#"{"kind":"single_sending","id":5,"call":2}"#, ended_line(6, "unknown", why), cost_line(7, "unknown", ""),
+        ]),
+    }
+}
+
+fn single_policy_cases() -> Vec<SingleCase> {
+    let limited = r#""how":"yes","tokens":100,"seconds":30"#
+    let sending = r#"{"kind":"single_sending","id":5,"call":2}"#
+    let done = r#"{"kind":"single_ended","id":6,"call":2,"how":"done","text":"Hi"}"#
+    [
+        SingleCase {
+            name: "the policy says yes", policy: true, decisions: [yes()], reply: .Some(used(hi())),
+            events: made([streams("Hi"), says_hi(), figures(.Given, USED)]),
+            log: asked_single(r#""how":"yes""#, [sending.clone(), done.clone(), cost_line(7, "given", USED_JSON)]),
+        },
+        SingleCase {
+            name: "the policy says yes later, with limits", policy: true, decisions: [.Wait, .Wait, .Yes { limit: LIMITS }],
+            reply: .Some(used(hi())),
+            sent: r#"{"model":"m","stream":true,"store":false,"max_output_tokens":100,"input":[{"role":"user","content":"Hello"}]}"#,
+            events: made([streams("Hi"), says_hi(), figures(.Given, USED)]),
+            log: asked_single(limited, [sending.clone(), done.clone(), cost_line(7, "given", USED_JSON)]),
+        },
+        SingleCase {
+            name: "the policy says no", policy: true, decisions: [.No { why: "Too dear" }],
+            events: made([ends(.Failed, "Too dear"), costs(.Nothing)]),
+            log: asked_single(r#""how":"no","why":"Too dear""#, [ended_line(5, "failed", "Too dear"), cost_line(6, "nothing", "")]),
+        },
+        SingleCase {
+            name: "the policy says no later, and not why", policy: true, decisions: [.Wait, .No { why: "" }],
+            events: made([ends(.Failed, "the policy said no"), costs(.Nothing)]),
+            log: asked_single(r#""how":"no""#, [ended_line(5, "failed", "the policy said no"), cost_line(6, "nothing", "")]),
+        },
+        SingleCase {
+            name: "the policy can't be asked", policy: true, acts: [fails("policy")],
+            events: made([ends(.Failed, "the policy could not answer: disk full"), costs(.Nothing)]),
+            log: asked_single(r#""how":"no","why":"the policy could not answer: disk full""#, [
+                ended_line(5, "failed", "the policy could not answer: disk full"), cost_line(6, "nothing", ""),
+            ]),
+        },
+        SingleCase {
+            name: "cancelled while the policy waits", policy: true, decisions: [.Wait], acts: [gives("idle", .Cancel)],
+            events: made([ends(.Cancelled, CANCELLED), costs(.Nothing)]),
+            log: [
+                FORMAT.clone(), ONE_CALL_LINE.clone(), SINGLE_QUESTION.clone(), ended_line(4, "cancelled", CANCELLED),
+                cost_line(5, "nothing", ""),
+            ],
+        },
+        SingleCase {
+            name: "a question from before a restart is asked again, also by an app without a policy",
+            before: [FORMAT.clone(), ONE_CALL_LINE.clone(), SINGLE_QUESTION.clone()], decisions: [.No { why: "No" }],
+            events: opened([ends(.Failed, "No"), costs(.Nothing)]),
+            log: asked_single(r#""how":"no","why":"No""#, [ended_line(5, "failed", "No"), cost_line(6, "nothing", "")]),
+        },
+        timed("the time is up", .TimeUp, TIME_UP),
+        timed("the timer breaks", .Breaks, "the host could not keep the policy's time limit: no clock"),
+    ]
+}
+
+fn cost_cases() -> Vec<SingleCase> {
+    let guessed = SingleCall { estimate: .Some(USD), ..ONE_CALL.clone() }
+    let guess_line = r#"{"kind":"single_call","id":2,"call":{"name":"sum-1","model":"m","text":"Hello","estimate":{"price":{"billionths":2500,"currency":"USD"}}}}"#
+    [
+        SingleCase {
+            name: "the host knows the price before the end",
+            reply: .Some(used(hi())),
+            acts: [gives("save 4", .CostKnown { figures: USD })],
+            events: made([streams("Hi"), says_hi(), figures(.Given, BOTH)]),
+            log: sent_lines([SINGLE_DONE.clone(), cost_line(5, "given", BOTH_JSON)]),
+        },
+        SingleCase {
+            name: "the price comes late, and the tokens stay",
+            reply: .Some(used(hi())),
+            acts: [gives("idle", .CostKnown { figures: USD })],
+            events: made([streams("Hi"), says_hi(), figures(.Given, USED), figures(.Given, BOTH)]),
+            log: sent_lines([SINGLE_DONE.clone(), cost_line(5, "given", USED_JSON), cost_line(6, "given", BOTH_JSON)]),
+        },
+        SingleCase {
+            name: "the price comes while the cost is saved",
+            reply: .Some(used(hi())),
+            acts: [gives("save 5", .CostKnown { figures: USD })],
+            events: made([streams("Hi"), says_hi(), figures(.Given, USED), figures(.Given, BOTH)]),
+            log: sent_lines([SINGLE_DONE.clone(), cost_line(5, "given", USED_JSON), cost_line(6, "given", BOTH_JSON)]),
+        },
+        SingleCase {
+            name: "the price comes after a restart",
+            before: sent_lines([ended_line(4, "unknown", NEVER_SAVED), cost_line(5, "unknown", "")]),
+            acts: [gives("idle", .CostKnown { figures: USD })],
+            events: opened([ends(.Unknown, NEVER_SAVED), costs(.Unknown), figures(.Given, USD)]),
+            log: sent_lines([ended_line(4, "unknown", NEVER_SAVED), cost_line(5, "unknown", ""), cost_line(6, "given", USD_JSON)]),
+        },
+        SingleCase {
+            name: "an estimate stands until a figure comes",
+            call: guessed.clone(),
+            reply: .Some(hi()),
+            acts: [gives("idle", .CostKnown { figures: USED })],
+            events: made([streams("Hi"), says_hi(), figures(.Estimated, USD), figures(.Given, USED)]),
+            log: [
+                FORMAT.clone(), guess_line.clone(), SENDING.clone(), SINGLE_DONE.clone(), cost_line(5, "estimated", USD_JSON),
+                cost_line(6, "given", USED_JSON),
+            ],
+        },
+        SingleCase {
+            name: "an estimate after a crash",
+            before: [FORMAT.clone(), guess_line.clone(), SENDING.clone()],
+            events: opened([ends(.Unknown, NEVER_SAVED), figures(.Estimated, USD)]),
+            log: [
+                FORMAT.clone(), guess_line.clone(), SENDING.clone(), ended_line(4, "unknown", NEVER_SAVED),
+                cost_line(5, "estimated", USD_JSON),
+            ],
+        },
+        SingleCase {
+            name: "a reply that says nothing of its cost",
+            reply: .Some(hi()),
+            events: made([streams("Hi"), says_hi(), costs(.Unknown)]),
+            log: sent_lines([SINGLE_DONE.clone(), cost_line(5, "unknown", "")]),
+        },
+    ]
+}
+
+/// A save that fails before the call is sent.
+fn unsent(name: str, at: str, log: Vec<str>) -> SingleCase {
+    SingleCase {
+        name: name.clone(), policy: true, decisions: if at == "save 3" { [] } else { [.Yes { limit: LIMITS }] },
+        acts: [fails(at)], events: made([ends_unsaved(.Failed, "disk full"), costs_unsaved(.Nothing)]), log: log.clone(),
+    }
+}
+
+/// The call itself can't be saved, and the app makes it again.
+fn not_made(name: str, at: str, log: Vec<str>) -> SingleCase {
+    SingleCase {
+        name: name.clone(), acts: [fails(at), gives("idle", .Make { call: ONE_CALL })], reply: .Some(hi()),
+        events: [
+            .NeedsCall, .MakeFailed { why: "disk full" }, .Made { name: "sum-1" }, streams("Hi"), says_hi(), costs(.Unknown),
+        ],
+        log: log.clone(),
+    }
+}
+
+fn save_cases() -> Vec<SingleCase> {
+    let done = sent_lines([SINGLE_DONE.clone(), cost_line(5, "unknown", "")])
+    [
+        not_made("the format can't be saved", "save 1", done),
+        not_made("the intent can't be saved", "save 2", done),
+        unsent("the question can't be saved", "save 3", [FORMAT.clone(), ONE_CALL_LINE.clone()]),
+        unsent("the policy's answer can't be saved", "save 4", [FORMAT.clone(), ONE_CALL_LINE.clone(), SINGLE_QUESTION.clone()]),
+        unsent("the sending can't be saved", "save 5", asked_single(r#""how":"yes","tokens":100,"seconds":30"#, [])),
+        SingleCase {
+            name: "the ending can't be saved, and the cost comes later",
+            reply: .Some(used(hi())),
+            acts: [fails("save 4"), gives("idle", .CostKnown { figures: USD })],
+            events: made([
+                streams("Hi"), ends_unsaved(.Unknown, "the ending could not be saved: disk full"),
+                .Cost { cost: Cost { basis: .Given, figures: .Some(USED) }, saved: false },
+                ends(.Unknown, "the ending could not be saved: disk full"), figures(.Given, BOTH),
+            ]),
+            log: sent_lines([ended_line(4, "unknown", "the ending could not be saved: disk full"), cost_line(5, "given", BOTH_JSON)]),
+        },
+        SingleCase {
+            name: "the ending of a call that was not sent can't be saved",
+            acts: [gives("save 2", .Cancel), fails("save 3")],
+            events: made([ends_unsaved(.Cancelled, CANCELLED), costs_unsaved(.Nothing)]),
+            log: [FORMAT.clone(), ONE_CALL_LINE.clone()],
+        },
+        SingleCase {
+            name: "the cost can't be saved, and is saved with the price",
+            reply: .Some(used(hi())),
+            acts: [fails("save 5"), gives("idle", .CostKnown { figures: USD })],
+            events: made([
+                streams("Hi"), says_hi(), .Cost { cost: Cost { basis: .Given, figures: .Some(USED) }, saved: false },
+                figures(.Given, BOTH),
+            ]),
+            log: sent_lines([SINGLE_DONE.clone(), cost_line(5, "given", BOTH_JSON)]),
+        },
+        SingleCase {
+            name: "an unknown cost can't be saved",
+            reply: .Some(hi()),
+            acts: [fails("save 5")],
+            events: made([streams("Hi"), says_hi(), costs_unsaved(.Unknown)]),
+            log: sent_lines([SINGLE_DONE.clone()]),
+        },
+        SingleCase {
+            name: "the log can't be read at first",
+            before: sent_lines([SINGLE_DONE.clone(), cost_line(5, "unknown", "")]),
+            acts: [fails("read"), gives("idle", .Open)],
+            events: [.OpenFailed { why: "disk full" }, .Opened { name: "sum-1" }, says_hi(), costs(.Unknown)],
+            log: done.clone(),
+        },
+    ]
+}
+
+fn refusal_cases() -> Vec<SingleCase> {
+    [
+        SingleCase {
+            name: "what can't be used once the call is over",
+            reply: .Some(hi()),
+            acts: [
+                gives("idle", .Cancel), gives("idle", .Make { call: ONE_CALL }), gives("idle", .Open),
+                gives("idle", .CostKnown { figures: Figures {} }),
+            ],
+            events: made([
+                streams("Hi"), says_hi(), costs(.Unknown), .Refused { why: .TooLate }, .Refused { why: .AlreadyMade },
+                .Refused { why: .AlreadyOpen }, .Refused { why: .NoFigures },
+            ]),
+            log: sent_lines([SINGLE_DONE.clone(), cost_line(5, "unknown", "")]),
+        },
+        SingleCase {
+            name: "what can't be used while the log is read",
+            reply: .Some(hi()),
+            acts: [
+                gives("read", .Cancel), gives("read", .Make { call: ONE_CALL }), gives("read", .CostKnown { figures: USD }),
+                gives("save 3", .CostKnown { figures: USD }),
+            ],
+            events: [
+                .Refused { why: .NotOpen }, .Refused { why: .NotOpen }, .Refused { why: .NotOpen }, .NeedsCall,
+                .Made { name: "sum-1" }, .Refused { why: .NotSent }, streams("Hi"), says_hi(), costs(.Unknown),
+            ],
+            log: sent_lines([SINGLE_DONE.clone(), cost_line(5, "unknown", "")]),
+        },
+        SingleCase {
+            name: "a figure, after a restart, for what was cancelled just before it was sent",
+            before: sent_lines([ended_line(4, "cancelled", CANCELLED), cost_line(5, "nothing", "")]),
+            acts: [gives("idle", .CostKnown { figures: USD })],
+            events: opened([ends(.Cancelled, CANCELLED), costs(.Nothing), .Refused { why: .NotSent }]),
+            log: sent_lines([ended_line(4, "cancelled", CANCELLED), cost_line(5, "nothing", "")]),
+        },
+        SingleCase {
+            name: "a call without a name",
+            call: SingleCall { name: "", ..ONE_CALL.clone() },
+            acts: [gives("idle", .Cancel), gives("idle", .CostKnown { figures: USD })],
+            events: [.NeedsCall, .Refused { why: .NoName }, .Refused { why: .NoCall }, .Refused { why: .NoCall }],
+            log: [],
+        },
+    ]
+}
+
+/// The made-up host. A small page goes with the smallest pieces, so each reply is also cut at every byte.
+struct SingleWorld {
+    single: Single,
+    run: u64,
+    page: u64,
+    policy: bool,
+    call: SingleCall,
+    store: Vec<str>,
+    decisions: Vec<Decision>,
+    reply: Option<Reply>,
+    acts: Vec<Act>,
+    /// The bodies that were sent.
+    sent: Vec<str> = [],
+    asked: Option<(RequestId, Request)> = .None,
+    timer: Option<(RequestId, u64)> = .None,
+    /// The question that the policy has put off.
+    parked: Option<u64> = .None,
+    events: Vec<SingleEvent> = [],
+}
+
+/// Plays a case on this log until nothing is left to do.
+fn play_single(case: SingleCase, run: u64, page: u64, store: Vec<str>) -> SingleWorld needs { std.test.Asserts } {
+    let w = SingleWorld {
+        single: if case.policy { Single.with_policy(run) } else { Single.new(run) }, run, page, policy: case.policy,
+        call: case.call.clone(), store: store.clone(), decisions: case.decisions.clone(), reply: case.reply.clone(),
+        acts: case.acts.clone(),
+    }
+    w.give(.Open)
+    loop {
+        if w.asked.is_some() {
+            w.answer()
+        } else if w.acts.len() > 0 && w.acts[0].at == "idle" {
+            let _ = w.act("idle")
+        } else if w.parked is .Some(question) && !w.decisions.is_empty() {
+            w.decide(question)
+        } else {
+            return w
+        }
+    }
+}
+
+fn SingleWorld.give(mut w: SingleWorld, move input: SingleInput) needs { std.test.Asserts } {
+    let needs_call = false
+    for output in w.single.step(move input) {
+        match output {
+            .Ask { id, request: .Timer { seconds } } => {
+                assert w.timer.is_none()
+                w.timer = .Some((id, seconds))
+            }
+            .Ask { id, request } => {
+                assert w.asked.is_none()
+                w.asked = .Some((id, request.clone()))
+            }
+            .Tell { event } => {
+                if event is .NeedsCall { needs_call = true }
+                w.events.push(event.clone())
+            }
+        }
+    }
+    if needs_call { w.give(.Make { call: w.call.clone() }) }
+}
+
+/// Answers that name a request the call is not waiting for.
+fn SingleWorld.ignores(mut w: SingleWorld, id: RequestId) needs { std.test.Asserts } {
+    for input in [
+        SingleInput.Saved { id }, .Failed { id, why: "late" }, .Lines { id, lines: [] }, .Status { id, status: 500 },
+        .Bytes { id, bytes: std.bytes.of_str(DELTA) }, .End { id }, .TimeUp { id },
+    ] {
+        assert w.single.step(input.clone()).is_empty()
+    }
+}
+
+/// Hands in what the case has for this moment, and says whether the request then fails.
+fn SingleWorld.act(mut w: SingleWorld, at: str) -> bool needs { std.test.Asserts } {
+    while w.acts.len() > 0 && w.acts[0].at == at {
+        let .Some(Act { input: .Some(input), .. }) = w.acts.try_remove(0) else { return true }
+        w.give(input.clone())
+    }
+    false
+}
+
+fn SingleWorld.decide(mut w: SingleWorld, question: u64) needs { std.test.Asserts } {
+    let decision = w.decisions.try_remove(0) ?? Decision.Yes { limit: LIMITS }
+    assert w.single.step(.Decided { question: question + 1, decision: yes() }).is_empty()
+    w.parked = if decision is .Wait { .Some(question) } else { .None }
+    w.give(.Decided { question, decision: decision.clone() })
+    if !(decision is .Wait) { assert w.single.step(.Decided { question, decision: .No { why: "late" } }).is_empty() }
+}
+
+fn SingleWorld.answer(mut w: SingleWorld) needs { std.test.Asserts } {
+    let .Some((id, request)) = std.mem.replace(mut w.asked, .None) else { return }
+    // An answer from before a restart has the same number, and the run before.
+    w.ignores(RequestId { run: w.run - 1, n: id.n })
+    match request {
+        .Read { from } => if w.act("read") {
+            w.give(.Failed { id, why: "disk full" })
+        } else {
+            let first = std.num.min(from - 1, w.store.len())
+            w.give(.Lines { id, lines: w.store.slice(first, std.num.min(first + w.page, w.store.len())) })
+        },
+        .Save { entry, line } => {
+            assert entry == w.store.len() + 1
+            if w.act("save $entry") {
+                w.give(.Failed { id, why: "disk full" })
+            } else {
+                w.store.push(line.clone())
+                w.give(.Saved { id })
+            }
+        }
+        .AskPolicy { question, model } => {
+            // Save first: the question is the last entry.
+            assert question == w.store.len() && is_kind(w.store[question - 1], "single_question")
+            assert model == w.call.model
+            if w.act("policy") { w.give(.Failed { id, why: "disk full" }) } else { w.decide(question) }
+        }
+        .Send { path, body } => {
+            assert path == "/v1/responses"
+            w.sent.push(body.clone())
+            w.stream(id)
+        }
+        _ => { assert false }
+    }
+    w.ignores(id)
+}
+
+fn SingleWorld.stream(mut w: SingleWorld, id: RequestId) needs { std.test.Asserts } {
+    // Save first: the last entry says that the request is about to be sent, and with a policy a yes is before it.
+    let last = w.store.len() - 1
+    assert is_kind(w.store[last], "single_sending")
+    let allowed = is_kind(w.store[last - 1], "policy_answer")
+    assert allowed || !w.policy
+    if allowed { assert w.store[last - 1].contains("\"how\":\"yes\"") }
+    // The limits of that yes reach the host.
+    let seconds = if w.timer is .Some((_, seconds)) { "$seconds" } else { "" }
+    std.test.assert_eq("seconds", seconds, number_after(w.store[last - 1], "\"seconds\":"))
+    let .Some(reply) = w.reply.clone() else {
+        std.test.assert_eq("nothing may be sent", w.store, [])
+        return
+    }
+    if reply.status != 0 { w.give(.Status { id, status: reply.status }) }
+    let bytes = std.bytes.of_str(reply.body)
+    let piece = if w.page == 1 { 1u64 } else { 1000000 }
+    let at = 0u64
+    while at < bytes.len() {
+        let end = std.num.min(at + piece, bytes.len())
+        w.give(.Bytes { id, bytes: bytes.slice(at, end) })
+        at = end
+    }
+    let _ = w.act("send")
+    if w.timer is .Some((timer, _)) {
+        if reply.clock == .TimeUp { w.give(.TimeUp { id: timer }) }
+        if reply.clock == .Breaks { w.give(.Failed { id: timer, why: "no clock" }) }
+    }
+    if reply.status == 0 || reply.breaks { w.give(.Failed { id, why: "connection lost" }) } else { w.give(.End { id }) }
+    if w.timer is .Some((timer, _)) { w.ignores(timer) }
+}
+
+fn count(log: Vec<str>, kind: str) -> u64 {
+    let n = 0u64
+    for line in log { if is_kind(line, kind) { n = n + 1 } }
+    n
+}
+
+/// The program died when the log had its first `n` lines. It is opened again, and then once more.
+fn restart_single(case: SingleCase, n: u64, page: u64) needs { std.test.Asserts } {
+    let label = "${case.name}, from entry $n"
+    let start = case.log.slice(0, n)
+    let sending = count(start, "single_sending") == 1
+    let ended = count(start, "single_ended") == 1
+    let refused = false
+    for line in start { if is_kind(line, "policy_answer") && line.contains("\"how\":\"no\"") { refused = true } }
+    let again = SingleCase {
+        name: label.clone(), call: case.call.clone(), policy: case.policy, reply: .Some(hi()), events: [], log: [],
+    }
+    let w = play_single(again, 2, page, start)
+    std.test.assert_eq("$label: the start stays", w.store.slice(0, n), start)
+    let goes_on = !sending && !ended && !refused
+    std.test.assert_eq("$label: sent", w.sent.len(), if goes_on { 1u64 } else { 0 })
+    std.test.assert_eq("$label: endings", count(w.store, "single_ended"), 1)
+    if sending && !ended {
+        std.test.assert_eq("$label: the ending", w.store[n], ended_line(n + 1, "unknown", NEVER_SAVED))
+    }
+    assert is_kind(w.store[w.store.len() - 1], "single_cost")
+    let last = play_single(again, 3, page, w.store)
+    std.test.assert_eq("$label: opened once more", last.store, w.store)
+    assert last.sent.is_empty()
+}
+
+test "single calls, straight through and from every start of the log" {
+    for case in single_cases() {
+        for page in [1u64, 100] {
+            let w = play_single(case, 1, page, case.before)
+            std.test.assert_eq("${case.name}: events", w.events, case.events)
+            std.test.assert_eq("${case.name}: log", w.store, case.log)
+            std.test.assert_eq("${case.name}: sent", w.sent.len(), if case.reply.is_some() { 1u64 } else { 0 })
+            if !case.sent.is_empty() { std.test.assert_eq("${case.name}: body", w.sent, [case.sent.clone()]) }
+            assert w.acts.is_empty() && w.decisions.is_empty()
+            if case.call.name.is_empty() { continue }
+            for n in 0..=case.log.len() { restart_single(case, n, page) }
+        }
+    }
+}
+
+test "a damaged log of a single call is refused, and nothing is sent or written" {
+    let unsent: Vec<str> = [FORMAT.clone(), ONE_CALL_LINE.clone()]
+    let no = asked_single(r#""how":"no""#, [])
+    let free = join(unsent.clone(), [ended_line(3, "cancelled", CANCELLED), cost_line(4, "nothing", "")])
+    let over = sent_lines([SINGLE_DONE.clone(), cost_line(5, "unknown", "")])
+    let rows: Vec<(str, Vec<str>, str)> = [
+        ("not JSON", unsent.clone(), "{"),
+        ("a kind of a conversation", [FORMAT.clone()], BRIEF.clone()),
+        ("another version", [], r#"{"kind":"format","id":1,"version":2}"#),
+        ("a wrong id", unsent.clone(), r#"{"kind":"single_sending","id":4,"call":2}"#),
+        ("another entry than the call", unsent.clone(), r#"{"kind":"single_sending","id":3,"call":1}"#),
+        ("no format", [], r#"{"kind":"single_call","id":1,"call":{"name":"sum-1","model":"m","text":"Hello"}}"#),
+        ("a second call", unsent.clone(), r#"{"kind":"single_call","id":3,"call":{"name":"sum-2","model":"m","text":"Hello"}}"#),
+        ("sent after a no", no, r#"{"kind":"single_sending","id":5,"call":2}"#),
+        ("sent before the answer", [FORMAT.clone(), ONE_CALL_LINE.clone(), SINGLE_QUESTION.clone()], r#"{"kind":"single_sending","id":4,"call":2}"#),
+        ("sent twice", sent_lines([]), r#"{"kind":"single_sending","id":4,"call":2}"#),
+        ("an answer to no question", unsent.clone(), r#"{"kind":"policy_answer","id":3,"question":2,"how":"yes"}"#),
+        ("done and never sent", unsent.clone(), r#"{"kind":"single_ended","id":3,"call":2,"how":"done","text":"Hi"}"#),
+        ("a second ending", sent_lines([SINGLE_DONE.clone()]), ended_line(5, "failed", "no")),
+        ("a cost before the ending", sent_lines([]), cost_line(4, "unknown", "")),
+        ("a given cost without a figure", over, cost_line(6, "given", "")),
+        ("no cost for a call that was sent and done", sent_lines([SINGLE_DONE.clone()]), cost_line(5, "nothing", "")),
+        ("no cost for a call that was sent and failed", sent_lines([ended_line(4, "failed", "no")]), cost_line(5, "nothing", "")),
+        ("a figure for what was not sent", free, cost_line(5, "given", USED_JSON)),
+    ]
+    for (name, start, bad) in rows {
+        let log = join(start.clone(), [bad.clone()])
+        let w = play_single(SingleCase { name: name.clone(), reply: .Some(hi()), events: [], log: [] }, 1, 2, log)
+        let blamed = if w.events.len() == 1 && w.events[0] is .LogRefused { entry, .. } { entry } else { 0 }
+        std.test.assert_eq("$name: entry", blamed, log.len())
+        std.test.assert_eq("$name: log", w.store, log)
+        assert w.sent.is_empty()
+    }
+}

@@ -195,6 +195,17 @@ priv enum Heard {
     Failed { why: str },
 }
 
+/// What the service has said about the reply as a whole.
+@derive(Copy, Eq)
+priv enum StreamEnd {
+    /// Nothing yet.
+    Open,
+    /// It is complete, whether or not it can be used.
+    Completed,
+    /// It failed or was stopped early.
+    Stopped,
+}
+
 /// A reply as it arrives. The pieces can be cut anywhere, also inside a character.
 priv struct Incoming {
     status: u64 = 0,
@@ -208,6 +219,7 @@ priv struct Incoming {
     limit: Option<u64>,
     /// What the service said that the call used, if it did.
     tokens: Option<Tokens> = .None,
+    verdict: StreamEnd = .Open,
 }
 
 fn Incoming.new(limit: Option<u64>) -> Incoming {
@@ -281,6 +293,8 @@ priv fn Incoming.read_message(mut r: Incoming, data: [u8]) -> Heard fails { std.
     if kind == "response.completed" || kind == "response.incomplete" || kind == "response.failed" {
         r.tokens = tokens_of(message)
     }
+    if kind == "response.completed" { r.verdict = .Completed }
+    if kind == "error" || kind == "response.failed" || kind == "response.incomplete" { r.verdict = .Stopped }
     if kind == "error" { return .Failed { why: "the service failed: ${error_text(message)?}" } }
     if kind == "response.failed" {
         return .Failed { why: "the service failed: ${error_text(message.field("response")?)?}" }

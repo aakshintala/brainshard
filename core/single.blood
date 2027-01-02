@@ -1,0 +1,651 @@
+/// One call to one model, with no loop: text goes in, and text comes out. It has a log of its own. See
+/// "Single calls, as built" in `docs/design.md`.
+namespace brainshard
+
+/// What to ask of which model.
+@derive(Eq, Show, std.Json)
+pub struct SingleCall {
+    /// The app's own name for the call, which no other call of the account has.
+    pub name: str,
+    pub model: str,
+    @std.Json(omit_empty)
+    pub instructions: str = "",
+    pub text: str,
+    /// What the app thinks that the call will cost. It stands until somebody gives a figure.
+    @std.Json(omit_empty)
+    pub estimate: Option<Figures> = .None,
+}
+
+/// An amount of money, in billionths of one unit of `currency`, so that the price of one token is not lost.
+@derive(Eq, Show, std.Json)
+pub struct Price { pub billionths: u64, pub currency: str }
+
+/// What a call used or costs. At least one of them is there.
+@derive(Eq, Show, std.Json)
+pub struct Figures {
+    @std.Json(omit_empty)
+    pub tokens: Option<Tokens> = .None,
+    @std.Json(omit_empty)
+    pub price: Option<Price> = .None,
+}
+
+/// What is known about the cost of a call.
+@derive(Eq, Show)
+pub struct Cost { pub basis: Basis, pub figures: Option<Figures> = .None }
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Basis {
+    /// The service gave the figures, or the host did.
+    Given,
+    /// They are the app's estimate.
+    Estimated,
+    /// Nobody here knows. That does not mean zero.
+    Unknown,
+    /// Nothing was sent, so it cost nothing.
+    Nothing,
+}
+
+/// How a single call ended.
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum SingleEnding {
+    /// The text is in the log.
+    Done,
+    /// The service reported a failure, the policy said no, or the request could not be sent.
+    Failed,
+    /// The app gave it up. If it had been sent, it can still cost money.
+    Cancelled,
+    /// The service made the reply, and its text can no longer be had.
+    Lost,
+    /// The request was sent. Nobody here knows whether the reply was made or paid for.
+    Unknown,
+}
+
+/// What the host hands in, one at a time. Those that `Input` has too mean the same here.
+@derive(Eq, Show)
+pub enum SingleInput {
+    /// Read the log, which may be empty. Always the first input.
+    Open,
+    /// Make this call: the answer to `SingleEvent.NeedsCall`.
+    Make { call: SingleCall },
+    Lines { id: RequestId, lines: Vec<str> },
+    Saved { id: RequestId },
+    Decided { question: u64, decision: Decision },
+    TimeUp { id: RequestId },
+    Status { id: RequestId, status: u64 },
+    Bytes { id: RequestId, bytes: Vec<u8> },
+    End { id: RequestId },
+    Failed { id: RequestId, why: str },
+    /// Give the call up. If it has been sent, the host should then close the connection.
+    Cancel,
+    /// What the call cost, from whoever knows it. It can come at any time after the request was sent, also after a
+    /// restart. A figure that it lacks stays as it was given before.
+    CostKnown { figures: Figures },
+}
+
+@derive(Eq, Show)
+pub enum SingleEvent {
+    /// The log has no call yet.
+    NeedsCall,
+    /// The call is in the log, and will be made unless the policy says no.
+    Made { name: str },
+    /// The call could not be saved, and nothing was sent. `SingleInput.Make` can be given again.
+    MakeFailed { why: str },
+    /// The log was read, and holds this call. What it says of the ending and the cost follows. A call that was
+    /// not sent yet goes on.
+    Opened { name: str },
+    /// The model said this. It is not in the log before the call has ended as done.
+    Text { text: str },
+    /// The call is over. `text` is the whole reply if it is done, and otherwise `why` says what happened. If it is
+    /// not `saved`, the log lacks this, and opening it again can tell another ending, which then counts.
+    Ended { how: SingleEnding, why: str, text: str, saved: bool },
+    /// What is known of the cost. The last one counts. If it is not `saved`, the log lacks it, and a figure has to be
+    /// given again after a restart.
+    Cost { cost: Cost, saved: bool },
+    /// The log could not be read. `SingleInput.Open` can be given again.
+    OpenFailed { why: str },
+    /// Entry `entry` of the log is damaged, or was written by another version.
+    LogRefused { entry: u64, why: str },
+    /// The input came at a moment when it can't be used, and changed nothing.
+    Refused { why: SingleRefusal },
+}
+
+@derive(Copy, Eq, Show)
+pub enum SingleRefusal {
+    NotOpen,
+    AlreadyOpen,
+    /// The log has no call yet.
+    NoCall,
+    /// The log has a call. Another one needs a log of its own.
+    AlreadyMade,
+    /// The call has no name.
+    NoName,
+    /// It is too late to cancel: the call is over.
+    TooLate,
+    /// Nothing was sent, so there is no cost.
+    NotSent,
+    /// There is no figure in it.
+    NoFigures,
+}
+
+/// The requests are those of `Core`: `Read`, `Save`, `AskPolicy`, `Timer` and `Send`, and no others.
+@derive(Eq, Show)
+pub enum SingleOutput {
+    Ask { id: RequestId, request: Request },
+    Tell { event: SingleEvent },
+}
+
+/// One line of the log of a single call.
+@derive(std.Json)
+@std.Json(tag: "kind", rename_all: "snake_case")
+priv enum SingleEntry {
+    Format { id: u64, version: u64 },
+    /// What the app wants. Nothing has been sent.
+    SingleCall { id: u64, call: SingleCall },
+    /// The policy is about to be asked about entry `call`.
+    SingleQuestion { id: u64, call: u64 },
+    /// As in the log of a conversation.
+    PolicyAnswer {
+        id: u64, question: u64, how: Ruling, @std.Json(omit_empty) tokens: Option<u64>,
+        @std.Json(omit_empty) seconds: Option<u64>, @std.Json(omit_empty) why: str,
+    },
+    /// The request is about to be sent.
+    SingleSending { id: u64, call: u64 },
+    SingleEnded {
+        id: u64, call: u64, how: SingleEnding, @std.Json(omit_empty) why: str, @std.Json(omit_empty) text: str,
+    },
+    /// The last one counts.
+    SingleCost { id: u64, call: u64, basis: Basis, @std.Json(omit_empty) figures: Option<Figures> },
+}
+
+/// Where the log has the call.
+priv const CALL_ENTRY: u64 = 2
+
+priv enum SingleState {
+    Closed,
+    Reading { request: RequestId },
+    /// The log was read, and holds no call.
+    Blank,
+    Saving { request: RequestId, entry: SingleEntry },
+    /// There is no request once the policy has said that the answer comes later.
+    Asking { request: Option<RequestId> },
+    Receiving { request: RequestId, timer: Option<RequestId>, reply: Incoming },
+    /// The call has ended, and nothing is being saved.
+    Over,
+}
+
+priv enum SingleGate {
+    Unasked,
+    Asked { question: u64 },
+    Allowed { limit: Limit },
+    Refused { why: str },
+}
+
+priv struct SingleEnd { how: SingleEnding, why: str = "", text: str = "" }
+
+/// One single call.
+pub struct Single {
+    priv run: u64,
+    priv policy: bool,
+    priv requests: u64 = 0,
+    /// How many entries the log has.
+    priv entries: u64 = 0,
+    priv call: Option<SingleCall> = .None,
+    priv gate: SingleGate = .Unasked,
+    /// The app has given the call up before it was sent.
+    priv cancelled: bool = false,
+    /// The request was sent, or may have been.
+    priv sent: bool = false,
+    priv end: Option<SingleEnd> = .None,
+    /// The log has `end`.
+    priv end_saved: bool = false,
+    /// What the log says of the cost.
+    priv cost: Option<Cost> = .None,
+    /// Figures that the log lacks.
+    priv given: Option<Figures> = .None,
+    priv state: SingleState = .Closed,
+}
+
+/// `run` is as in `Core.new`.
+pub fn Single.new(run: u64) -> Single { Single { run, policy: false } }
+
+/// The same for an app with a policy, which is asked before the call is sent.
+pub fn Single.with_policy(run: u64) -> Single { Single { run, policy: true } }
+
+/// Takes one input and returns what the host must do and what it may want to know, in order.
+pub fn Single.step(mut c: Single, move input: SingleInput) -> Vec<SingleOutput> {
+    match move input {
+        .Open => {
+            if !(c.state is .Closed) { return refuse(.AlreadyOpen) }
+            c = Single { run: c.run, policy: c.policy, requests: c.requests }
+            c.read_on()
+        }
+        .Make { call } => c.make(move call),
+        .Lines { id, lines } => if c.state is .Reading { request } && request == id { c.lines_read(lines) } else { [] },
+        .Saved { id } => c.saved(id),
+        .Decided { question, decision } => {
+            if !(c.state is .Asking { .. } && c.gate is .Asked { question: open } && open == question) { return [] }
+            match move decision {
+                .Yes { limit } => c.answer(.Yes, limit, ""),
+                .No { why } => c.answer(.No, Limit {}, move why),
+                .Wait => {
+                    c.state = .Asking { request: .None }
+                    []
+                }
+            }
+        }
+        .TimeUp { id } => if c.times(id) {
+            c.finish(.Unknown, "the reply was not over when the policy's time limit ran out")
+        } else {
+            []
+        },
+        .Status { id, status } => {
+            if !c.receives(id) { return [] }
+            let .Receiving { request, timer, reply } = move std.mem.replace(mut c.state, .Over) else { return [] }
+            reply.status = status
+            c.state = .Receiving { request, timer, reply }
+            []
+        }
+        .Bytes { id, bytes } => if c.receives(id) { c.received(bytes) } else { [] },
+        .End { id } => if c.receives(id) { c.cut_off("the reply was cut off") } else { [] },
+        .Failed { id, why } => c.failed(id, move why),
+        .Cancel => c.cancel(),
+        .CostKnown { figures } => c.cost_known(move figures),
+    }
+}
+
+priv fn Single.make(mut c: Single, move call: SingleCall) -> Vec<SingleOutput> {
+    match c.state {
+        .Closed | .Reading { .. } => { return refuse(.NotOpen) }
+        .Blank => {}
+        _ => { return refuse(.AlreadyMade) }
+    }
+    if call.name.is_empty() { return refuse(.NoName) }
+    // An estimate without a figure is none.
+    if call.estimate is .Some(estimate) && !estimate.any() { call.estimate = .None }
+    c.call = .Some(call)
+    if c.entries == 0 { return c.save(.Format { id: 1, version: FORMAT_VERSION }) }
+    c.save_call()
+}
+
+priv fn Single.save_call(mut c: Single) -> Vec<SingleOutput> {
+    let .Some(call) = c.call else { return [] }
+    let entry: SingleEntry = .SingleCall { id: c.entries + 1, call: call.clone() }
+    c.save(move entry)
+}
+
+priv fn Single.cancel(mut c: Single) -> Vec<SingleOutput> {
+    match c.state {
+        .Closed | .Reading { .. } => { return refuse(.NotOpen) }
+        .Blank => { return refuse(.NoCall) }
+        .Receiving { .. } => { return c.finish(.Cancelled, "the app cancelled the call") }
+        .Over => { return refuse(.TooLate) }
+        .Saving { .. } | .Asking { .. } => {}
+    }
+    if c.end.is_some() { return refuse(.TooLate) }
+    c.cancelled = true
+    if c.state is .Asking { .. } { c.go_on() } else { [] }
+}
+
+priv fn Single.cost_known(mut c: Single, move figures: Figures) -> Vec<SingleOutput> {
+    match c.state {
+        .Closed | .Reading { .. } => { return refuse(.NotOpen) }
+        .Blank => { return refuse(.NoCall) }
+        _ => {}
+    }
+    // The log can have a `single_sending` that was taken back before anything was sent.
+    if !c.sent || c.cost is .Some(Cost { basis: .Nothing, .. }) { return refuse(.NotSent) }
+    if !figures.any() { return refuse(.NoFigures) }
+    c.given = .Some(figures.or(c.given))
+    if c.state is .Over { c.go_on() } else { [] }
+}
+
+priv fn Figures.any(f: Figures) -> bool { f.tokens.is_some() || f.price.is_some() }
+
+/// These figures, and the older ones where these lack any.
+priv fn Figures.or(f: Figures, older: Option<Figures>) -> Figures {
+    let all = f.clone()
+    if older is .Some(old) {
+        if all.tokens.is_none() { all.tokens = old.tokens }
+        if all.price.is_none() { all.price = old.price.clone() }
+    }
+    all
+}
+
+priv fn Single.lines_read(mut c: Single, lines: Vec<str>) -> Vec<SingleOutput> {
+    if lines.is_empty() {
+        let .Some(call) = c.call else {
+            c.state = .Blank
+            return told(.NeedsCall)
+        }
+        let outputs = told(.Opened { name: call.name.clone() })
+        if c.end.is_some() { outputs.append_move(c.tell_end(true)) }
+        if c.cost is .Some(cost) { outputs.push(.Tell { event: .Cost { cost: cost.clone(), saved: true } }) }
+        // It must not be paid for twice.
+        if c.sent && c.end.is_none() {
+            c.end = .Some(SingleEnd { how: .Unknown, why: "the log was opened again before the ending was saved" })
+        }
+        outputs.append_move(c.go_on())
+        return outputs
+    }
+    for line in lines {
+        let entry = c.entries + 1
+        let why = match move read_single(line, entry) {
+            .Ok(found) => {
+                if c.add(found) { continue }
+                "an entry of this kind can't be here"
+            }
+            .Err(bad) => bad.why,
+        }
+        c.state = .Closed
+        return told(.LogRefused { entry, why })
+    }
+    c.read_on()
+}
+
+priv fn read_single(line: str, want: u64) -> Result<SingleEntry, BadLine> {
+    let entry = try { std.json.decode<SingleEntry>(line)? } catch { bad => { return .Err(BadLine { why: "$bad" }) } }
+    let id = match entry {
+        .Format { id, .. } | .SingleCall { id, .. } | .SingleQuestion { id, .. } | .PolicyAnswer { id, .. } => id,
+        .SingleSending { id, .. } | .SingleEnded { id, .. } | .SingleCost { id, .. } => id,
+    }
+    if id != want { return .Err(BadLine { why: "the id is $id" }) }
+    if entry is .Format { version, .. } && version != FORMAT_VERSION {
+        return .Err(BadLine { why: "format version $version is not supported" })
+    }
+    .Ok(entry)
+}
+
+/// Takes in the next entry of the log, unless it can't stand there.
+priv fn Single.add(mut c: Single, entry: SingleEntry) -> bool {
+    let unsent = c.entries >= CALL_ENTRY && !c.sent && c.end.is_none()
+    let fits = match entry {
+        .Format { .. } => c.entries == 0,
+        .SingleCall { call, .. } => c.entries + 1 == CALL_ENTRY && !call.name.is_empty(),
+        .SingleQuestion { call, .. } => unsent && call == CALL_ENTRY && c.gate is .Unasked,
+        .PolicyAnswer { question, .. } => unsent && c.gate is .Asked { question: open } && open == question,
+        .SingleSending { call, .. } => unsent && call == CALL_ENTRY && (c.gate is .Unasked || c.gate is .Allowed { .. }),
+        .SingleEnded { call, how, .. } => {
+            let needs_sending = how == .Done || how == .Lost || how == .Unknown
+            call == CALL_ENTRY && c.entries >= CALL_ENTRY && !c.end_saved && (c.sent || !needs_sending)
+        }
+        .SingleCost { call, basis, figures, .. } => {
+            let some = figures is .Some(all) && all.any()
+            // Only a cancel can take a saved `single_sending` back before anything is sent.
+            let unpaid = !c.sent || c.end is .Some(SingleEnd { how: .Cancelled, .. })
+            // What was never sent costs nothing, and no figure follows that.
+            let free = c.cost is .Some(Cost { basis: .Nothing, .. })
+            call == CALL_ENTRY && c.end_saved && !free && (if basis == .Nothing { unpaid } else { c.sent })
+                && some == (basis == .Given || basis == .Estimated)
+        }
+    }
+    if !fits { return false }
+    c.entries = c.entries + 1
+    match entry {
+        .Format { .. } => {}
+        .SingleCall { call, .. } => { c.call = .Some(call.clone()) }
+        .SingleQuestion { id, .. } => { c.gate = .Asked { question: id } }
+        .PolicyAnswer { how, tokens, seconds, why, .. } => {
+            c.gate = if how == .Yes { .Allowed { limit: Limit { tokens, seconds } } } else { .Refused { why: why.clone() } }
+        }
+        .SingleSending { .. } => { c.sent = true }
+        .SingleEnded { how, why, text, .. } => {
+            c.end = .Some(SingleEnd { how, why: why.clone(), text: text.clone() })
+            c.end_saved = true
+        }
+        .SingleCost { basis, figures, .. } => { c.cost = .Some(Cost { basis, figures: figures.clone() }) }
+    }
+    true
+}
+
+/// The next step from what the log says and from what it still lacks.
+priv fn Single.go_on(mut c: Single) -> Vec<SingleOutput> {
+    let id = c.entries + 1
+    if c.end.is_none() {
+        if c.cancelled {
+            c.end = .Some(SingleEnd { how: .Cancelled, why: "the app cancelled the call" })
+        } else if c.gate is .Refused { why } {
+            c.end = .Some(SingleEnd { how: .Failed, why: if why.is_empty() { "the policy said no" } else { why.clone() } })
+        } else if c.gate is .Asked { question } {
+            let request = c.next_request()
+            c.state = .Asking { request: .Some(request) }
+            let model = if c.call is .Some(call) { call.model.clone() } else { "" }
+            return [.Ask { id: request, request: .AskPolicy { question, model } }]
+        } else if c.policy && c.gate is .Unasked {
+            return c.save(.SingleQuestion { id, call: CALL_ENTRY })
+        } else {
+            return c.save(.SingleSending { id, call: CALL_ENTRY })
+        }
+    }
+    if !c.end_saved && c.end is .Some(end) {
+        let entry: SingleEntry = .SingleEnded { id, call: CALL_ENTRY, how: end.how, why: end.why.clone(), text: end.text.clone() }
+        return c.save(move entry)
+    }
+    if c.owed() is .Some(cost) {
+        // Figures that come while this is being saved get an entry of their own.
+        c.given = .None
+        return c.save(.SingleCost { id, call: CALL_ENTRY, basis: cost.basis, figures: cost.figures })
+    }
+    c.state = .Over
+    []
+}
+
+/// What the log still has to say about the cost, once the call has ended.
+priv fn Single.owed(c: Single) -> Option<Cost> {
+    if c.given is .Some(given) {
+        let before: Option<Figures> = if c.cost is .Some(Cost { basis: .Given, figures }) { figures.clone() } else { .None }
+        return .Some(Cost { basis: .Given, figures: .Some(given.or(before)) })
+    }
+    if c.cost.is_some() { return .None }
+    if !c.sent { return .Some(Cost { basis: .Nothing }) }
+    if c.call is .Some(SingleCall { estimate: .Some(estimate), .. }) {
+        return .Some(Cost { basis: .Estimated, figures: .Some(estimate.clone()) })
+    }
+    .Some(Cost { basis: .Unknown })
+}
+
+priv fn Single.saved(mut c: Single, id: RequestId) -> Vec<SingleOutput> {
+    if !(c.state is .Saving { request, .. } && request == id) { return [] }
+    let .Saving { entry, .. } = move std.mem.replace(mut c.state, .Over) else { return [] }
+    c.add(entry)
+    let outputs: Vec<SingleOutput> = []
+    match entry {
+        .Format { .. } => { return c.save_call() }
+        .SingleCall { call, .. } => outputs.push(.Tell { event: .Made { name: call.name.clone() } }),
+        .SingleSending { .. } => {
+            if !c.cancelled { return c.send() }
+            c.sent = false
+        }
+        .SingleEnded { .. } => outputs.append_move(c.tell_end(true)),
+        .SingleCost { basis, figures, .. } => {
+            outputs.push(.Tell { event: .Cost { cost: Cost { basis, figures: figures.clone() }, saved: true } })
+        }
+        .SingleQuestion { .. } | .PolicyAnswer { .. } => {}
+    }
+    outputs.append_move(c.go_on())
+    outputs
+}
+
+/// The only place that sends the request. It follows the save of `single_sending`, which the log can hold once.
+priv fn Single.send(mut c: Single) -> Vec<SingleOutput> {
+    let .Some(call) = c.call else { return [] }
+    let limit = if c.gate is .Allowed { limit } { limit } else { Limit {} }
+    // The reply goes back to no model, so its private reasoning is not asked for.
+    let w = begin_request(Model { name: call.model.clone() }, limit.tokens)
+    if !call.instructions.is_empty() { w.field_str("instructions", call.instructions) }
+    w.key("input")
+    w.begin_array()
+    write_text(mut w, "user", call.text)
+    let body = end_request(move w)
+    let outputs: Vec<SingleOutput> = []
+    let timer: Option<RequestId> = .None
+    if limit.seconds is .Some(seconds) {
+        let id = c.next_request()
+        timer = .Some(id)
+        outputs.push(.Ask { id, request: .Timer { seconds } })
+    }
+    let request = c.next_request()
+    c.state = .Receiving { request, timer, reply: Incoming.new(limit.tokens) }
+    outputs.push(.Ask { id: request, request: .Send { path: RESPONSES_PATH.clone(), body } })
+    outputs
+}
+
+priv fn Single.received(mut c: Single, bytes: Vec<u8>) -> Vec<SingleOutput> {
+    let .Receiving { request, timer, reply } = move std.mem.replace(mut c.state, .Over) else { return [] }
+    let outputs: Vec<SingleOutput> = []
+    let at = 0u64
+    while at < bytes.len() {
+        let end = match move reply.read(bytes, mut at) {
+            .Nothing => { continue }
+            .Text { text } => {
+                outputs.push(.Tell { event: .Text { text } })
+                continue
+            }
+            .Whole { output } => if calls_of(output).is_empty() {
+                SingleEnd { how: .Done, text: all_said(output) }
+            } else {
+                SingleEnd { how: .Lost, why: "the reply calls a function, and none was offered" }
+            },
+            .Failed { why } => SingleEnd {
+                how: match reply.verdict {
+                    .Completed => .Lost,
+                    .Stopped => .Failed,
+                    // What can't be read may have been anything.
+                    .Open => .Unknown,
+                },
+                why,
+            },
+        }
+        c.count(reply.tokens)
+        c.end = .Some(end)
+        outputs.append_move(c.go_on())
+        return outputs
+    }
+    c.state = .Receiving { request, timer, reply }
+    outputs
+}
+
+/// The words of a whole reply.
+priv fn all_said(output: str) -> str {
+    let text = ""
+    try {
+        let items = std.json.Cursor.new(std.bytes.of_str(output))
+        while items.next_elem()? is .Some(item) {
+            if item.field("type")?.as_str()? == "message" { text.push(said(item)?) }
+        }
+    } catch { _ => {} }
+    text
+}
+
+/// Keeps what the service said that the call used, unless the host knows better.
+priv fn Single.count(mut c: Single, tokens: Option<Tokens>) {
+    if tokens.is_none() { return }
+    let given = Figures { tokens }
+    c.given = .Some(if c.given is .Some(known) { known.or(.Some(given)) } else { given })
+}
+
+priv fn Single.cut_off(mut c: Single, why: str) -> Vec<SingleOutput> {
+    let .Receiving { reply, .. } = c.state else { return [] }
+    let (how, what) = reply.cut_off(why)
+    c.finish(if how == .Failed { .Failed } else { .Unknown }, move what)
+}
+
+priv fn Single.finish(mut c: Single, how: SingleEnding, move why: str) -> Vec<SingleOutput> {
+    c.end = .Some(SingleEnd { how, why })
+    c.go_on()
+}
+
+priv fn Single.answer(mut c: Single, how: Ruling, limit: Limit, move why: str) -> Vec<SingleOutput> {
+    let .Asked { question } = c.gate else { return [] }
+    c.save(.PolicyAnswer { id: c.entries + 1, question, how, tokens: limit.tokens, seconds: limit.seconds, why })
+}
+
+priv fn Single.failed(mut c: Single, id: RequestId, move why: str) -> Vec<SingleOutput> {
+    if c.times(id) { return c.finish(.Unknown, "the host could not keep the policy's time limit: $why") }
+    if c.receives(id) { return c.cut_off(why) }
+    if c.state is .Asking { request } && request == .Some(id) {
+        return c.answer(.No, Limit {}, "the policy could not answer: $why")
+    }
+    if c.state is .Reading { request } && request == id {
+        c.state = .Closed
+        return told(.OpenFailed { why })
+    }
+    if !(c.state is .Saving { request, .. } && request == id) { return [] }
+    let .Saving { entry, .. } = move std.mem.replace(mut c.state, .Over) else { return [] }
+    c.save_failed(entry, move why)
+}
+
+/// The store could not take an entry. Nothing is sent after that, and what the app is told is not in the log.
+priv fn Single.save_failed(mut c: Single, entry: SingleEntry, move why: str) -> Vec<SingleOutput> {
+    match entry {
+        .Format { .. } | .SingleCall { .. } => {
+            c.state = .Blank
+            c.call = .None
+            c.cancelled = false
+            return told(.MakeFailed { why })
+        }
+        .SingleQuestion { .. } | .PolicyAnswer { .. } | .SingleSending { .. } => {
+            c.end = .Some(if c.cancelled {
+                SingleEnd { how: .Cancelled, why: "the app cancelled the call" }
+            } else {
+                SingleEnd { how: .Failed, why }
+            })
+        }
+        .SingleEnded { .. } => {
+            // Opening the log says the same.
+            if c.sent { c.end = .Some(SingleEnd { how: .Unknown, why: "the ending could not be saved: $why" }) }
+        }
+        .SingleCost { basis, figures, .. } => {
+            // Newer figures may have come since.
+            if basis == .Given && figures is .Some(old) {
+                c.given = .Some(if c.given is .Some(new) { new.or(.Some(old.clone())) } else { old.clone() })
+            }
+            return c.tell_owed()
+        }
+    }
+    let outputs = c.tell_end(false)
+    outputs.append_move(c.tell_owed())
+    outputs
+}
+
+priv fn Single.tell_end(c: Single, saved: bool) -> Vec<SingleOutput> {
+    let .Some(end) = c.end else { return [] }
+    told(.Ended { how: end.how, why: end.why.clone(), text: end.text.clone(), saved })
+}
+
+priv fn Single.tell_owed(c: Single) -> Vec<SingleOutput> {
+    let .Some(cost) = c.owed() else { return [] }
+    told(.Cost { cost, saved: false })
+}
+
+priv fn Single.receives(c: Single, id: RequestId) -> bool {
+    c.state is .Receiving { request, .. } && request == id
+}
+
+/// Whether this request keeps the time of the reply under way.
+priv fn Single.times(c: Single, id: RequestId) -> bool {
+    c.state is .Receiving { timer: .Some(timer), .. } && timer == id
+}
+
+priv fn Single.next_request(mut c: Single) -> RequestId {
+    c.requests = c.requests + 1
+    RequestId { run: c.run, n: c.requests }
+}
+
+priv fn Single.read_on(mut c: Single) -> Vec<SingleOutput> {
+    let request = c.next_request()
+    c.state = .Reading { request }
+    [.Ask { id: request, request: .Read { from: c.entries + 1 } }]
+}
+
+priv fn Single.save(mut c: Single, move entry: SingleEntry) -> Vec<SingleOutput> {
+    let request = c.next_request()
+    let line = std.json.encode(entry)
+    c.state = .Saving { request, entry }
+    [.Ask { id: request, request: .Save { entry: c.entries + 1, line } }]
+}
+
+priv fn told(move event: SingleEvent) -> Vec<SingleOutput> { [.Tell { event }] }
+
+priv fn refuse(why: SingleRefusal) -> Vec<SingleOutput> { told(.Refused { why }) }
