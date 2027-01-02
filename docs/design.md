@@ -1001,7 +1001,7 @@ A request to the model waits until a step gives its reply; a reply given early i
 
 `save` writes the case into `core/saved_tests.blood`. It refuses a session that the harness cannot run as it happened: one with a `kill` (the harness already restarts every case from each entry of its log), with a step other than a reply while the model's reply is awaited, with a turn or a request still unfinished, with a log that does not hold the end of the last turn, or with a failure that has not happened, that reaches past the turn or step after it, or that hits the request to the model.
 
-**Model checking.** For small cases, a program tries every order of events and every point to crash, on the real core, and the limits it used are written down. A separate written model is added only if the rules about jobs need one. The exploration tests have time limits with room for slower runs: when measured, each limit should be at least three times the test's elapsed time. Raising a time limit does not change the bounds on the exploration or its assertions.
+**Model checking.** For small cases, a program tries every order of events and every point to crash, on the real core, and the limits it used are written down. The rules about jobs needed no separate written model: a made-up service beside the real core was enough. The exploration tests have time limits with room for slower runs: when measured, each limit should be at least three times the test's elapsed time. Raising a time limit does not change the bounds on the exploration or its assertions.
 
 Run `blood test core/core_tests.blood` for the bounded exploration and the other core cases. It starts with an opened, initialized log and one message whose first model reply calls two functions: one safe to repeat and one not. At each host boundary it tries the pending request and either running function in every available order; either function can succeed or fail. It tries at most one failed save and at most one crash, including after a save reaches the store but before its acknowledgement. After a crash it opens the same log with a new run number; after a failed save the host gives another message if needed to finish the log. The model response is delivered as one host action, reads and fetches succeed, and there are no further function rounds, jobs or live sessions. Live sessions have explorations of their own, below. A second exploration has a policy, and a first reply that calls no function. At each question the policy says yes with both limits, says no, or waits; it waits at most once in a run, and the yes or no then comes at once or after a crash. The time of each reply runs out or does not. The bounds on failed saves and crashes are the same. In every exploration, crashes inside a streamed response and multiple crashes or failed saves in one run are outside this bound. The harness checks rules 1, 2, 3, 4, 6 and 7, and reports the host choices on invariant failures. Existing cases also replay every start of their logs.
 
@@ -1135,7 +1135,7 @@ Run `blood test core/single_tests.blood` for single calls. Two explorations, one
 - The host gives a price, and later another, as soon as the log says that the request was sent.
 - After a failure to open the log or to save the call, the app tries again.
 
-Jobs are not explored yet, nor are lost starts and cancels of them; their orders are cases.
+Jobs have four explorations of their own, below.
 
 The program can also crash at every one of these steps: between two pieces of a reply, after the ending, and after a save reached the store but before the answer. The log is then opened again, and the same goes on. The bounds, for one whole run with its restarts, are:
 
@@ -1169,6 +1169,55 @@ They leave this out:
 A cancel is not in the log until its ending is. If the program crashes before that, the call goes on when the log is opened again, unless `single_sending` was saved. The explorations allow this.
 
 They follow each state once. The state is the log, the pending request, whether the reply is open and which pieces came, what has decided the ending, whether the app cancelled, the last ending and cost that were told, the last price, how often the request was sent, and how often each thing in the table happened. If the core kept something else, these explorations could miss it.
+
+**Jobs.** The same command runs four explorations of a video, one for each set of promises that a service can make: none; it can be looked up by name; it can be looked up and a used name is refused; and the same key is the same job for 600 seconds. The last three services can also cancel. Each starts from a log that holds the intent and nothing after it. The made-up service outlives every crash, and keeps how many jobs it made and was paid for, which starts are still on their way, and what became of the job. In every order:
+
+- The store answers, or fails at a save.
+- The service answers the start, the lookup, the look, the cancel or the collecting, and says what is true by then. The job still runs, is made, has failed or was stopped after a cancel.
+- The connection is lost. A lost start, or one that was open at a crash, can still reach the service at any later moment, or never does.
+- The service refuses a start, a cancel or the collecting, no longer has the job or its result, or the host can't store the video.
+- The clock fails or goes back. For the service with a key, so much time passes, at any moment and once, that the key is no longer valid.
+- The app gives the job up, looks at it when nothing waits for that, or passes on a message of the webhook, also before the reply to the start.
+- The program crashes, also after a save reached the store but before the answer.
+
+The bounds, for one whole run with its restarts, are:
+
+| In one run | At most |
+| --- | --- |
+| Failures, refusals and lost connections | 2 |
+| Crashes | 2 |
+| Cancels | 1 |
+| Looks that find the job still running | 1 |
+| Checks that nothing waits for, and messages of the webhook, together | 1 |
+| All of these together | 3 |
+
+So a crash is tried at every point of each run with at most two other such things. Late starts and the time that passes don't count.
+
+The harness checks rule 5, that no job is paid for twice when that can be avoided:
+
+- the service never makes a second job, in whatever order the starts arrive;
+- a start is sent only if the last entry in the log is a `single_sending` or a `single_restart` that no other start has used, and every start is the same;
+- a further start is sent only if a lookup found nothing and a used name is refused, or if the clock has just said that the key is valid, has not gone back, and no earlier run had started the job again. It is never sent once the id is known or the app gave the job up;
+- the job is looked at only when its id is saved, looked up only while its id is not known, and collected only when `single_ready` is saved with the time until which the result is kept;
+- the service is asked to cancel only when that is saved, if it can cancel at all, and not once the job is known to be made or a cancel was answered;
+- the ending is what the service said. It is `unknown` only if the id is not known and no safe way was left to find the job or to start it again;
+- what is told as saved is in the log, and a job that was sent never costs `nothing`;
+- a run never stops before the call has an ending, unless it waits for the host to look;
+- once every late start has arrived, the log opens again, twice, with what it had unchanged, one ending and its cost, and a job that has ended is not started again.
+
+Each exploration has a list of the endings that it must reach, with and without a further start and a cancel, and a least number of runs to the end.
+
+They leave this out:
+
+- More than these bounds.
+- What comes before `single_sending`: a policy, and failures to read the log or to save the call. The explorations above cover that for other calls.
+- Prices and estimates; 408, 429 and 500 and above; messages that are cut or damaged, also a start that is cut after its id; lookups with an answer that can't be used; and the last second of a key. Cases cover these.
+- A save that fails although the entry reached the store, or that reaches it only after the restart.
+- A time that is less than the key's but more than nothing between two starts, and a result whose time has run out unless the service says so.
+- An app that changes the call or the service's promises between two starts.
+- A service that breaks its promises. It can then be paid twice, and the core can't prevent that.
+
+They follow each state once. The state is the log, what the service keeps, how often each thing in the table happened, and all that the core was given since it last opened the log. Here the core can't keep anything else, so no state is taken for another. A late start and the time that passes are not given to the core, and count only as what the service and the clock then hold.
 
 ### CI
 
