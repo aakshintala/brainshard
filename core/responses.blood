@@ -23,7 +23,7 @@ priv fn write_entry(mut w: std.json.Writer, entry: Entry, model: Model) fails { 
     match entry {
         .Instructions { text, functions, .. } => {
             w.field_str("instructions", text)
-            if !functions.is_empty() { write_tools(mut w, functions)? }
+            if !functions.is_empty() { write_tools(mut w, functions, .Some(false))? }
             w.key("input")
             w.begin_array()
         }
@@ -41,11 +41,12 @@ priv fn write_entry(mut w: std.json.Writer, entry: Entry, model: Model) fails { 
         .FunctionQuestion { .. } | .FunctionAnswer { .. } => {}
         .LiveQuestion { .. } | .LiveOpening { .. } | .LiveReady { .. } => {}
         .LiveUsage { .. } | .LiveSaid { .. } | .LiveNews { .. } | .LiveRefused { .. } | .LiveClosed { .. } => {}
+        .LiveCalls { .. } | .LiveHanded { .. } => {}
         .LiveReply { .. } | .LiveFinished { .. } | .LivePlaying { .. } | .LiveHeard { .. } | .LiveInterrupted { .. } => {}
     }
 }
 
-priv fn write_tools(mut w: std.json.Writer, functions: Vec<Function>) fails { std.json.Bad } {
+priv fn write_tools(mut w: std.json.Writer, functions: Vec<Function>, strict: Option<bool>) fails { std.json.Bad } {
     w.key("tools")
     w.begin_array()
     for function in functions {
@@ -56,8 +57,8 @@ priv fn write_tools(mut w: std.json.Writer, functions: Vec<Function>) fails { st
         w.key("parameters")
         w.raw(function.schema)?
         // In its strict mode the service refuses schemas that the core takes, such as one with a property
-        // that is not required. The core checks the arguments itself.
-        w.field_bool("strict", false)
+        // that is not required. The core checks the arguments itself. The Realtime API has no such field.
+        if strict is .Some(on) { w.field_bool("strict", on) }
         w.end_object()
     }
     w.end_array()
@@ -119,6 +120,7 @@ priv fn find_calls(output: [u8]) -> Vec<Call> fails { std.json.Bad } {
             call_id: item.field("call_id")?.as_str()?,
             name: item.field("name")?.as_str()?,
             arguments: item.field("arguments")?.as_str()?,
+            reply: 0,
             stage: .New,
         })
     }

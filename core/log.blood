@@ -65,7 +65,12 @@ priv enum Entry {
     LiveSaid { id: u64, live: u64, text: str },
     /// This news was handed to the service, which does not mean that it was received.
     LiveNews { id: u64, live: u64, text: str },
-    /// The service refused our request for a reply, or news. The session goes on.
+    /// Reply `name` of session `live` calls these functions. `name` is the service's own id. The `function_`
+    /// entries about the calls name this entry as their reply.
+    LiveCalls { id: u64, live: u64, name: str, calls: Vec<LiveCall> },
+    /// The service is about to be sent, or was sent, the result in entry `result`.
+    LiveHanded { id: u64, live: u64, result: u64 },
+    /// The service refused our request for a reply, or news, or a result. The session goes on.
     LiveRefused { id: u64, live: u64, @std.Json(omit_empty) code: str, why: str },
     /// The service began to speak in session `live`. The entries about this reply name this one. `name` is the
     /// service's own id.
@@ -100,6 +105,17 @@ pub enum Finish {
     /// It stopped by itself, for instance at a limit.
     Service,
     Failed,
+}
+
+/// A function call of a live session, as the service sent it.
+@derive(Eq, Show, std.Json)
+pub struct LiveCall {
+    pub call_id: str,
+    pub name: str,
+    pub arguments: str,
+    /// Whether the service finished the call. It can be cut off in the middle of its arguments, and does not
+    /// run then.
+    pub whole: bool,
 }
 
 /// What kept the rest of a spoken reply from being heard.
@@ -182,6 +198,8 @@ priv enum Mark {
     LiveUsage { live: u64, tokens: Option<Tokens> },
     LiveSaid { live: u64 },
     LiveNews { live: u64 },
+    LiveCalls { live: u64, calls: Vec<LiveCall> },
+    LiveHanded { live: u64, result: u64 },
     LiveRefused { live: u64 },
     LiveReply { live: u64, name: str },
     LiveFinished { reply: u64, ms: u64, text: str },
@@ -207,6 +225,7 @@ priv fn read_entry(line: str, want: u64) -> Result<Entry, BadLine> {
         .LiveUsage { id, .. } | .LiveSaid { id, .. } | .LiveRefused { id, .. } | .LiveClosed { id, .. } => id,
         .LiveReply { id, .. } | .LiveFinished { id, .. } | .LivePlaying { id, .. } => id,
         .LiveHeard { id, .. } | .LiveInterrupted { id, .. } | .LiveNews { id, .. } => id,
+        .LiveCalls { id, .. } | .LiveHanded { id, .. } => id,
     }
     if id != want { return .Err(BadLine { why: "the id is $id" }) }
     if entry is .Format { version, .. } && version != FORMAT_VERSION {
@@ -245,6 +264,8 @@ priv fn mark_of(entry: Entry) -> Mark {
         .LiveUsage { live, tokens, .. } => .LiveUsage { live, tokens },
         .LiveSaid { live, .. } => .LiveSaid { live },
         .LiveNews { live, .. } => .LiveNews { live },
+        .LiveCalls { live, calls, .. } => .LiveCalls { live, calls: calls.clone() },
+        .LiveHanded { live, result, .. } => .LiveHanded { live, result },
         .LiveRefused { live, .. } => .LiveRefused { live },
         .LiveReply { live, name, .. } => .LiveReply { live, name: name.clone() },
         .LiveFinished { reply, ms, text, .. } => .LiveFinished { reply, ms, text: text.clone() },

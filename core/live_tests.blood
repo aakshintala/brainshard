@@ -1,5 +1,6 @@
 /// Live sessions against a made-up world: a store in memory, a policy and a service that says what the case
-/// has it say. To add a case, add a `LiveCase` to `live_cases`, a log to `crashes` or a line to `misplaced`.
+/// has it say. To add a case, add a `LiveCase` to `live_cases`, or to `live_function_cases` if the model calls
+/// functions, a log to `crashes` or a line to `misplaced`.
 namespace brainshard
 
 /// One thing that happens. The world then answers what the core asks for, unless it holds.
@@ -16,7 +17,14 @@ enum LiveStep {
     CantStop { why: str },
     TimeUp,
     TimerBreaks { why: str },
+    /// The policy answers the question it was asked last.
     Decide { decision: Decision },
+    /// The function that runs for this call has returned.
+    Returns { call: str, output: str },
+    /// It has failed.
+    Crashes { call: str, why: str },
+    /// Each function that runs returns.
+    AllReturn,
     /// After `n` more answers, one fails.
     FailAfter { n: u64 },
     /// Stop answering, until `Answer` gives one answer and `GoOn` the rest.
@@ -28,6 +36,8 @@ enum LiveStep {
 struct LiveCase {
     name: str,
     policy: bool = false,
+    /// The conversation has the functions of `TOOLS`.
+    functions: bool = false,
     /// What the policy says, and then yes without a limit.
     decisions: Vec<Decision> = [],
     /// What happens after the log was opened.
@@ -57,6 +67,11 @@ const SERVICE_ERROR: LiveStep = .Hears { message: r#"{"type":"error","error":{"c
 
 /// What the core sends first, for the instructions in `BRIEF`.
 const SETTINGS: str = r#"{"type":"session.update","session":{"type":"realtime","instructions":"Be brief.","output_modalities":["audio"],"audio":{"input":{"format":{"type":"audio/pcm","rate":24000},"turn_detection":{"type":"server_vad"}},"output":{"format":{"type":"audio/pcm","rate":24000},"voice":"v"}}}}"#
+
+/// The instructions of a conversation with a function that is not safe to repeat and one that is.
+const TOOLS: str = r#"{"kind":"instructions","id":2,"text":"Be brief.","functions":[{"name":"look","description":"Looks.","schema":{"type":"object","properties":{"at":{"type":"string"}},"required":["at"]}},{"name":"peek","description":"Peeks.","schema":{"type":"object"},"safe_to_repeat":true}]}"#
+/// What it adds to `SETTINGS`.
+const TOOL_SETTINGS: str = r#""tools":[{"type":"function","name":"look","description":"Looks.","parameters":{"type":"object","properties":{"at":{"type":"string"}},"required":["at"]}},{"type":"function","name":"peek","description":"Peeks.","parameters":{"type":"object"}}],"#
 
 const OPENING: str = r#"{"kind":"live_opening","id":3,"model":"live","voice":"v"}"#
 const READY_LINE: str = r#"{"kind":"live_ready","id":4,"live":3}"#
@@ -123,6 +138,7 @@ const INTERRUPT: LiveStep = .Give { input: .Interrupt }
 
 const ZERO: Option<Tokens> = .Some(Tokens { input: 0, output: 0 })
 const FIFTY: Option<Tokens> = .Some(Tokens { input: 30, output: 20 })
+const HUNDRED: Option<Tokens> = .Some(Tokens { input: 60, output: 40 })
 
 fn live_cases() -> Vec<LiveCase> {
     let limits: Decision = .Yes { limit: Limit { tokens: .Some(80), seconds: .Some(30) } }
@@ -812,8 +828,470 @@ fn live_cases() -> Vec<LiveCase> {
     ]
 }
 
+/// A call of `look` or `peek`, as an item of a reply.
+fn see(id: str) -> str { call(id, "look", r#"{"at":"Rome"}"#) }
+
+fn peek(id: str) -> str { call(id, "peek", "{}") }
+
+/// A reply of these items is over. It said nothing, and its beginning was not told. It used 30 and 20 tokens.
+fn calls(items: Vec<str>) -> LiveStep {
+    .Hears { message: "{\"type\":\"response.done\",\"response\":{\"id\":\"r\",\"status\":\"completed\",\"output\":[${std.text.join(items, ",")}],\"usage\":{\"input_tokens\":30,\"output_tokens\":20}}}" }
+}
+
+fn returns(id: str) -> LiveStep { .Returns { call: id.clone(), output: "Sunny" } }
+
+const GO: Decision = .Yes { limit: Limit { tokens: .None, seconds: .None } }
+const NOT_TODAY: Decision = .No { why: "Not today." }
+
+fn live_function_cases() -> Vec<LiveCase> {
+    [
+        LiveCase {
+            name: "a function runs beside the conversation, and its result is handed over once it is saved",
+            functions: true,
+            steps: [OPEN_SESSION, READY, calls([see("a")]), SPOKEN, began("s"), reply_done("s", "completed", ""), returns("a"), STOP],
+            does: ["connect", "run look for a", "result of a", "reply", "close"],
+            events: [
+                .LiveReady { live: 3 },
+                used_event(3),
+                .LiveCalls { live: 3, reply: "r", calls: [LiveCall { call_id: "a", name: "look", arguments: r#"{"at":"Rome"}"#, whole: true }] },
+                .LivePersonSaid { live: 3, text: "Hi" },
+                .LiveUsage { live: 3, usage: .Some(LiveUsage { amount: .Time { ms: 1500 }, given: r#"{"type":"duration","seconds":1.5}"# }) },
+                .LiveReplyBegan { live: 3, reply: "s" },
+                .LiveReplyFinished { live: 3, reply: "s", how: .Whole, why: "", ms: 0, text: "" },
+                .LiveReplyHeard { live: 3, reply: "s", ms: 0 },
+                used_event(3),
+                .LiveHandedOver { live: 3, call_id: "a", result: 14 },
+                closed_event(3, .Stopped, "", "", HUNDRED, false),
+            ],
+            log: [
+                OPENING,
+                READY_LINE,
+                USED_LINE,
+                CALL_LINE,
+                RUN_LINE,
+                r#"{"kind":"live_said","id":8,"live":3,"text":"Hi"}"#,
+                r#"{"kind":"live_usage","id":9,"live":3,"tokens":null,"ms":1500,"given":{"type":"duration","seconds":1.5}}"#,
+                r#"{"kind":"live_reply","id":10,"live":3,"name":"s"}"#,
+                r#"{"kind":"live_finished","id":11,"reply":10,"how":"whole","ms":0,"text":""}"#,
+                r#"{"kind":"live_heard","id":12,"reply":10,"ms":0}"#,
+                r#"{"kind":"live_usage","id":13,"live":3,"tokens":{"input":30,"output":20},"given":{"input_tokens":30,"output_tokens":20}}"#,
+                r#"{"kind":"function_result","id":14,"reply":6,"call_id":"a","how":"done","output":"Sunny"}"#,
+                r#"{"kind":"live_handed","id":15,"live":3,"result":14}"#,
+                r#"{"kind":"live_closed","id":16,"live":3,"how":"stopped","tokens":{"input":60,"output":40},"exact":false}"#,
+            ],
+        },
+        LiveCase {
+            name: "the policy is asked about each call, and a call like an earlier one is told",
+            functions: true, policy: true, decisions: [GO, GO, NOT_TODAY],
+            steps: [OPEN_SESSION, READY, calls([see("a")]), returns("a"), calls([see("b")]), STOP],
+            does: ["ask 3", "connect", "may a", "run look for a", "result of a", "reply", "may b like a of 8", "result of b", "close"],
+            events: [
+                .LiveReady { live: 5 },
+                used_event(5),
+                .LiveCalls { live: 5, reply: "r", calls: [LiveCall { call_id: "a", name: "look", arguments: r#"{"at":"Rome"}"#, whole: true }] },
+                .LiveHandedOver { live: 5, call_id: "a", result: 12 },
+                used_event(5),
+                .LiveCalls { live: 5, reply: "r", calls: [LiveCall { call_id: "b", name: "look", arguments: r#"{"at":"Rome"}"#, whole: true }] },
+                .LiveHandedOver { live: 5, call_id: "b", result: 18 },
+                closed_event(5, .Stopped, "", "", HUNDRED, false),
+            ],
+            log: [
+                LIVE_QUESTION,
+                LIVE_YES,
+                ALLOWED_OPENING,
+                r#"{"kind":"live_ready","id":6,"live":5}"#,
+                r#"{"kind":"live_usage","id":7,"live":5,"tokens":{"input":30,"output":20},"given":{"input_tokens":30,"output_tokens":20}}"#,
+                r#"{"kind":"live_calls","id":8,"live":5,"name":"r","calls":[{"call_id":"a","name":"look","arguments":"{\"at\":\"Rome\"}","whole":true}]}"#,
+                r#"{"kind":"function_question","id":9,"reply":8,"call_id":"a"}"#,
+                r#"{"kind":"function_answer","id":10,"question":9,"how":"yes"}"#,
+                r#"{"kind":"function_run","id":11,"reply":8,"call_id":"a"}"#,
+                r#"{"kind":"function_result","id":12,"reply":8,"call_id":"a","how":"done","output":"Sunny"}"#,
+                r#"{"kind":"live_handed","id":13,"live":5,"result":12}"#,
+                r#"{"kind":"live_usage","id":14,"live":5,"tokens":{"input":30,"output":20},"given":{"input_tokens":30,"output_tokens":20}}"#,
+                r#"{"kind":"live_calls","id":15,"live":5,"name":"r","calls":[{"call_id":"b","name":"look","arguments":"{\"at\":\"Rome\"}","whole":true}]}"#,
+                r#"{"kind":"function_question","id":16,"reply":15,"call_id":"b"}"#,
+                r#"{"kind":"function_answer","id":17,"question":16,"how":"no","why":"Not today."}"#,
+                r#"{"kind":"function_result","id":18,"reply":15,"call_id":"b","how":"refused","output":"The function did not run: Not today."}"#,
+                r#"{"kind":"live_handed","id":19,"live":5,"result":18}"#,
+                r#"{"kind":"live_closed","id":20,"live":5,"how":"stopped","tokens":{"input":60,"output":40},"exact":false}"#,
+            ],
+        },
+        LiveCase {
+            name: "a policy that waits holds up one call and nothing else",
+            functions: true, policy: true, decisions: [GO, .Wait, GO],
+            steps: [OPEN_SESSION, READY, calls([see("a")]), calls([peek("b")]), returns("b"), SPOKEN, .Give { input: .Decided { question: 9, decision: GO } }, returns("a"), STOP],
+            does: ["ask 3", "connect", "may a", "may b", "run peek for b", "result of b", "reply", "run look for a", "result of a", "close"],
+            events: [
+                .LiveReady { live: 5 },
+                used_event(5),
+                .LiveCalls { live: 5, reply: "r", calls: [LiveCall { call_id: "a", name: "look", arguments: r#"{"at":"Rome"}"#, whole: true }] },
+                used_event(5),
+                .LiveCalls { live: 5, reply: "r", calls: [LiveCall { call_id: "b", name: "peek", arguments: "{}", whole: true }] },
+                .LiveHandedOver { live: 5, call_id: "b", result: 15 },
+                .LivePersonSaid { live: 5, text: "Hi" },
+                .LiveUsage { live: 5, usage: .Some(LiveUsage { amount: .Time { ms: 1500 }, given: r#"{"type":"duration","seconds":1.5}"# }) },
+                .LiveHandedOver { live: 5, call_id: "a", result: 21 },
+                closed_event(5, .Stopped, "", "", HUNDRED, false),
+            ],
+            log: [
+                LIVE_QUESTION,
+                LIVE_YES,
+                ALLOWED_OPENING,
+                r#"{"kind":"live_ready","id":6,"live":5}"#,
+                r#"{"kind":"live_usage","id":7,"live":5,"tokens":{"input":30,"output":20},"given":{"input_tokens":30,"output_tokens":20}}"#,
+                r#"{"kind":"live_calls","id":8,"live":5,"name":"r","calls":[{"call_id":"a","name":"look","arguments":"{\"at\":\"Rome\"}","whole":true}]}"#,
+                r#"{"kind":"function_question","id":9,"reply":8,"call_id":"a"}"#,
+                r#"{"kind":"live_usage","id":10,"live":5,"tokens":{"input":30,"output":20},"given":{"input_tokens":30,"output_tokens":20}}"#,
+                r#"{"kind":"live_calls","id":11,"live":5,"name":"r","calls":[{"call_id":"b","name":"peek","arguments":"{}","whole":true}]}"#,
+                r#"{"kind":"function_question","id":12,"reply":11,"call_id":"b"}"#,
+                r#"{"kind":"function_answer","id":13,"question":12,"how":"yes"}"#,
+                r#"{"kind":"function_run","id":14,"reply":11,"call_id":"b"}"#,
+                r#"{"kind":"function_result","id":15,"reply":11,"call_id":"b","how":"done","output":"Sunny"}"#,
+                r#"{"kind":"live_handed","id":16,"live":5,"result":15}"#,
+                r#"{"kind":"live_said","id":17,"live":5,"text":"Hi"}"#,
+                r#"{"kind":"live_usage","id":18,"live":5,"tokens":null,"ms":1500,"given":{"type":"duration","seconds":1.5}}"#,
+                r#"{"kind":"function_answer","id":19,"question":9,"how":"yes"}"#,
+                r#"{"kind":"function_run","id":20,"reply":8,"call_id":"a"}"#,
+                r#"{"kind":"function_result","id":21,"reply":8,"call_id":"a","how":"done","output":"Sunny"}"#,
+                r#"{"kind":"live_handed","id":22,"live":5,"result":21}"#,
+                r#"{"kind":"live_closed","id":23,"live":5,"how":"stopped","tokens":{"input":60,"output":40},"exact":false}"#,
+            ],
+        },
+        LiveCase {
+            name: "a result that comes during speech is handed over at once, and its reply is asked for after",
+            functions: true,
+            steps: [OPEN_SESSION, READY, calls([see("a")]), began("s"), sound("s", "i", 2000), returns("a"), reply_done("s", "completed", ""), STOP],
+            does: ["connect", "run look for a", "result of a", "reply", "close"],
+            events: [
+                .LiveReady { live: 3 },
+                used_event(3),
+                .LiveCalls { live: 3, reply: "r", calls: [LiveCall { call_id: "a", name: "look", arguments: r#"{"at":"Rome"}"#, whole: true }] },
+                .LiveReplyBegan { live: 3, reply: "s" },
+                .LiveHandedOver { live: 3, call_id: "a", result: 9 },
+                .LiveReplyFinished { live: 3, reply: "s", how: .Whole, why: "", ms: 2000, text: "" },
+                used_event(3),
+                .LiveReplyInterrupted { live: 3, reply: "s", by: .App, ms: 0, exact: false, approximate_text: .Some("") },
+                closed_event(3, .Stopped, "", "", HUNDRED, false),
+            ],
+            log: [
+                OPENING,
+                READY_LINE,
+                USED_LINE,
+                CALL_LINE,
+                RUN_LINE,
+                r#"{"kind":"live_reply","id":8,"live":3,"name":"s"}"#,
+                r#"{"kind":"function_result","id":9,"reply":6,"call_id":"a","how":"done","output":"Sunny"}"#,
+                r#"{"kind":"live_handed","id":10,"live":3,"result":9}"#,
+                r#"{"kind":"live_finished","id":11,"reply":8,"how":"whole","ms":2000,"text":""}"#,
+                r#"{"kind":"live_usage","id":12,"live":3,"tokens":{"input":30,"output":20},"given":{"input_tokens":30,"output_tokens":20}}"#,
+                r#"{"kind":"live_interrupted","id":13,"reply":8,"by":"app","ms":0,"exact":false,"approximate_text":""}"#,
+                r#"{"kind":"live_closed","id":14,"live":3,"how":"stopped","tokens":{"input":60,"output":40},"exact":false}"#,
+            ],
+        },
+        LiveCase {
+            name: "results that come while the log is being written take their turn, and one reply is asked for",
+            functions: true,
+            steps: [OPEN_SESSION, READY, calls([see("a"), peek("b")]), .Hold, RAIN, returns("b"), returns("a"), .GoOn, STOP],
+            does: ["connect", "run look for a", "run peek for b", "news Rain", "reply", "result of b", "result of a", "close"],
+            events: [
+                .LiveReady { live: 3 },
+                used_event(3),
+                .LiveCalls { live: 3, reply: "r", calls: [LiveCall { call_id: "a", name: "look", arguments: r#"{"at":"Rome"}"#, whole: true }, LiveCall { call_id: "b", name: "peek", arguments: "{}", whole: true }] },
+                .LiveNews { live: 3, text: "Rain" },
+                .LiveHandedOver { live: 3, call_id: "b", result: 10 },
+                .LiveHandedOver { live: 3, call_id: "a", result: 12 },
+                closed_event(3, .Stopped, "", "", FIFTY, false),
+            ],
+            log: [
+                OPENING,
+                READY_LINE,
+                USED_LINE,
+                CALLS_LINE,
+                RUN_LINE,
+                r#"{"kind":"function_run","id":8,"reply":6,"call_id":"b"}"#,
+                r#"{"kind":"live_news","id":9,"live":3,"text":"Rain"}"#,
+                r#"{"kind":"function_result","id":10,"reply":6,"call_id":"b","how":"done","output":"Sunny"}"#,
+                r#"{"kind":"live_handed","id":11,"live":3,"result":10}"#,
+                r#"{"kind":"function_result","id":12,"reply":6,"call_id":"a","how":"done","output":"Sunny"}"#,
+                r#"{"kind":"live_handed","id":13,"live":3,"result":12}"#,
+                r#"{"kind":"live_closed","id":14,"live":3,"how":"stopped","tokens":{"input":30,"output":20},"exact":false}"#,
+            ],
+        },
+        LiveCase {
+            name: "a result that comes after an interruption is handed over",
+            functions: true,
+            steps: [OPEN_SESSION, READY, calls([see("a")]), began("s"), sound("s", "i", 2000), INTERRUPT, .Stops { ms: 500 }, reply_done("s", "cancelled", "client_cancelled"), returns("a"), STOP],
+            does: ["connect", "run look for a", "stop s", "cancel s", "shorten i to 500", "result of a", "reply", "close"],
+            events: [
+                .LiveReady { live: 3 },
+                used_event(3),
+                .LiveCalls { live: 3, reply: "r", calls: [LiveCall { call_id: "a", name: "look", arguments: r#"{"at":"Rome"}"#, whole: true }] },
+                .LiveReplyBegan { live: 3, reply: "s" },
+                .LiveReplyInterrupted { live: 3, reply: "s", by: .App, ms: 500, exact: true, approximate_text: .Some("") },
+                .LiveReplyFinished { live: 3, reply: "s", how: .App, why: "", ms: 2000, text: "" },
+                used_event(3),
+                .LiveHandedOver { live: 3, call_id: "a", result: 12 },
+                closed_event(3, .Stopped, "", "", HUNDRED, false),
+            ],
+            log: [
+                OPENING,
+                READY_LINE,
+                USED_LINE,
+                CALL_LINE,
+                RUN_LINE,
+                r#"{"kind":"live_reply","id":8,"live":3,"name":"s"}"#,
+                r#"{"kind":"live_interrupted","id":9,"reply":8,"by":"app","ms":500,"exact":true,"approximate_text":""}"#,
+                r#"{"kind":"live_finished","id":10,"reply":8,"how":"app","ms":2000,"text":""}"#,
+                r#"{"kind":"live_usage","id":11,"live":3,"tokens":{"input":30,"output":20},"given":{"input_tokens":30,"output_tokens":20}}"#,
+                r#"{"kind":"function_result","id":12,"reply":6,"call_id":"a","how":"done","output":"Sunny"}"#,
+                r#"{"kind":"live_handed","id":13,"live":3,"result":12}"#,
+                r#"{"kind":"live_closed","id":14,"live":3,"how":"stopped","tokens":{"input":60,"output":40},"exact":false}"#,
+            ],
+        },
+        LiveCase {
+            name: "a result that comes after the session was stopped is saved and not handed over, and nothing starts",
+            functions: true, policy: true, decisions: [GO, GO, .Wait],
+            steps: [OPEN_SESSION, READY, calls([see("a"), peek("b")]), STOP, returns("a")],
+            does: ["ask 3", "connect", "may a", "may b", "run look for a", "close"],
+            events: [
+                .LiveReady { live: 5 },
+                used_event(5),
+                .LiveCalls { live: 5, reply: "r", calls: [LiveCall { call_id: "a", name: "look", arguments: r#"{"at":"Rome"}"#, whole: true }, LiveCall { call_id: "b", name: "peek", arguments: "{}", whole: true }] },
+                closed_event(5, .Stopped, "", "", FIFTY, true),
+            ],
+            log: [
+                LIVE_QUESTION,
+                LIVE_YES,
+                ALLOWED_OPENING,
+                r#"{"kind":"live_ready","id":6,"live":5}"#,
+                r#"{"kind":"live_usage","id":7,"live":5,"tokens":{"input":30,"output":20},"given":{"input_tokens":30,"output_tokens":20}}"#,
+                r#"{"kind":"live_calls","id":8,"live":5,"name":"r","calls":[{"call_id":"a","name":"look","arguments":"{\"at\":\"Rome\"}","whole":true},{"call_id":"b","name":"peek","arguments":"{}","whole":true}]}"#,
+                r#"{"kind":"function_question","id":9,"reply":8,"call_id":"a"}"#,
+                r#"{"kind":"function_question","id":10,"reply":8,"call_id":"b"}"#,
+                r#"{"kind":"function_answer","id":11,"question":9,"how":"yes"}"#,
+                r#"{"kind":"function_run","id":12,"reply":8,"call_id":"a"}"#,
+                r#"{"kind":"function_result","id":13,"reply":8,"call_id":"b","how":"failed","output":"The function did not run: the live session was over"}"#,
+                r#"{"kind":"function_result","id":14,"reply":8,"call_id":"a","how":"done","output":"Sunny"}"#,
+                r#"{"kind":"live_closed","id":15,"live":5,"how":"stopped","tokens":{"input":30,"output":20},"exact":true}"#,
+            ],
+        },
+        LiveCase {
+            name: "a connection that is lost does not lose the result, and a turn can follow",
+            functions: true,
+            steps: [OPEN_SESSION, READY, calls([see("a")]), .Breaks { why: "reset" }, .Crashes { call: "a", why: "no map" }, .Give { input: .Message { text: "Hello" } }],
+            does: ["connect", "run look for a"],
+            events: [
+                .LiveReady { live: 3 },
+                used_event(3),
+                .LiveCalls { live: 3, reply: "r", calls: [LiveCall { call_id: "a", name: "look", arguments: r#"{"at":"Rome"}"#, whole: true }] },
+                closed_event(3, .Lost, "", "reset", FIFTY, false),
+                .MessageSaved { entry: 10 },
+                .TurnEnded { turn: 10, how: .Unknown, why: "offline" },
+            ],
+            log: [
+                OPENING,
+                READY_LINE,
+                USED_LINE,
+                CALL_LINE,
+                RUN_LINE,
+                r#"{"kind":"function_result","id":8,"reply":6,"call_id":"a","how":"failed","output":"The function failed: no map"}"#,
+                r#"{"kind":"live_closed","id":9,"live":3,"how":"lost","why":"reset","tokens":{"input":30,"output":20},"exact":false}"#,
+                r#"{"kind":"message","id":10,"text":"Hello"}"#,
+                r#"{"kind":"model_call","id":11,"turn":10,"model":"m"}"#,
+                r#"{"kind":"turn_ended","id":12,"turn":10,"how":"unknown","why":"offline"}"#,
+            ],
+        },
+        LiveCase {
+            name: "a call that can't run is answered, and the service hears why",
+            functions: true,
+            steps: [OPEN_SESSION, READY, calls([call("a", "look", "{"), call("b", "jump", "{}"), see("c").replace("\"id\":\"fc_c\"", "\"status\":\"incomplete\"")]), STOP],
+            does: ["connect", "result of a", "reply", "result of b", "result of c", "close"],
+            events: [
+                .LiveReady { live: 3 },
+                used_event(3),
+                .LiveCalls { live: 3, reply: "r", calls: [LiveCall { call_id: "a", name: "look", arguments: "{", whole: true }, LiveCall { call_id: "b", name: "jump", arguments: "{}", whole: true }, LiveCall { call_id: "c", name: "look", arguments: r#"{"at":"Rome"}"#, whole: false }] },
+                .LiveHandedOver { live: 3, call_id: "a", result: 7 },
+                .LiveHandedOver { live: 3, call_id: "b", result: 9 },
+                .LiveHandedOver { live: 3, call_id: "c", result: 11 },
+                closed_event(3, .Stopped, "", "", FIFTY, false),
+            ],
+            log: [
+                OPENING,
+                READY_LINE,
+                USED_LINE,
+                r#"{"kind":"live_calls","id":6,"live":3,"name":"r","calls":[{"call_id":"a","name":"look","arguments":"{","whole":true},{"call_id":"b","name":"jump","arguments":"{}","whole":true},{"call_id":"c","name":"look","arguments":"{\"at\":\"Rome\"}","whole":false}]}"#,
+                r#"{"kind":"function_result","id":7,"reply":6,"call_id":"a","how":"refused","output":"The function did not run: the arguments can't be read: expected str at byte 1 of them"}"#,
+                r#"{"kind":"live_handed","id":8,"live":3,"result":7}"#,
+                r#"{"kind":"function_result","id":9,"reply":6,"call_id":"b","how":"refused","output":"The function did not run: there is no function jump"}"#,
+                r#"{"kind":"live_handed","id":10,"live":3,"result":9}"#,
+                r#"{"kind":"function_result","id":11,"reply":6,"call_id":"c","how":"refused","output":"The function did not run: the service cut the call off"}"#,
+                r#"{"kind":"live_handed","id":12,"live":3,"result":11}"#,
+                r#"{"kind":"live_closed","id":13,"live":3,"how":"stopped","tokens":{"input":30,"output":20},"exact":false}"#,
+            ],
+        },
+        LiveCase {
+            name: "a call without an id and an id used twice are told, and the other calls run",
+            functions: true,
+            steps: [OPEN_SESSION, READY, calls([r#"{"type":"function_call","call_id":7,"name":"look"}"#, peek("a"), peek("a")]), returns("a"), calls([see("a")]), .Hears { message: r#"{"type":"response.done","response":{"id":"s","status":"completed","output":7}}"# }, STOP],
+            does: ["connect", "run peek for a", "result of a", "reply", "close"],
+            events: [
+                .LiveReady { live: 3 },
+                .LiveUnreadable { live: 3, why: r#"the service sent a function call without an id: {"type":"function_call","call_id":7,"name":"look"}"# },
+                .LiveUnreadable { live: 3, why: "the service used the id of a function call again: a" },
+                used_event(3),
+                .LiveCalls { live: 3, reply: "r", calls: [LiveCall { call_id: "a", name: "peek", arguments: "{}", whole: true }] },
+                .LiveHandedOver { live: 3, call_id: "a", result: 8 },
+                .LiveUnreadable { live: 3, why: "the service used the id of a function call again: a" },
+                used_event(3),
+                .LiveUnreadable { live: 3, why: "the output of a reply can't be read: expected an array at byte 75" },
+                .LiveUsage { live: 3, usage: .None },
+                closed_event(3, .Stopped, "", "", HUNDRED, false),
+            ],
+            log: [
+                OPENING,
+                READY_LINE,
+                USED_LINE,
+                r#"{"kind":"live_calls","id":6,"live":3,"name":"r","calls":[{"call_id":"a","name":"peek","arguments":"{}","whole":true}]}"#,
+                RUN_LINE,
+                RESULT_LINE,
+                HANDED_LINE,
+                r#"{"kind":"live_usage","id":10,"live":3,"tokens":{"input":30,"output":20},"given":{"input_tokens":30,"output_tokens":20}}"#,
+                r#"{"kind":"live_usage","id":11,"live":3,"tokens":null,"given":null}"#,
+                r#"{"kind":"live_closed","id":12,"live":3,"how":"stopped","tokens":{"input":60,"output":40},"exact":false}"#,
+            ],
+        },
+        LiveCase {
+            name: "a function that fails and a result that the service refuses don't end the session, and news goes beside them",
+            functions: true,
+            steps: [
+                OPEN_SESSION, READY, calls([see("a")]), RAIN, .Crashes { call: "a", why: "no map" },
+                .Hears { message: r#"{"type":"error","error":{"code":"bad_item","message":"Unknown call.","event_id":"TOLD"}}"# }, STOP,
+            ],
+            does: ["connect", "run look for a", "news Rain", "reply", "result of a", "close"],
+            events: [
+                .LiveReady { live: 3 },
+                used_event(3),
+                .LiveCalls { live: 3, reply: "r", calls: [LiveCall { call_id: "a", name: "look", arguments: r#"{"at":"Rome"}"#, whole: true }] },
+                .LiveNews { live: 3, text: "Rain" },
+                .LiveHandedOver { live: 3, call_id: "a", result: 9 },
+                .LiveRefused { live: 3, code: "bad_item", why: "Unknown call." },
+                closed_event(3, .Stopped, "", "", FIFTY, false),
+            ],
+            log: [
+                OPENING,
+                READY_LINE,
+                USED_LINE,
+                CALL_LINE,
+                RUN_LINE,
+                r#"{"kind":"live_news","id":8,"live":3,"text":"Rain"}"#,
+                r#"{"kind":"function_result","id":9,"reply":6,"call_id":"a","how":"failed","output":"The function failed: no map"}"#,
+                r#"{"kind":"live_handed","id":10,"live":3,"result":9}"#,
+                r#"{"kind":"live_refused","id":11,"live":3,"code":"bad_item","why":"Unknown call."}"#,
+                r#"{"kind":"live_closed","id":12,"live":3,"how":"stopped","tokens":{"input":30,"output":20},"exact":false}"#,
+            ],
+        },
+        LiveCase {
+            name: "calls that can't be saved are not made",
+            functions: true,
+            steps: [OPEN_SESSION, READY, .FailAfter { n: 1 }, calls([see("a")]), OPEN_SESSION, STOP],
+            does: ["connect", "close", "connect", "close"],
+            events: [
+                .LiveReady { live: 3 },
+                used_event(3),
+                .LiveCalls { live: 3, reply: "r", calls: [LiveCall { call_id: "a", name: "look", arguments: r#"{"at":"Rome"}"#, whole: true }] },
+                closed_event(3, .Failed, "", "disk full", FIFTY, true),
+                closed_event(7, .Stopped, "", "", ZERO, true),
+            ],
+            log: [
+                OPENING,
+                READY_LINE,
+                USED_LINE,
+                r#"{"kind":"live_closed","id":6,"live":3,"how":"failed","why":"disk full","tokens":{"input":30,"output":20},"exact":true}"#,
+                r#"{"kind":"live_opening","id":7,"model":"live","voice":"v"}"#,
+                r#"{"kind":"live_closed","id":8,"live":7,"how":"stopped","tokens":{"input":0,"output":0},"exact":true}"#,
+            ],
+        },
+        LiveCase {
+            name: "a run that can't be saved does not start",
+            functions: true,
+            steps: [OPEN_SESSION, READY, .FailAfter { n: 2 }, calls([see("a")]), OPEN_SESSION, STOP],
+            does: ["connect", "close", "connect", "close"],
+            events: [
+                .LiveReady { live: 3 },
+                used_event(3),
+                .LiveCalls { live: 3, reply: "r", calls: [LiveCall { call_id: "a", name: "look", arguments: r#"{"at":"Rome"}"#, whole: true }] },
+                closed_event(3, .Failed, "", "disk full", FIFTY, true),
+                closed_event(9, .Stopped, "", "", ZERO, true),
+            ],
+            log: [
+                OPENING,
+                READY_LINE,
+                USED_LINE,
+                CALL_LINE,
+                r#"{"kind":"function_result","id":7,"reply":6,"call_id":"a","how":"failed","output":"The function did not run: disk full"}"#,
+                r#"{"kind":"live_closed","id":8,"live":3,"how":"failed","why":"disk full","tokens":{"input":30,"output":20},"exact":true}"#,
+                r#"{"kind":"live_opening","id":9,"model":"live","voice":"v"}"#,
+                r#"{"kind":"live_closed","id":10,"live":9,"how":"stopped","tokens":{"input":0,"output":0},"exact":true}"#,
+            ],
+        },
+        LiveCase {
+            name: "a result that can't be saved is not handed over, and is saved before the next session",
+            functions: true,
+            steps: [OPEN_SESSION, READY, calls([see("a"), peek("b")]), .FailAfter { n: 0 }, returns("a"), returns("b"), OPEN_SESSION, STOP],
+            does: ["connect", "run look for a", "run peek for b", "close", "connect", "close"],
+            events: [
+                .LiveReady { live: 3 },
+                used_event(3),
+                .LiveCalls { live: 3, reply: "r", calls: [LiveCall { call_id: "a", name: "look", arguments: r#"{"at":"Rome"}"#, whole: true }, LiveCall { call_id: "b", name: "peek", arguments: "{}", whole: true }] },
+                closed_event(3, .Failed, "", "disk full", FIFTY, true),
+                closed_event(12, .Stopped, "", "", ZERO, true),
+            ],
+            log: [
+                OPENING,
+                READY_LINE,
+                USED_LINE,
+                CALLS_LINE,
+                RUN_LINE,
+                r#"{"kind":"function_run","id":8,"reply":6,"call_id":"b"}"#,
+                r#"{"kind":"function_result","id":9,"reply":6,"call_id":"a","how":"done","output":"Sunny"}"#,
+                r#"{"kind":"function_result","id":10,"reply":6,"call_id":"b","how":"done","output":"Sunny"}"#,
+                r#"{"kind":"live_closed","id":11,"live":3,"how":"failed","why":"disk full","tokens":{"input":30,"output":20},"exact":true}"#,
+                r#"{"kind":"live_opening","id":12,"model":"live","voice":"v"}"#,
+                r#"{"kind":"live_closed","id":13,"live":12,"how":"stopped","tokens":{"input":0,"output":0},"exact":true}"#,
+            ],
+        },
+        LiveCase {
+            name: "a result that was handed over is told, also when the note of it can't be saved",
+            functions: true,
+            steps: [OPEN_SESSION, READY, calls([see("a")]), .FailAfter { n: 1 }, returns("a"), OPEN_SESSION, STOP],
+            does: ["connect", "run look for a", "result of a", "reply", "close", "connect", "close"],
+            events: [
+                .LiveReady { live: 3 },
+                used_event(3),
+                .LiveCalls { live: 3, reply: "r", calls: [LiveCall { call_id: "a", name: "look", arguments: r#"{"at":"Rome"}"#, whole: true }] },
+                .LiveHandedOver { live: 3, call_id: "a", result: 8 },
+                closed_event(3, .Failed, "", "disk full", FIFTY, false),
+                closed_event(11, .Stopped, "", "", ZERO, true),
+            ],
+            log: [
+                OPENING,
+                READY_LINE,
+                USED_LINE,
+                CALL_LINE,
+                RUN_LINE,
+                RESULT_LINE,
+                HANDED_LINE,
+                r#"{"kind":"live_closed","id":10,"live":3,"how":"failed","why":"disk full","tokens":{"input":30,"output":20},"exact":false}"#,
+                r#"{"kind":"live_opening","id":11,"model":"live","voice":"v"}"#,
+                r#"{"kind":"live_closed","id":12,"live":11,"how":"stopped","tokens":{"input":0,"output":0},"exact":true}"#,
+            ],
+        },
+    ]
+}
+
 struct LiveWorld {
     core: Core,
+    policy: bool,
     store: Vec<str>,
     page: u64,
     decisions: Vec<Decision>,
@@ -831,15 +1309,21 @@ struct LiveWorld {
     name: str = "",
     /// The name of the one before it.
     earlier: str = "",
-    /// The name of the last news.
+    /// The name of the last news or result.
     news: str = "",
+    /// The questions about functions that have no answer yet.
+    questions: Vec<u64> = [],
+    /// The functions that run.
+    running: Vec<Running> = [],
+    /// The calls that had a run in this life of the program.
+    started: Vec<str> = [],
     does: Vec<str> = [],
     events: Vec<Event> = [],
 }
 
 fn LiveWorld.new(run: u64, policy: bool, page: u64, move store: Vec<str>, move decisions: Vec<Decision>) -> LiveWorld {
     let model = Model { name: "m" }
-    LiveWorld { core: if policy { Core.with_policy(run, model) } else { Core.new(run, model) }, store, page, decisions }
+    LiveWorld { core: if policy { Core.with_policy(run, model) } else { Core.new(run, model) }, policy, store, page, decisions }
 }
 
 fn LiveWorld.give(mut w: LiveWorld, move input: Input) needs { std.test.Asserts } {
@@ -861,7 +1345,8 @@ fn LiveWorld.give(mut w: LiveWorld, move input: Input) needs { std.test.Asserts 
                     assert is_kind(yes, "policy_answer") && number_after(yes, "\"question\":") == question && yes.contains(r#""how":"yes""#)
                 }
                 std.test.assert_eq("the model", model, "live")
-                std.test.assert_eq("the settings", first, SETTINGS)
+                let settings = if w.store[1] == TOOLS { SETTINGS.replace("\"audio\":{\"input\"", "$TOOL_SETTINGS\"audio\":{\"input\"") } else { SETTINGS }
+                std.test.assert_eq("the settings", first, settings)
                 w.link = .Some(id)
                 w.linked = true
                 w.does.push("connect")
@@ -875,6 +1360,10 @@ fn LiveWorld.give(mut w: LiveWorld, move input: Input) needs { std.test.Asserts 
                 }
                 if kind == "conversation.item.create" {
                     w.news = quoted_after(message, "\"event_id\":\"")
+                    if message.contains("function_call_output") {
+                        w.check_handed(message)
+                        continue
+                    }
                     let end = "\"}]}}"
                     let text = message.split("\"text\":\"")[1].replace(end, "")
                     let item = "{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"$text$end"
@@ -903,12 +1392,73 @@ fn LiveWorld.give(mut w: LiveWorld, move input: Input) needs { std.test.Asserts 
                 w.linked = false
                 w.does.push("close")
             }
+            .Ask { request: .AskFunction { question, name, arguments, same_as }, .. } => {
+                // Save first, and the store has no answer yet.
+                let line = w.store[question - 1].clone()
+                assert is_kind(line, "function_question") && answers_to(w.store, question).is_empty()
+                let call = quoted_after(line, "\"call_id\":\"")
+                assert w.made(number_after(line, "\"reply\":"), call, name, arguments)
+                w.question = question
+                w.questions.push(question)
+                let like = if same_as is .Some(past) { " like ${past.call_id} of ${past.reply}" } else { "" }
+                w.does.push("may $call$like")
+            }
+            .Ask { id, request: .Run { name, arguments } } => {
+                // Save first: the last entry is the run, and a policy has said yes to it.
+                let line = w.store[w.store.len() - 1].clone()
+                let call = quoted_after(line, "\"call_id\":\"")
+                let reply = number_after(line, "\"reply\":")
+                assert is_kind(line, "function_run") && w.made(reply, call, name, arguments)
+                assert !w.started.contains(call)
+                let asked = [n for n in entries_for(w.store, "function_question", call) if number_after(w.store[n - 1], "\"reply\":") == reply]
+                if w.policy || !asked.is_empty() {
+                    assert asked.len() == 1
+                    std.test.assert_eq("the saved answer", answers_to(w.store, asked[0]), ["yes"])
+                }
+                w.started.push(call.clone())
+                w.does.push("run $name for $call")
+                w.running.push(Running { id, call })
+            }
             .Ask { id, request } => {
                 assert w.asked.is_none()
                 w.asked = .Some(.Ask { id, request })
             }
         }
     }
+}
+
+/// Whether the saved reply `reply` of a live session made this call.
+fn LiveWorld.made(w: LiveWorld, reply: str, call: str, name: str, arguments: str) -> bool {
+    let line = w.store[(std.num.parse_u64(reply) ?? 1) - 1]
+    is_kind(line, "live_calls") && line.contains("{\"call_id\":\"$call\",\"name\":\"$name\",\"arguments\":${std.json.encode(arguments)},\"whole\":true}")
+}
+
+/// A result is handed over once it is the last entry of the log, and just as the log has it.
+fn LiveWorld.check_handed(mut w: LiveWorld, message: str) needs { std.test.Asserts } {
+    let line = w.store[w.store.len() - 1].clone()
+    let call = quoted_after(message, "\"call_id\":\"")
+    assert is_kind(line, "function_result") && quoted_after(line, "\"call_id\":\"") == call && !w.news.is_empty()
+    let output = after(line, "\"output\":", 0)
+    let item = "{\"type\":\"function_call_output\",\"call_id\":\"$call\",\"output\":$output"
+    std.test.assert_eq("the result", message, "{\"type\":\"conversation.item.create\",\"event_id\":\"${w.news}\",\"item\":$item}")
+    w.does.push("result of $call")
+}
+
+/// The function of this call is over.
+fn LiveWorld.end_function(mut w: LiveWorld, call: str, move how: Result<str, str>) needs { std.test.Asserts } {
+    for at in 0..w.running.len() {
+        if w.running[at].call != call { continue }
+        let id = w.running[at].id
+        let _ = w.running.try_remove(at)
+        w.give(match move how {
+            .Ok(output) => .Result { id, output },
+            .Err(why) => .Failed { id, why },
+        })
+        // The second answer to a request counts for nothing.
+        w.give(.Result { id, output: "twice" })
+        return
+    }
+    std.test.assert_eq("the function that runs", "none", call)
 }
 
 fn LiveWorld.answer(mut w: LiveWorld) needs { std.test.Asserts } {
@@ -950,7 +1500,15 @@ fn LiveWorld.answer(mut w: LiveWorld) needs { std.test.Asserts } {
 }
 
 fn LiveWorld.answer_all(mut w: LiveWorld) needs { std.test.Asserts } {
-    while !w.held && w.asked.is_some() { w.answer() }
+    while !w.held && (w.asked.is_some() || !w.questions.is_empty()) {
+        if w.asked.is_some() {
+            w.answer()
+            continue
+        }
+        let question = w.questions.try_remove(0) ?? 0
+        let decision = w.decisions.try_remove(0) ?? yes()
+        w.give(.Decided { question, decision })
+    }
 }
 
 fn LiveWorld.play(mut w: LiveWorld, step: LiveStep) needs { std.test.Asserts } {
@@ -973,6 +1531,9 @@ fn LiveWorld.play(mut w: LiveWorld, step: LiveStep) needs { std.test.Asserts } {
         .TimeUp => w.give(.TimeUp { id: timer }),
         .TimerBreaks { why } => w.give(.Failed { id: timer, why: why.clone() }),
         .Decide { decision } => w.give(.Decided { question: w.question, decision: decision.clone() }),
+        .Returns { call, output } => w.end_function(call, .Ok(output.clone())),
+        .Crashes { call, why } => w.end_function(call, .Err(why.clone())),
+        .AllReturn => while !w.running.is_empty() { w.end_function(w.running[0].call.clone(), .Ok("Late")) },
         .FailAfter { n } => { w.fail_after = .Some(n) }
         .Hold => { w.held = true }
         .Answer => w.answer(),
@@ -991,12 +1552,31 @@ fn LiveWorld.finish(mut w: LiveWorld, label: str) needs { std.test.Asserts } {
     again.play(.Give { input: .Open })
     std.test.assert_eq("$label: opened again", again.events.len() == 1 && again.events[0] is .Opened { .. }, true)
     std.test.assert_eq("$label: log stays", again.store, w.store)
+    w.check_results(label)
+}
+
+/// Each call in the log has one result, was handed over once at most, and ran once at most.
+fn LiveWorld.check_results(w: LiveWorld, label: str) needs { std.test.Asserts } {
+    for at in 0..w.store.len() {
+        let line = w.store[at]
+        if is_kind(line, "function_result") {
+            let handed = [n for n in 0..w.store.len() if is_kind(w.store[n], "live_handed") && number_after(w.store[n], "\"result\":") == "${at + 1}"]
+            std.test.assert_eq("$label: entry ${at + 1} is handed over once at most", handed.len() <= 1, true)
+        }
+        if !is_kind(line, "live_calls") { continue }
+        for called in calls_in(line) {
+            for (kind, least) in [("function_result", 1u64), ("function_run", 0)] {
+                let found = [n for n in entries_for(w.store, kind, called.id) if number_after(w.store[n - 1], "\"reply\":") == "${at + 1}"]
+                std.test.assert_eq("$label: one $kind for ${called.id}", found.len() == 1 || found.len() == least, true)
+            }
+        }
+    }
 }
 
 test "live sessions, straight through" {
-    for case in live_cases() {
+    for case in join(live_cases(), live_function_cases()) {
         for page in [1u64, 1000] {
-            let w = LiveWorld.new(1, case.policy, page, [FORMAT, BRIEF], case.decisions.clone())
+            let w = LiveWorld.new(1, case.policy, page, [FORMAT, if case.functions { TOOLS } else { BRIEF }], case.decisions.clone())
             w.play(.Give { input: .Open })
             w.events.clear()
             for step in case.steps { w.play(step) }
@@ -1008,8 +1588,20 @@ test "live sessions, straight through" {
     }
 }
 
+const CALL_LINE: str = r#"{"kind":"live_calls","id":6,"live":3,"name":"r","calls":[{"call_id":"a","name":"look","arguments":"{\"at\":\"Rome\"}","whole":true}]}"#
+/// The same with a second call, whose function is safe to repeat.
+const CALLS_LINE: str = r#"{"kind":"live_calls","id":6,"live":3,"name":"r","calls":[{"call_id":"a","name":"look","arguments":"{\"at\":\"Rome\"}","whole":true},{"call_id":"b","name":"peek","arguments":"{}","whole":true}]}"#
+const RUN_LINE: str = r#"{"kind":"function_run","id":7,"reply":6,"call_id":"a"}"#
+const RESULT_LINE: str = r#"{"kind":"function_result","id":8,"reply":6,"call_id":"a","how":"done","output":"Sunny"}"#
+const FIFTY_TEXT: str = r#"{"input":30,"output":20}"#
+
+/// The end of session 3, as entry `id`, when the log was opened again.
+fn lost_line(id: u64, tokens: str) -> str {
+    "{\"kind\":\"live_closed\",\"id\":$id,\"live\":3,\"how\":\"unknown\",\"why\":\"$REOPENED\",\"tokens\":$tokens,\"exact\":false}"
+}
+
 /// A log that a crash left behind, after its first two entries, and what opening it does.
-struct Crash { name: str, log: Vec<str>, decisions: Vec<Decision> = [], does: Vec<str> = [], events: Vec<Event> = [], adds: Vec<str> = [] }
+struct Crash { name: str, functions: bool = false, log: Vec<str>, decisions: Vec<Decision> = [], does: Vec<str> = [], events: Vec<Event> = [], adds: Vec<str> = [] }
 
 fn crashes() -> Vec<Crash> {
     [
@@ -1064,13 +1656,67 @@ fn crashes() -> Vec<Crash> {
                 "{\"kind\":\"live_closed\",\"id\":9,\"live\":3,\"how\":\"unknown\",\"why\":\"$REOPENED\",\"tokens\":null,\"exact\":false}",
             ],
         },
+        Crash {
+            name: "a call that had not started does not run, and has its result before the end", functions: true,
+            log: [OPENING, READY_LINE, USED_LINE, CALLS_LINE], events: [closed_event(3, .Unknown, "", REOPENED, FIFTY, false)],
+            adds: [
+                r#"{"kind":"function_result","id":7,"reply":6,"call_id":"a","how":"failed","output":"The function did not run: the live session was over"}"#,
+                r#"{"kind":"function_result","id":8,"reply":6,"call_id":"b","how":"failed","output":"The function did not run: the live session was over"}"#,
+                lost_line(9, FIFTY_TEXT),
+            ],
+        },
+        Crash {
+            name: "the policy is not asked again about a call of a session that is over", functions: true,
+            log: [
+                OPENING, READY_LINE, USED_LINE, CALLS_LINE, r#"{"kind":"function_question","id":7,"reply":6,"call_id":"a"}"#,
+                r#"{"kind":"function_question","id":8,"reply":6,"call_id":"b"}"#, r#"{"kind":"function_answer","id":9,"question":8,"how":"yes"}"#,
+            ],
+            events: [closed_event(3, .Unknown, "", REOPENED, FIFTY, false)],
+            adds: [
+                r#"{"kind":"function_result","id":10,"reply":6,"call_id":"a","how":"failed","output":"The function did not run: the live session was over"}"#,
+                r#"{"kind":"function_result","id":11,"reply":6,"call_id":"b","how":"failed","output":"The function did not run: the live session was over"}"#,
+                lost_line(12, FIFTY_TEXT),
+            ],
+        },
+        Crash {
+            name: "a call that the policy refused keeps its reason", functions: true,
+            log: [
+                OPENING, READY_LINE, USED_LINE, CALL_LINE, r#"{"kind":"function_question","id":7,"reply":6,"call_id":"a"}"#,
+                r#"{"kind":"function_answer","id":8,"question":7,"how":"no","why":"Not today."}"#,
+            ],
+            events: [closed_event(3, .Unknown, "", REOPENED, FIFTY, false)],
+            adds: [
+                r#"{"kind":"function_result","id":9,"reply":6,"call_id":"a","how":"refused","output":"The function did not run: Not today."}"#,
+                lost_line(10, FIFTY_TEXT),
+            ],
+        },
+        Crash {
+            name: "a function that may have run does not run again, also if it is safe to repeat", functions: true,
+            log: [OPENING, READY_LINE, USED_LINE, CALLS_LINE, RUN_LINE, r#"{"kind":"function_run","id":8,"reply":6,"call_id":"b"}"#],
+            events: [closed_event(3, .Unknown, "", REOPENED, FIFTY, false)],
+            adds: [
+                "{\"kind\":\"function_result\",\"id\":9,\"reply\":6,\"call_id\":\"a\",\"how\":\"unknown\",\"output\":\"$NO_RESULT\"}",
+                "{\"kind\":\"function_result\",\"id\":10,\"reply\":6,\"call_id\":\"b\",\"how\":\"unknown\",\"output\":\"$NO_RESULT\"}",
+                lost_line(11, FIFTY_TEXT),
+            ],
+        },
+        Crash {
+            name: "a result that may not have been handed over is not handed over again", functions: true,
+            log: [OPENING, READY_LINE, USED_LINE, CALL_LINE, RUN_LINE, RESULT_LINE],
+            events: [closed_event(3, .Unknown, "", REOPENED, FIFTY, false)], adds: [lost_line(9, FIFTY_TEXT)],
+        },
+        Crash {
+            name: "nor is one that was", functions: true,
+            log: [OPENING, READY_LINE, USED_LINE, CALL_LINE, RUN_LINE, RESULT_LINE, HANDED_LINE],
+            events: [closed_event(3, .Unknown, "", REOPENED, FIFTY, false)], adds: [lost_line(10, FIFTY_TEXT)],
+        },
     ]
 }
 
 test "live sessions after a crash" {
     for crash in crashes() {
         for policy in [false, true] {
-            let w = LiveWorld.new(2, policy, 1, join([FORMAT, BRIEF], crash.log.clone()), crash.decisions.clone())
+            let w = LiveWorld.new(2, policy, 1, join([FORMAT, if crash.functions { TOOLS } else { BRIEF }], crash.log.clone()), crash.decisions.clone())
             w.play(.Give { input: .Open })
             w.events.try_remove(0)
             std.test.assert_eq("${crash.name}: what the host did", w.does, crash.does)
@@ -1083,23 +1729,27 @@ test "live sessions after a crash" {
 }
 
 /// The first `n` entries of a log with this after its first two.
-fn start_of(log: Vec<str>, n: u64) -> Vec<str> {
-    let lines: Vec<str> = [FORMAT, BRIEF]
+fn start_of(log: Vec<str>, n: u64, functions: bool) -> Vec<str> {
+    let lines: Vec<str> = [FORMAT, if functions { TOOLS } else { BRIEF }]
     for line in log { lines.push(line.clone()) }
     lines.slice(0, n)
 }
 
 /// The program can stop after any save, and the store can fail at any. Each log that leaves is good for another session.
 test "live sessions, from every start of the log and with each answer failing" {
-    for case in live_cases() {
+    for case in join(live_cases(), live_function_cases()) {
         for n in 2..=case.log.len() + 2 {
-            for fails in [Option<u64>.None, .Some(0), .Some(1), .Some(2)] {
-                let w = LiveWorld.new(2, case.policy, 1, start_of(case.log, n), [])
+            let fails_at: Vec<Option<u64>> = [.None, .Some(0), .Some(1), .Some(2)]
+            // A call has more answers that can fail: its question, yes, run, result and the note that it was handed over.
+            if case.functions { for answer in 3..12u64 { fails_at.push(.Some(answer)) } }
+            for fails in fails_at {
+                let w = LiveWorld.new(2, case.policy, 1, start_of(case.log, n, case.functions), [])
                 w.play(.Give { input: .Open })
                 let label = "${case.name}, from $n, failing at ${fails ?? 9}"
                 if w.linked { w.play(STOP) }
                 w.fail_after = fails
-                for step in [OPEN_SESSION, READY, BEGUN, OVER, STOP] { w.play(step) }
+                let over = if case.functions { calls([see("new"), peek("new too")]) } else { OVER }
+                for step in [OPEN_SESSION, READY, BEGUN, over, .AllReturn, STOP] { w.play(step) }
                 w.fail_after = .None
                 for step in [OPEN_SESSION, READY, STOP] { w.play(step) }
                 let ends = 0u64
@@ -1117,6 +1767,7 @@ test "live sessions, from every start of the log and with each answer failing" {
 
 const CLOSED_TOO_SOON: str = r#"{"kind":"live_closed","id":6,"live":3,"how":"stopped","tokens":null,"exact":false}"#
 const FINISHED_LINE: str = r#"{"kind":"live_finished","id":6,"reply":5,"how":"whole","ms":9,"text":""}"#
+const HANDED_LINE: str = r#"{"kind":"live_handed","id":9,"live":3,"result":8}"#
 const CUT_LINE: str = r#"{"kind":"live_interrupted","id":6,"reply":5,"by":"app","ms":5,"exact":true,"approximate_text":""}"#
 
 /// Entries that can't stand where they do, after the first two. The last one is refused.
@@ -1141,6 +1792,20 @@ fn misplaced() -> Vec<Vec<str>> {
         [LIVE_QUESTION, r#"{"kind":"live_opening","id":4,"model":"live","voice":"v"}"#],
         [LIVE_QUESTION, LIVE_YES, ALLOWED_OPENING.replace("\"model\":\"live\"", "\"model\":\"dear\"")],
         [HELLO, r#"{"kind":"live_question","id":4,"model":"live","voice":"v"}"#],
+        // Calls of no session, none at all, one without an id, one twice, and one that an earlier reply had.
+        [OPENING, READY_LINE, USED_LINE, CALL_LINE.replace("\"live\":3", "\"live\":2")],
+        [OPENING, READY_LINE, USED_LINE, r#"{"kind":"live_calls","id":6,"live":3,"name":"r","calls":[]}"#],
+        [OPENING, READY_LINE, USED_LINE, CALL_LINE.replace("\"call_id\":\"a\"", "\"call_id\":\"\"")],
+        [OPENING, READY_LINE, USED_LINE, CALLS_LINE.replace("\"call_id\":\"b\"", "\"call_id\":\"a\"")],
+        [OPENING, READY_LINE, USED_LINE, CALL_LINE, CALL_LINE.replace("\"id\":6", "\"id\":7")],
+        // A run of no call, a second run, a second result, and an end before the result.
+        [OPENING, READY_LINE, USED_LINE, CALL_LINE, RUN_LINE.replace("\"call_id\":\"a\"", "\"call_id\":\"b\"")],
+        [OPENING, READY_LINE, USED_LINE, CALL_LINE, RUN_LINE, RUN_LINE.replace("\"id\":7", "\"id\":8")],
+        [OPENING, READY_LINE, USED_LINE, CALL_LINE, RUN_LINE, RESULT_LINE, RESULT_LINE.replace("\"id\":8", "\"id\":9")],
+        [OPENING, READY_LINE, USED_LINE, CALL_LINE, CLOSED_TOO_SOON.replace("\"id\":6", "\"id\":7")],
+        // A result handed over before it is there, and twice.
+        [OPENING, READY_LINE, USED_LINE, CALL_LINE, RUN_LINE, r#"{"kind":"live_handed","id":8,"live":3,"result":7}"#],
+        [OPENING, READY_LINE, USED_LINE, CALL_LINE, RUN_LINE, RESULT_LINE, HANDED_LINE, HANDED_LINE.replace("\"id\":9", "\"id\":10")],
     ]
 }
 

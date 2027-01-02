@@ -37,6 +37,10 @@ priv struct Live {
     replies: Vec<LiveReply> = [],
     /// What happened and is not in the log, in order.
     facts: Vec<Event> = [],
+    /// The ids of its function calls. Each can be used once.
+    called: Vec<str> = [],
+    /// The `function_result` entries that the log does not say were handed over.
+    unhanded: Vec<u64> = [],
     /// Why the session is over. The first reason stands.
     end: Option<End> = .None,
 }
@@ -108,6 +112,9 @@ priv const REPLY_ASK: str = "ask_"
 /// The names of our messages with news begin with this.
 priv const NEWS: str = "news_"
 
+/// The names of our messages with the result of a function begin with this.
+priv const RESULT: str = "result_"
+
 priv struct End { how: LiveEnd, code: str = "", why: str }
 
 priv fn stopped_by_app() -> End { End { how: .Stopped, why: "" } }
@@ -124,6 +131,25 @@ fn Live.allows(l: Live, question: u64, model: str, voice: str) -> bool {
 fn Live.is_open(l: Live, live: u64) -> bool { l.stage is .Opened && l.entry == live }
 
 fn Live.can_close(l: Live, live: u64) -> bool { (l.stage is .Opened || l.stage is .Allowed) && l.entry == live }
+
+/// Whether these calls, which a log holds, can be told from each other and from all before them.
+fn Live.new_calls(l: Live, calls: Vec<LiveCall>) -> bool {
+    for at in 0..calls.len() {
+        if calls[at].call_id.is_empty() || l.called.contains(calls[at].call_id) { return false }
+        for before in 0..at { if calls[before].call_id == calls[at].call_id { return false } }
+    }
+    !calls.is_empty()
+}
+
+/// The log says that this result was handed over.
+fn Live.hand(mut l: Live, result: u64) {
+    for at in 0..l.unhanded.len() {
+        if l.unhanded[at] == result {
+            let _ = l.unhanded.try_remove(at)
+            return
+        }
+    }
+}
 
 fn Live.count(mut l: Live, tokens: Option<Tokens>) {
     let .Some(more) = tokens else { return }
@@ -144,10 +170,26 @@ fn Live.closed(l: Live, end: End) -> Event {
 /// The next step of the session, from what the log says and what was heard since.
 fn Core.live_on(mut c: Core) -> Vec<Output> {
     c.state = .Talking
+    // The store could not take an entry, and only functions are still to end.
+    if c.broken.is_some() { return c.close_unsaved() }
     if c.live.facts.try_remove(0) is .Some(event) {
         if c.fact_entry(event) is .Some(entry) { return c.save(entry, .LiveNoted { event }) }
     }
+    // The log was opened again, and the connection went with the program that stopped.
+    if c.live.stage is .Opened && c.live.link.is_none() && c.live.end.is_none() {
+        c.live.exact = false
+        return c.end_live(.Unknown, "", "the log was opened again before the session was closed")
+    }
+    // Nothing starts once the session is over.
+    if c.live.end.is_some() {
+        c.check_calls()
+        c.obey_all()
+        c.end_pending(SESSION_OVER)
+    }
+    if move c.save_call_step() is .Some(outputs) { return outputs }
     if c.live.end is .Some(end) {
+        // A function that runs can't be called back, and its result still belongs in the log.
+        if c.awaits_calls() { return [] }
         let event = c.live.closed(end)
         if c.live.stage is .New {
             c.live = Live {}
@@ -174,11 +216,6 @@ fn Core.live_on(mut c: Core) -> Vec<Output> {
             let request = c.next_request()
             c.state = .Asking { request: .Some(request), question: c.live.entry }
             [.Ask { id: request, request: .AskLive { question: c.live.entry, model: c.live.model.clone() } }]
-        }
-        // The log was opened again, and the connection went with the program that stopped.
-        .Opened if c.live.link.is_none() => {
-            c.live.exact = false
-            c.end_live(.Unknown, "", "the log was opened again before the session was closed")
         }
         .Opened | .None => [],
     }
@@ -223,6 +260,8 @@ fn Core.fact_entry(c: Core, event: Event) -> Option<Entry> {
         },
         .LivePersonSaid { live, text } => .Some(.LiveSaid { id, live, text: text.clone() }),
         .LiveNews { live, text } => .Some(.LiveNews { id, live, text: text.clone() }),
+        .LiveCalls { live, reply, calls } => .Some(.LiveCalls { id, live, name: reply.clone(), calls: calls.clone() }),
+        .LiveHandedOver { live, result, .. } => .Some(.LiveHanded { id, live, result }),
         .LiveRefused { live, code, why } => .Some(.LiveRefused { id, live, code: code.clone(), why: why.clone() }),
         _ => .None,
     }
@@ -232,7 +271,9 @@ fn Core.live_fetched(mut c: Core, lines: Vec<str>) -> Vec<Output> {
     c.state = .Talking
     if lines.len() != 1 { return c.end_live(.Failed, "", "the store returned ${lines.len()} of 1 entries") }
     let first = match move read_entry(lines[0], INSTRUCTIONS_ENTRY) {
-        .Ok(.Instructions { text, .. }) => live_settings(text, c.live.voice),
+        .Ok(.Instructions { text, functions, .. }) => try { live_settings(text, functions, c.live.voice)? } catch {
+            bad => { return c.end_live(.Failed, "", "the functions can't be declared: $bad") }
+        },
         .Ok(_) => { return c.end_live(.Failed, "", "entry $INSTRUCTIONS_ENTRY does not hold the instructions") }
         .Err(bad) => { return c.end_live(.Failed, "", "entry $INSTRUCTIONS_ENTRY can't be read: ${bad.why}") }
     }
@@ -282,12 +323,14 @@ fn Core.hear(mut c: Core, move heard: LiveHeard) -> Vec<Output> {
             c.live.reply = .Some(reply)
             if c.live.ask is .Sent { .. } { c.live.ask = .Sent { begun: true } }
         }
-        .ReplyEnded { reply, how, used } => {
+        .ReplyEnded { reply, how, used, calls, damaged } => {
             outputs.append_move(c.finish_reply(reply, how))
             c.live.reply = .None
             c.live.ended = true
             if used.is_none() { c.live.exact = false }
             c.note_usage(move used)
+            if damaged is .Some(why) { outputs.push(.Tell { event: .LiveUnreadable { live, why } }) }
+            outputs.append_move(c.note_calls(reply, calls))
             if c.live.ask is .Sent { begun: true } { c.live.ask = .None }
             if how is .Failed { code, why } {
                 outputs.append_move(c.end_live(.Failed, code.clone(), why.clone()))
@@ -309,8 +352,8 @@ fn Core.hear(mut c: Core, move heard: LiveHeard) -> Vec<Output> {
         .Refused { what: .NothingToCancel, .. } => {}
         // Telling the service what was heard is only our best effort.
         .Refused { request: .Some(named), .. } if named.starts_with(SHORTEN) => {}
-        // The reply that was asked for with the news is a request of its own.
-        .Refused { code, request: .Some(named), why, .. } if named.starts_with(NEWS) => c.live.facts.push(.LiveRefused { live, code, why }),
+        // The reply that was asked for with the news or the result is a request of its own.
+        .Refused { code, request: .Some(named), why, .. } if named.starts_with(NEWS) || named.starts_with(RESULT) => c.live.facts.push(.LiveRefused { live, code, why }),
         // We have asked again since, so nothing is left to do for the earlier request.
         .Refused { what: .Busy, request: .Some(named), .. } if named.starts_with(REPLY_ASK) && named != c.live.asked => {}
         .Refused { what, code, request, why } => {
@@ -350,6 +393,24 @@ fn Core.hear(mut c: Core, move heard: LiveHeard) -> Vec<Output> {
     outputs
 }
 
+/// Notes the calls that a reply made. An id that was used before can't get a second result, so such a call is only
+/// told.
+priv fn Core.note_calls(mut c: Core, reply: str, calls: Vec<LiveCall>) -> Vec<Output> {
+    let live = c.live.entry
+    let outputs: Vec<Output> = []
+    let fresh: Vec<LiveCall> = []
+    for call in calls {
+        if c.live.called.contains(call.call_id) {
+            outputs.push(.Tell { event: .LiveUnreadable { live, why: "the service used the id of a function call again: ${excerpt(call.call_id)}" } })
+            continue
+        }
+        c.live.called.push(call.call_id.clone())
+        fresh.push(call.clone())
+    }
+    if !fresh.is_empty() { c.live.facts.push(.LiveCalls { live, reply: reply.clone(), calls: fresh }) }
+    outputs
+}
+
 priv fn Core.note_usage(mut c: Core, move usage: Option<LiveUsage>) {
     if usage is .Some(LiveUsage { amount: .Tokens { tokens }, .. }) { c.live.count(.Some(tokens)) }
     c.live.facts.push(.LiveUsage { live: c.live.entry, usage })
@@ -381,14 +442,30 @@ fn Core.give_news(mut c: Core, move text: str) -> Vec<Output> {
     let message = news_message("$NEWS${id.run}_${id.n}", text)
     let outputs: Vec<Output> = [.Ask { id, request: .SendLive { on, message } }]
     c.live.facts.push(.LiveNews { live: c.live.entry, text })
-    if c.live.reply.is_none() && c.live.ask is .None {
-        outputs.append_move(c.send_ask())
-    } else {
-        // The reply under way, or one asked for before, may begin without the news.
-        c.live.ask = .Owed { open: c.live.ask is .Sent { .. } || c.live.ask is .Owed { open: true } }
-    }
+    outputs.append_move(c.ask_after())
     if c.state is .Talking { outputs.append_move(c.live_on()) }
     outputs
+}
+
+/// Hands a result, which is entry `result`, to the service, unless the session is over. The log notes it after
+/// that, and a reply is asked for.
+fn Core.hand_over(mut c: Core, result: u64, move call_id: str, output: str) -> Vec<Output> {
+    if c.live.end.is_some() { return [] }
+    let .Some(on) = c.live.link else { return [] }
+    let id = c.next_request()
+    let message = result_message("$RESULT${id.run}_${id.n}", call_id, output)
+    let outputs: Vec<Output> = [.Ask { id, request: .SendLive { on, message } }]
+    c.live.facts.push(.LiveHandedOver { live: c.live.entry, call_id, result })
+    outputs.append_move(c.ask_after())
+    outputs
+}
+
+/// Asks for a reply to what was just handed over.
+priv fn Core.ask_after(mut c: Core) -> Vec<Output> {
+    if c.live.reply.is_none() && c.live.ask is .None { return c.send_ask() }
+    // The reply under way, or one asked for before, may begin without it.
+    c.live.ask = .Owed { open: c.live.ask is .Sent { .. } || c.live.ask is .Owed { open: true } }
+    []
 }
 
 priv fn Core.send_ask(mut c: Core) -> Vec<Output> {
@@ -454,10 +531,12 @@ priv fn Core.cut_live(mut c: Core, how: LiveEnd, move code: str, move why: str) 
 }
 
 /// The store could not take an entry, so the session ends. What happened is told and not saved. The next
-/// message or session first saves the end, and what the log lacks of the replies that it has. Opening the log
+/// message or session first saves the end, and what the log lacks of the replies and the function calls that it
+/// has. The session is told as closed once no function runs. Opening the log
 /// again does so too, and then knows only what the log says.
 fn Core.live_unsaved(mut c: Core, move untold: Vec<Event>, move why: str) -> Vec<Output> {
-    let outputs = c.cut_live(.Failed, "", move why)
+    let outputs = c.cut_live(.Failed, "", why.clone())
+    c.end_pending(why)
     let facts = move untold
     facts.append_move(move std.mem.replace(mut c.live.facts, []))
     for event in facts {
@@ -465,12 +544,24 @@ fn Core.live_unsaved(mut c: Core, move untold: Vec<Event>, move why: str) -> Vec
         outputs.push(.Tell { event: event.clone() })
         let owed = match event {
             .LiveReplyFinished { reply, .. } | .LiveReplyHeard { reply, .. } | .LiveReplyInterrupted { reply, .. } => c.live.entry_of(reply).is_some(),
+            .LiveHandedOver { .. } => true,
             _ => false,
         }
         if owed { c.live.facts.push(event.clone()) }
     }
+    c.broken = .Some(why)
+    c.state = .Talking
+    outputs.append_move(c.close_unsaved())
+    outputs
+}
+
+/// Tells that the session is over, which the log does not say, once no function runs.
+priv fn Core.close_unsaved(mut c: Core) -> Vec<Output> {
+    if c.awaits_calls() { return [] }
+    let outputs: Vec<Output> = []
     if c.live.end is .Some(end) { outputs.push(.Tell { event: c.live.closed(end) }) }
     if c.live.stage is .New { c.live = Live {} }
+    c.broken = .None
     c.state = .Ready
     outputs
 }
