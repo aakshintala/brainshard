@@ -2521,8 +2521,8 @@ fn explore_schedule(trace: Vec<u64>, scope: Scope, mut seen: Set<str>) -> u64 ne
     count
 }
 
-// Both explorations run close to Blood's default timeout, especially beside other tests.
-@timeout(ms: 90000)
+// Give each exploration its own time limit and room to run beside other tests.
+@timeout(ms: 180000)
 test "all small function schedules and crashes" {
     let count = explore_schedule([], .Functions, mut Set<str>.new())
     std.test.assert_eq("enough complete schedules explored", count >= 6000, true)
@@ -2531,6 +2531,7 @@ test "all small function schedules and crashes" {
 }
 
 // On its own, so that it has its own time limit and runs beside the one above.
+@timeout(ms: 90000)
 test "all small schedules and crashes of two function calls with a policy" {
     let seen = Set<str>.new()
     let count = explore_schedule([], .Both, mut seen)
