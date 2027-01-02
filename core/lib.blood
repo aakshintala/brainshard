@@ -139,6 +139,9 @@ pub enum Request {
     /// The same for a single call that sends or makes an image or a sound. The host reads `Media` in the body from its
     /// own store, and stores what `keep` says before it hands that in as `SingleInput.Stored`. Only `Single` asks this.
     SendMedia { path: str, body: MediaBody, keep: Keep },
+    /// Get this from the model's service, and store what `keep` says as for `SendMedia`. It starts nothing and costs
+    /// nothing, so it can be asked again. Only `Single` asks this, about a job.
+    Get { path: str, keep: Keep },
     /// Run this function with these arguments, which are JSON and match its schema. Several can run
     /// side by side. The turn goes on once each of them has an answer.
     Run { name: str, arguments: str },

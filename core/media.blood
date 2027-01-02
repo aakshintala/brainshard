@@ -1,8 +1,8 @@
 /// OpenAI's services for images, speech and written-down speech: writes the request of a single call, and reads
-/// the reply. Images and sound stay with the host, and only their ids come here.
+/// the reply. A video is a job, which `core/jobs.blood` writes and reads. Images, sound and video stay with the host, and only their ids come here.
 namespace brainshard
 
-/// An image or a sound that the host keeps.
+/// An image, a sound or a video that the host keeps.
 @derive(Eq, Show, std.Json)
 pub struct Media {
     /// The host's own id for it.
@@ -22,7 +22,7 @@ pub enum MediaCall {
     Speech { voice: str },
     /// What is said in this sound, as text. `SingleCall.text` can hint at its words and style, or be empty.
     Transcript { sound: Media },
-    /// Refused for now: the only service here makes a video as a job.
+    /// A video of what `SingleCall.text` describes. The service makes it as a job, which can take minutes.
     Video {},
 }
 
@@ -55,7 +55,6 @@ priv const IMAGE_FIELD: str = "b64_json"
 /// Why nothing here can make this.
 fn MediaCall.problem(m: MediaCall, instructions: str) -> Option<SingleRefusal> {
     match m {
-        .Video { .. } => .Some(.NoVideo),
         .Speech { voice } => if voice.is_empty() { .Some(.NoVoice) } else { .None },
         .Transcript { sound } => if sound.id.is_empty() || !sound.media_type.contains("/") {
             .Some(.NoSound)
@@ -64,7 +63,7 @@ fn MediaCall.problem(m: MediaCall, instructions: str) -> Option<SingleRefusal> {
         } else {
             .None
         },
-        .Image { .. } => if instructions.is_empty() { .None } else { .Some(.NoInstructions) },
+        .Image { .. } | .Video { .. } => if instructions.is_empty() { .None } else { .Some(.NoInstructions) },
     }
 }
 
@@ -73,7 +72,8 @@ fn MediaCall.made_type(m: MediaCall) -> Option<str> {
     match m {
         .Image { .. } => .Some("image/"),
         .Speech { .. } => .Some("audio/"),
-        .Transcript { .. } | .Video { .. } => .None,
+        .Video { .. } => .Some("video/"),
+        .Transcript { .. } => .None,
     }
 }
 
@@ -96,8 +96,8 @@ priv fn media_request(call: SingleCall, makes: MediaCall) -> Request {
             w.end_object()
             .SendMedia { path: "/v1/audio/speech", body: .Json { body: w.finish() }, keep: .Body }
         }
-        // `MediaCall.problem` lets no video come this far.
-        .Image { .. } | .Video { .. } => {
+        .Video { .. } => job_request(call),
+        .Image { .. } => {
             let w = std.json.Writer.new()
             w.begin_object()
             w.field_str("model", call.model)
