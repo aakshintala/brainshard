@@ -1,0 +1,68 @@
+namespace drive
+
+struct Case {
+    name: str,
+    steps: Vec<str>,
+    /// What the last step prints, and what is wrong with it.
+    out: Vec<str>,
+    problem: str = "",
+}
+
+const ASKED: Vec<str> = ["open", "start Be brief.", "say Hello"]
+
+fn then(move steps: Vec<str>) -> Vec<str> {
+    let all = ASKED.clone()
+    all.append_move(steps)
+    all
+}
+
+fn cases() -> Vec<Case> {
+    [
+        Case {
+            name: "a plain turn",
+            steps: then(["reply Hi"]),
+            out: [
+                "> reply Hi",
+                "event: .Text { text: \"Hi\" }",
+                "request 1.8: save entry 5: {\"kind\":\"reply\",\"id\":5,\"call\":4,\"model\":\"m\",\"output\":[{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Hi\"}]}]}",
+                "request 1.9: save entry 6: {\"kind\":\"turn_ended\",\"id\":6,\"turn\":3,\"how\":\"done\"}",
+                "event: .TurnEnded { turn: 3, how: .Done, why: \"\" }",
+            ],
+        },
+        Case {
+            name: "a core started again reads the log that was left",
+            steps: then(["kill", "open"]),
+            out: [
+                "> open",
+                "request 2.1: read the log from entry 1",
+                "request 2.2: read the log from entry 5",
+                "event: .Opened { items: [Item { entry: 2, kind: .Instructions, bytes: 49 }, Item { entry: 3, kind: .Message, bytes: 40 }], functions: [] }",
+                "request 2.3: save entry 5: {\"kind\":\"turn_ended\",\"id\":5,\"turn\":3,\"how\":\"unknown\",\"why\":\"the log was opened again before the reply was saved\"}",
+                "event: .TurnEnded { turn: 3, how: .Unknown, why: \"the log was opened again before the reply was saved\" }",
+            ],
+        },
+        Case { name: "the end of the turn could not be saved", steps: ["open", "start Be brief.", "fail 5", "say Hello", "reply Hi", "save x"], out: ["> save x"], problem: "the end of the last turn is not in the log; run another turn first" },
+        Case { name: "an unknown step", steps: ["nonsense"], out: ["> nonsense"], problem: "unknown step `nonsense`; the steps are open, start, say, reply, cut, error, drop, hold, answer, fail, kill, log and save" },
+        Case { name: "nothing to say", steps: ["say"], out: ["> say"], problem: "`say` needs something after it" },
+        Case { name: "a status that is not an error", steps: ["error 200 fine"], out: ["> error 200 fine"], problem: "write `error STATUS MESSAGE`, with a status from 300 to 599" },
+        Case { name: "saved during a turn", steps: then(["save x"]), out: ["> save x"], problem: "a case must end with every request answered and every turn over" },
+        Case { name: "saved after a kill", steps: ["kill", "save x"], out: ["> save x"], problem: "this session can't be saved: it has a `kill`; the harness already restarts every case from each entry of its log" },
+        Case { name: "a step while the reply is awaited", steps: then(["say again", "reply Hi", "save x"]), out: ["> save x"], problem: "this session can't be saved: a step came while a request waited for its reply; give the reply before that step" },
+        Case { name: "a failure that has not happened", steps: ["fail", "save x"], out: ["> save x"], problem: "a `fail` has not happened yet" },
+    ]
+}
+
+test "what a session's steps print" {
+    for case in cases() {
+        let session = Session.new()
+        let last = Done {}
+        for step in case.steps { last = session.step(step) }
+        std.test.assert_eq("${case.name}: output", last.out, case.out)
+        std.test.assert_eq("${case.name}: problem", last.problem, case.problem)
+    }
+}
+
+test "a case goes above the marker line, not into a saved text that holds the marker's words" {
+    let saved = "            name: \"say x$MARKER\",\n"
+    std.test.assert_eq("the file", add_row("$saved$MARKER\n", "the row\n"), .Some("${saved}the row\n$MARKER\n"))
+}

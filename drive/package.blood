@@ -1,0 +1,7 @@
+Package {
+    name: "drive"
+    version: "0.0.0"
+    entry: "drive.main"
+    deps: [Dep { name: "brainshard", source: .Path { path: "../core" }, caps: [] }]
+    caps: [.Fs, .Stdio, .Env]
+}

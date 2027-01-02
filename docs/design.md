@@ -519,10 +519,38 @@ Every line of test code has to pay for itself many times over.
   3. *The finished library,* in Python and in a web page: a few of the core's cases, to prove the wiring.
 - **The harness does the multiplying.** The core's harness runs each case straight through, then again from every start of its log, as if the program had been killed there, and checks the rules each time: nothing is sent before its `model_call` is saved, or twice for one; each request holds what the log up to it leads to; every turn ends once; no function starts before its `function_run` is saved, or twice unless it is safe to repeat; each call has one result; a log that the core wrote opens again; and late, repeated or older answers change nothing. What a restart should do follows from the last entry, so a case does not say it. A case with functions says what each one returns and in which order. After a restart a safe function may run again and results may come in another order, so those logs are compared without their `function_run` entries and numbers. A new check in the harness covers every case already written.
 - **Tests of the core go only through its outer door:** inputs in, requests and events out. They never look inside. If the door changes, the harness is adapted and the cases stay as they are.
-- **A harness grows when a case needs it.** It is not designed in full beforehand.
+- **A harness grows when a case needs it.** It is not designed in full beforehand. Cases saved from a session driven by hand are rows of the same table, in `core/saved_tests.blood`.
 - **The time to compile the tests is one of the figures measured on every merge.**
 
 **Driving the core by hand.** A small command-line program puts the core in the same made-up world, so that an agent building it can try it. The agent sends a message, plays the model's reply, delays a save, kills the core and restarts it, and sees every request and the log. It reads its steps from a file or from standard input, and needs no key, network or socket. A session can be saved as a case. Runs against real services are separate, and have a spending limit.
+
+The program is in `drive/`, a package of its own, because the core has no capabilities. From the root of the workspace:
+
+```
+blood run drive.main -- drive/turn.txt
+blood run drive.main < drive/turn.txt
+```
+
+Each line is one step. A blank line, or one that starts with `#`, does nothing. A step can't hold a control character, a tab included; a line may end with CR LF. The program prints the step, then each request and event that it leads to.
+
+| Step | What it does |
+| --- | --- |
+| `open` | opens the log |
+| `start TEXT` | gives the instructions |
+| `say TEXT` | sends a message |
+| `reply TEXT` | the model says `TEXT` and finishes |
+| `cut TEXT` | the model says `TEXT` and the reply ends unfinished |
+| `error STATUS MESSAGE` | the model service answers with an error |
+| `drop` | the connection is lost before an answer |
+| `hold`, `answer` | requests wait, as a slow save does; then they are answered |
+| `fail`, `fail N` | a request to the log fails: the next one, or the one after `N` that go well |
+| `kill` | the core is lost and a new one takes its place, with the same log; `open` it again |
+| `log` | prints the log |
+| `save NAME` | adds the session so far to the core's cases |
+
+A request to the model waits until a step gives its reply; a reply given early is kept for the next request. A bad step is reported with its line number and text, with each control character shown as `?`, changes nothing, and the program goes on. It then ends with exit code 1.
+
+`save` writes the case into `core/saved_tests.blood`. It refuses a session that the harness cannot run as it happened: one with a `kill` (the harness already restarts every case from each entry of its log), with a step other than a reply while the model's reply is awaited, with a turn or a request still unfinished, with a log that does not hold the end of the last turn, or with a failure that has not happened, that reaches past the turn or step after it, or that hits the request to the model.
 
 **Model checking.** For small cases, a program tries every order of events and every point to crash, on the real core, and the limits it used are written down. A separate written model is added only if the rules about jobs need one.
 
