@@ -524,7 +524,9 @@ Every line of test code has to pay for itself many times over.
 
 **Driving the core by hand.** A small command-line program puts the core in the same made-up world, so that an agent building it can try it. The agent sends a message, plays the model's reply, delays a save, kills the core and restarts it, and sees every request and the log. It reads its steps from a file or from standard input, and needs no key, network or socket. A session can be saved as a case. Runs against real services are separate, and have a spending limit.
 
-**Model checking.** For small cases, a program tries every order of events and every point to crash, on the real core, and the limits it used are written down. The core now runs functions, so this can start. It is not built yet. A separate written model is added only if the rules about jobs need one.
+**Model checking.** For small cases, a program tries every order of events and every point to crash, on the real core, and the limits it used are written down. A separate written model is added only if the rules about jobs need one.
+
+Run `blood test core/core_tests.blood` for the bounded exploration and the other core cases. It starts with an opened, initialized log and one message whose first model reply calls two functions: one safe to repeat and one not. At each host boundary it tries the pending request and either running function in every available order; either function can succeed or fail. It tries at most one failed save and at most one crash, including after a save reaches the store but before its acknowledgement. After a crash it opens the same log with a new run number; after a failed save the host gives another message if needed to finish the log. The model response is delivered as one host action, reads and fetches succeed, and there are no further function rounds, policy, jobs or live sessions. Crashes inside a streamed response and multiple crashes or failed saves in one run are outside this bound. The harness checks rules 1, 2, 3, 4 and 6 and reports the host choices on invariant failures. Existing cases also replay every start of their logs.
 
 ### CI
 
