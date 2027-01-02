@@ -1,5 +1,5 @@
-/// OpenAI's Realtime API: reads what the service says during a spoken conversation. "Live messages, as
-/// built" in `docs/design.md` lists what each message means.
+/// OpenAI's Realtime API: reads what the service says during a spoken conversation, and writes what the core
+/// sends it. "Live messages, as built" in `docs/design.md` lists what each message means.
 namespace brainshard
 
 /// The most sound that one message can hold, in bytes: an hour of it, the longest that a session lasts. More
@@ -76,15 +76,15 @@ priv enum LiveRefusal {
 /// What one reply, or writing down what a person said once, has used. It is never a running total, and no
 /// second report follows for the same thing.
 @derive(Eq, Show)
-priv struct LiveUsage {
-    amount: LiveAmount,
+pub struct LiveUsage {
+    pub amount: LiveAmount,
     /// The report as the service gave it, as JSON. Sound and text have different prices, and only this tells
     /// them apart.
-    given: str,
+    pub given: str,
 }
 
 @derive(Copy, Eq, Show)
-priv enum LiveAmount {
+pub enum LiveAmount {
     Tokens { tokens: Tokens },
     Time { ms: u64 },
 }
@@ -233,4 +233,54 @@ priv fn usage_in(from: std.json.Cursor) -> Option<LiveUsage> {
         }
         Option<LiveUsage>.Some(LiveUsage { amount, given: std.text.from_utf8_lossy(usage.raw()?) })
     } catch { _ => .None }
+}
+
+/// The first message of a session: what the model is told, and how it listens and speaks. The service decides
+/// when a person has finished, and then begins a reply by itself.
+priv fn live_settings(instructions: str, voice: str) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("type", "session.update")
+    w.key("session")
+    w.begin_object()
+    w.field_str("type", "realtime")
+    w.field_str("instructions", instructions)
+    w.field("output_modalities", ["audio".clone()].to_vec())
+    w.key("audio")
+    w.begin_object()
+    w.key("input")
+    w.begin_object()
+    write_sound(mut w)
+    w.key("turn_detection")
+    w.begin_object()
+    w.field_str("type", "server_vad")
+    w.end_object()
+    w.end_object()
+    w.key("output")
+    w.begin_object()
+    write_sound(mut w)
+    w.field_str("voice", voice)
+    w.end_object()
+    w.end_object()
+    w.end_object()
+    w.end_object()
+    w.finish()
+}
+
+priv fn write_sound(mut w: std.json.Writer) {
+    w.key("format")
+    w.begin_object()
+    w.field_str("type", "audio/pcm")
+    w.field("rate", 24000u64)
+    w.end_object()
+}
+
+/// Asks for a reply now. An error about it gives `name`.
+priv fn reply_request(name: str) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("type", "response.create")
+    w.field_str("event_id", name)
+    w.end_object()
+    w.finish()
 }

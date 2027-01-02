@@ -50,6 +50,43 @@ priv enum Entry {
     /// What the model is sent for that call. `output` is its exact text, also when there is no output.
     FunctionResult { id: u64, reply: u64, call_id: str, how: Outcome, output: str },
     TurnEnded { id: u64, turn: u64, how: Ending, @std.Json(omit_empty) why: str },
+    /// The policy is about to be asked whether a live session may open. A `policy_answer` answers it.
+    LiveQuestion { id: u64, model: str, voice: str },
+    /// The connection is about to be opened. `question` is the one that the policy said yes to.
+    LiveOpening { id: u64, @std.Json(omit_empty) question: Option<u64>, model: str, voice: str },
+    /// The service took the settings of session `live`, which is its `live_opening`.
+    LiveReady { id: u64, live: u64 },
+    /// One usage report, where null means that nobody here knows. `given` is the report as the service sent it.
+    LiveUsage {
+        id: u64, live: u64, tokens: Option<Tokens>, @std.Json(omit_empty) ms: Option<u64>,
+        @std.Json(raw) given: str,
+    },
+    /// The service refused our request for a reply. The session goes on.
+    LiveRefused { id: u64, live: u64, @std.Json(omit_empty) code: str, why: str },
+    /// The session is over. `live` is the question if the connection was never about to open. `tokens` adds up
+    /// the reports, and is null if nothing is known. Unless it is `exact`, more may have been used.
+    LiveClosed {
+        id: u64, live: u64, how: LiveEnd, @std.Json(omit_empty) code: str, @std.Json(omit_empty) why: str,
+        tokens: Option<Tokens>, exact: bool,
+    },
+}
+
+/// Why a live session is over.
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum LiveEnd {
+    /// The app asked for it.
+    Stopped,
+    /// It reached a limit that came with the policy's yes.
+    Limit,
+    /// The policy said no, or could not answer. Nothing was sent.
+    Refused,
+    /// The service reported an error, or the store or the host could not do its part.
+    Failed,
+    /// The connection could not be made, or ended by itself.
+    Lost,
+    /// The program stopped while the session may have been open.
+    Unknown,
 }
 
 @derive(Copy, Eq, std.Json)
@@ -90,6 +127,12 @@ priv enum Mark {
     Run { reply: u64, call_id: str, earlier: Option<Outcome> },
     Result { reply: u64, call_id: str, how: Outcome },
     Ended { turn: u64, how: Ending },
+    LiveQuestion { model: str, voice: str },
+    LiveOpening { question: Option<u64>, model: str, voice: str },
+    LiveReady { live: u64 },
+    LiveUsage { live: u64, tokens: Option<Tokens> },
+    LiveRefused { live: u64 },
+    LiveClosed { live: u64, how: LiveEnd },
 }
 
 /// Why a line can't be read.
@@ -104,6 +147,8 @@ priv fn read_entry(line: str, want: u64) -> Result<Entry, BadLine> {
         .FunctionRun { id, .. } | .FunctionResult { id, .. } => id,
         .FunctionQuestion { id, .. } | .FunctionAnswer { id, .. } => id,
         .PolicyQuestion { id, .. } | .PolicyAnswer { id, .. } | .Usage { id, .. } => id,
+        .LiveQuestion { id, .. } | .LiveOpening { id, .. } | .LiveReady { id, .. } => id,
+        .LiveUsage { id, .. } | .LiveRefused { id, .. } | .LiveClosed { id, .. } => id,
     }
     if id != want { return .Err(BadLine { why: "the id is $id" }) }
     if entry is .Format { version, .. } && version != FORMAT_VERSION {
@@ -136,5 +181,11 @@ priv fn mark_of(entry: Entry) -> Mark {
         .FunctionRun { reply, call_id, earlier, .. } => .Run { reply, call_id: call_id.clone(), earlier },
         .FunctionResult { reply, call_id, how, .. } => .Result { reply, call_id: call_id.clone(), how },
         .TurnEnded { turn, how, .. } => .Ended { turn, how },
+        .LiveQuestion { model, voice, .. } => .LiveQuestion { model: model.clone(), voice: voice.clone() },
+        .LiveOpening { question, model, voice, .. } => .LiveOpening { question, model: model.clone(), voice: voice.clone() },
+        .LiveReady { live, .. } => .LiveReady { live },
+        .LiveUsage { live, tokens, .. } => .LiveUsage { live, tokens },
+        .LiveRefused { live, .. } => .LiveRefused { live },
+        .LiveClosed { live, how, .. } => .LiveClosed { live, how },
     }
 }

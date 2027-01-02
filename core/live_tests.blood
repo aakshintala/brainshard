@@ -1,0 +1,589 @@
+/// Live sessions against a made-up world: a store in memory, a policy and a service that says what the case
+/// has it say. To add a case, add a `LiveCase` to `live_cases`, a log to `crashes` or a line to `misplaced`.
+namespace brainshard
+
+/// One thing that happens. The world then answers what the core asks for, unless it holds.
+enum LiveStep {
+    Give { input: Input },
+    /// The service sends this message.
+    Hears { message: str },
+    HangsUp { code: u64, reason: str },
+    Breaks { why: str },
+    TimeUp,
+    TimerBreaks { why: str },
+    Decide { decision: Decision },
+    /// After `n` more answers, one fails.
+    FailAfter { n: u64 },
+    /// Stop answering, until `Answer` gives one answer and `GoOn` the rest.
+    Hold,
+    Answer,
+    GoOn,
+}
+
+struct LiveCase {
+    name: str,
+    policy: bool = false,
+    /// What the policy says, and then yes without a limit.
+    decisions: Vec<Decision> = [],
+    /// What happens after the log was opened.
+    steps: Vec<LiveStep>,
+    /// What the host was asked to do besides reading and saving.
+    does: Vec<str> = [],
+    events: Vec<Event> = [],
+    /// The log after its first two entries.
+    log: Vec<str> = [],
+}
+
+const OPEN_SESSION: LiveStep = .Give { input: .OpenLive { model: "live", voice: "v" } }
+const STOP: LiveStep = .Give { input: .StopLive }
+const ASK: LiveStep = .Give { input: .AskReply }
+const READY: LiveStep = .Hears { message: r#"{"type":"session.updated"}"# }
+const BEGUN: LiveStep = .Hears { message: r#"{"type":"response.created","response":{"id":"r"}}"# }
+/// A reply that used 30 and 20 tokens is over.
+const OVER: LiveStep = .Hears { message: r#"{"type":"response.done","response":{"id":"r","status":"completed","usage":{"input_tokens":30,"output_tokens":20}}}"# }
+const BUSY: LiveStep = .Hears { message: r#"{"type":"error","error":{"code":"conversation_already_has_active_response","message":"Wait."}}"# }
+const NOTHING_TO_CANCEL: LiveStep = .Hears { message: r#"{"type":"error","error":{"code":"response_cancel_not_active","message":"None."}}"# }
+const SPOKEN: LiveStep = .Hears { message: r#"{"type":"conversation.item.input_audio_transcription.completed","item_id":"i","transcript":"Hi","usage":{"type":"duration","seconds":1.5}}"# }
+const SERVICE_ERROR: LiveStep = .Hears { message: r#"{"type":"error","error":{"code":"bad_key","message":"Wrong key."}}"# }
+
+/// What the core sends first, for the instructions in `BRIEF`.
+const SETTINGS: str = r#"{"type":"session.update","session":{"type":"realtime","instructions":"Be brief.","output_modalities":["audio"],"audio":{"input":{"format":{"type":"audio/pcm","rate":24000},"turn_detection":{"type":"server_vad"}},"output":{"format":{"type":"audio/pcm","rate":24000},"voice":"v"}}}}"#
+
+const OPENING: str = r#"{"kind":"live_opening","id":3,"model":"live","voice":"v"}"#
+const READY_LINE: str = r#"{"kind":"live_ready","id":4,"live":3}"#
+const LIVE_QUESTION: str = r#"{"kind":"live_question","id":3,"model":"live","voice":"v"}"#
+const LIVE_YES: str = r#"{"kind":"policy_answer","id":4,"question":3,"how":"yes"}"#
+const LIVE_LIMITED: str = r#"{"kind":"policy_answer","id":4,"question":3,"how":"yes","tokens":80,"seconds":30}"#
+const ALLOWED_OPENING: str = r#"{"kind":"live_opening","id":5,"question":3,"model":"live","voice":"v"}"#
+const USED_LINE: str = r#"{"kind":"live_usage","id":5,"live":3,"tokens":{"input":30,"output":20},"given":{"input_tokens":30,"output_tokens":20}}"#
+const LIVE_TIME_UP: str = "the session was not over when the policy's time limit ran out"
+const REOPENED: str = "the log was opened again before the session was closed"
+
+fn used_event(live: u64) -> Event {
+    .LiveUsage { live, usage: .Some(LiveUsage { amount: .Tokens { tokens: Tokens { input: 30, output: 20 } }, given: r#"{"input_tokens":30,"output_tokens":20}"# }) }
+}
+
+fn closed_event(live: u64, how: LiveEnd, code: str, why: str, tokens: Option<Tokens>, exact: bool) -> Event {
+    .LiveClosed { live, how, code: code.clone(), why: why.clone(), tokens, exact }
+}
+
+const ZERO: Option<Tokens> = .Some(Tokens { input: 0, output: 0 })
+const FIFTY: Option<Tokens> = .Some(Tokens { input: 30, output: 20 })
+
+fn live_cases() -> Vec<LiveCase> {
+    let limits: Decision = .Yes { limit: Limit { tokens: .Some(80), seconds: .Some(30) } }
+    [
+        LiveCase {
+            name: "without a policy a session opens, is ready, and closes when the app says so",
+            steps: [OPEN_SESSION, READY, STOP, STOP],
+            does: ["connect", "close"],
+            events: [.LiveReady { live: 3 }, closed_event(3, .Stopped, "", "", ZERO, true), .Refused { why: .NoLive }],
+            log: [OPENING, READY_LINE, r#"{"kind":"live_closed","id":5,"live":3,"how":"stopped","tokens":{"input":0,"output":0},"exact":true}"#],
+        },
+        LiveCase {
+            name: "the policy is asked once, and its yes is saved before the connection opens",
+            policy: true, decisions: [limits.clone()],
+            steps: [OPEN_SESSION, READY, BEGUN, OVER, .TimeUp],
+            does: ["ask 3", "timer 30", "connect", "close"],
+            events: [.LiveReady { live: 5 }, used_event(5), closed_event(5, .Limit, "", LIVE_TIME_UP, FIFTY, true)],
+            log: [
+                LIVE_QUESTION, LIVE_LIMITED, ALLOWED_OPENING, r#"{"kind":"live_ready","id":6,"live":5}"#,
+                r#"{"kind":"live_usage","id":7,"live":5,"tokens":{"input":30,"output":20},"given":{"input_tokens":30,"output_tokens":20}}"#,
+                "{\"kind\":\"live_closed\",\"id\":8,\"live\":5,\"how\":\"limit\",\"why\":\"$LIVE_TIME_UP\",\"tokens\":{\"input\":30,\"output\":20},\"exact\":true}",
+            ],
+        },
+        LiveCase {
+            name: "the limit in tokens covers all replies of the session together",
+            policy: true, decisions: [limits.clone()],
+            steps: [OPEN_SESSION, READY, BEGUN, OVER, BEGUN, OVER, BEGUN],
+            does: ["ask 3", "timer 30", "connect", "close"],
+            events: [
+                .LiveReady { live: 5 }, used_event(5), used_event(5),
+                closed_event(5, .Limit, "", "the session used 100 tokens, and the policy's limit is 80", .Some(Tokens { input: 60, output: 40 }), true),
+            ],
+            log: [
+                LIVE_QUESTION, LIVE_LIMITED, ALLOWED_OPENING, r#"{"kind":"live_ready","id":6,"live":5}"#,
+                r#"{"kind":"live_usage","id":7,"live":5,"tokens":{"input":30,"output":20},"given":{"input_tokens":30,"output_tokens":20}}"#,
+                r#"{"kind":"live_usage","id":8,"live":5,"tokens":{"input":30,"output":20},"given":{"input_tokens":30,"output_tokens":20}}"#,
+                r#"{"kind":"live_closed","id":9,"live":5,"how":"limit","why":"the session used 100 tokens, and the policy's limit is 80","tokens":{"input":60,"output":40},"exact":true}"#,
+            ],
+        },
+        LiveCase {
+            name: "a host that can't keep the time closes the session",
+            policy: true, decisions: [limits.clone()],
+            steps: [OPEN_SESSION, .TimerBreaks { why: "no clock" }],
+            does: ["ask 3", "timer 30", "connect", "close"],
+            events: [closed_event(5, .Failed, "", "the host could not keep the policy's time limit: no clock", ZERO, true)],
+            log: [
+                LIVE_QUESTION, LIVE_LIMITED, ALLOWED_OPENING,
+                r#"{"kind":"live_closed","id":6,"live":5,"how":"failed","why":"the host could not keep the policy's time limit: no clock","tokens":{"input":0,"output":0},"exact":true}"#,
+            ],
+        },
+        LiveCase {
+            name: "a no sends nothing, and the next session is a new question",
+            policy: true, decisions: [.No { why: "Too dear." }, .No { why: "Still." }],
+            steps: [OPEN_SESSION, OPEN_SESSION],
+            does: ["ask 3", "ask 5"],
+            events: [closed_event(3, .Refused, "", "Too dear.", ZERO, true), closed_event(5, .Refused, "", "Still.", ZERO, true)],
+            log: [
+                LIVE_QUESTION, r#"{"kind":"policy_answer","id":4,"question":3,"how":"no","why":"Too dear."}"#,
+                r#"{"kind":"live_question","id":5,"model":"live","voice":"v"}"#,
+                r#"{"kind":"policy_answer","id":6,"question":5,"how":"no","why":"Still."}"#,
+            ],
+        },
+        LiveCase {
+            name: "a policy that can't answer counts as a no",
+            policy: true,
+            steps: [.FailAfter { n: 1 }, OPEN_SESSION],
+            events: [closed_event(3, .Refused, "", "the policy could not answer: disk full", ZERO, true)],
+            log: [LIVE_QUESTION, r#"{"kind":"policy_answer","id":4,"question":3,"how":"no","why":"the policy could not answer: disk full"}"#],
+        },
+        LiveCase {
+            name: "after a wait the session opens with the yes, and nothing else begins before it",
+            policy: true, decisions: [.Wait],
+            steps: [OPEN_SESSION, OPEN_SESSION, .Give { input: .Message { text: "Hello" } }, ASK, .Decide { decision: .Wait }, .Decide { decision: yes() }, STOP],
+            does: ["ask 3", "connect", "close"],
+            events: [.Refused { why: .Busy }, .Refused { why: .Busy }, .Refused { why: .NoLive }, closed_event(5, .Stopped, "", "", ZERO, true)],
+            log: [
+                LIVE_QUESTION, LIVE_YES, ALLOWED_OPENING,
+                r#"{"kind":"live_closed","id":6,"live":5,"how":"stopped","tokens":{"input":0,"output":0},"exact":true}"#,
+            ],
+        },
+        LiveCase {
+            name: "a stop while the policy waits closes the question, and a yes comes too late",
+            policy: true, decisions: [.Wait],
+            steps: [OPEN_SESSION, STOP, .Decide { decision: yes() }],
+            does: ["ask 3"],
+            events: [closed_event(3, .Stopped, "", "", ZERO, true)],
+            log: [LIVE_QUESTION, r#"{"kind":"policy_answer","id":4,"question":3,"how":"no","why":"the app stopped the session before it opened"}"#],
+        },
+        LiveCase {
+            name: "a stop while the yes is being saved opens nothing",
+            policy: true,
+            steps: [.Hold, OPEN_SESSION, .Answer, .Answer, STOP, .GoOn],
+            does: ["ask 3"],
+            events: [closed_event(3, .Stopped, "", "", ZERO, true)],
+            log: [LIVE_QUESTION, LIVE_YES, r#"{"kind":"live_closed","id":5,"live":3,"how":"stopped","tokens":{"input":0,"output":0},"exact":true}"#],
+        },
+        LiveCase {
+            name: "a stop while the opening is being saved opens nothing",
+            steps: [.Hold, OPEN_SESSION, .Answer, STOP, .GoOn],
+            events: [closed_event(3, .Stopped, "", "", ZERO, true)],
+            log: [OPENING, r#"{"kind":"live_closed","id":4,"live":3,"how":"stopped","tokens":{"input":0,"output":0},"exact":true}"#],
+        },
+        LiveCase {
+            name: "a stop while the instructions are fetched leaves no trace without a policy",
+            steps: [.Hold, OPEN_SESSION, STOP, .GoOn],
+            events: [closed_event(0, .Stopped, "", "", ZERO, true)],
+        },
+        LiveCase {
+            name: "a stop closes the connection before what was heard is saved, and a reply under way has unknown usage",
+            steps: [OPEN_SESSION, READY, BEGUN, OVER, .Hold, BEGUN, OVER, BEGUN, STOP, OVER, .GoOn],
+            does: ["connect", "close"],
+            events: [
+                .LiveReady { live: 3 }, used_event(3), used_event(3),
+                closed_event(3, .Stopped, "", "", .Some(Tokens { input: 60, output: 40 }), false),
+            ],
+            log: [
+                OPENING, READY_LINE, USED_LINE,
+                r#"{"kind":"live_usage","id":6,"live":3,"tokens":{"input":30,"output":20},"given":{"input_tokens":30,"output_tokens":20}}"#,
+                r#"{"kind":"live_closed","id":7,"live":3,"how":"stopped","tokens":{"input":60,"output":40},"exact":false}"#,
+            ],
+        },
+        LiveCase {
+            name: "a reply without a usage report is unknown, never zero, and usage in time is not tokens",
+            steps: [OPEN_SESSION, READY, BEGUN, .Hears { message: r#"{"type":"response.done","response":{"id":"r","status":"completed"}}"# }, SPOKEN, STOP],
+            does: ["connect", "close"],
+            events: [.LiveReady { live: 3 }, .LiveUsage { live: 3, usage: .None },
+                .LiveUsage { live: 3, usage: .Some(LiveUsage { amount: .Time { ms: 1500 }, given: r#"{"type":"duration","seconds":1.5}"# }) },
+                closed_event(3, .Stopped, "", "", .None, false)],
+            log: [
+                OPENING, READY_LINE, r#"{"kind":"live_usage","id":5,"live":3,"tokens":null,"given":null}"#,
+                r#"{"kind":"live_usage","id":6,"live":3,"tokens":null,"ms":1500,"given":{"type":"duration","seconds":1.5}}"#,
+                r#"{"kind":"live_closed","id":7,"live":3,"how":"stopped","tokens":null,"exact":false}"#,
+            ],
+        },
+        LiveCase {
+            name: "an error of the service closes the session, and the app gets it",
+            steps: [OPEN_SESSION, SERVICE_ERROR, READY],
+            does: ["connect", "close"],
+            events: [closed_event(3, .Failed, "bad_key", "Wrong key.", ZERO, true)],
+            log: [OPENING, r#"{"kind":"live_closed","id":4,"live":3,"how":"failed","code":"bad_key","why":"Wrong key.","tokens":{"input":0,"output":0},"exact":true}"#],
+        },
+        LiveCase {
+            name: "a lost connection closes the session, and what was under way is unknown",
+            steps: [OPEN_SESSION, READY, BEGUN, .HangsUp { code: 1006, reason: "" }, OVER],
+            does: ["connect"],
+            events: [.LiveReady { live: 3 }, closed_event(3, .Lost, "1006", "the connection closed with code 1006", .None, false)],
+            log: [OPENING, READY_LINE, r#"{"kind":"live_closed","id":5,"live":3,"how":"lost","code":"1006","why":"the connection closed with code 1006","tokens":null,"exact":false}"#],
+        },
+        LiveCase {
+            name: "a connection that can't be made closes the session",
+            steps: [OPEN_SESSION, .Breaks { why: "no route" }],
+            does: ["connect"],
+            events: [closed_event(3, .Lost, "", "no route", ZERO, true)],
+            log: [OPENING, r#"{"kind":"live_closed","id":4,"live":3,"how":"lost","why":"no route","tokens":{"input":0,"output":0},"exact":true}"#],
+        },
+        LiveCase {
+            name: "a damaged message is told, and the session goes on",
+            steps: [OPEN_SESSION, .Hears { message: "{" }, READY, STOP],
+            does: ["connect", "close"],
+            events: [
+                .LiveUnreadable { live: 3, why: "the service sent what can't be read: expected str at byte 1 of {" },
+                .LiveReady { live: 3 }, closed_event(3, .Stopped, "", "", .None, false),
+            ],
+            log: [OPENING, READY_LINE, r#"{"kind":"live_closed","id":5,"live":3,"how":"stopped","tokens":null,"exact":false}"#],
+        },
+        LiveCase {
+            name: "a request for a reply waits for the one under way, also if the service says so first",
+            steps: [OPEN_SESSION, ASK, READY, ASK, ASK, BUSY, BEGUN, OVER, BEGUN, ASK, OVER, BUSY, OVER, BEGUN, OVER, STOP],
+            does: ["connect", "reply", "reply", "reply", "reply", "close"],
+            events: [
+                .Refused { why: .NoLive }, .LiveReady { live: 3 }, used_event(3), used_event(3), used_event(3), used_event(3),
+                closed_event(3, .Stopped, "", "", .Some(Tokens { input: 120, output: 80 }), true),
+            ],
+            log: [
+                OPENING, READY_LINE, USED_LINE,
+                r#"{"kind":"live_usage","id":6,"live":3,"tokens":{"input":30,"output":20},"given":{"input_tokens":30,"output_tokens":20}}"#,
+                r#"{"kind":"live_usage","id":7,"live":3,"tokens":{"input":30,"output":20},"given":{"input_tokens":30,"output_tokens":20}}"#,
+                r#"{"kind":"live_usage","id":8,"live":3,"tokens":{"input":30,"output":20},"given":{"input_tokens":30,"output_tokens":20}}"#,
+                r#"{"kind":"live_closed","id":9,"live":3,"how":"stopped","tokens":{"input":120,"output":80},"exact":true}"#,
+            ],
+        },
+        LiveCase {
+            name: "a request for a reply that is refused for another reason is logged and dropped",
+            steps: [OPEN_SESSION, READY, ASK, .Hears { message: r#"{"type":"error","error":{"code":"no","message":"Not now.","event_id":"ASKED"}}"# }, NOTHING_TO_CANCEL, STOP],
+            does: ["connect", "reply", "close"],
+            events: [.LiveReady { live: 3 }, .LiveRefused { live: 3, code: "no", why: "Not now." }, closed_event(3, .Stopped, "", "", ZERO, true)],
+            log: [
+                OPENING, READY_LINE, r#"{"kind":"live_refused","id":5,"live":3,"code":"no","why":"Not now."}"#,
+                r#"{"kind":"live_closed","id":6,"live":3,"how":"stopped","tokens":{"input":0,"output":0},"exact":true}"#,
+            ],
+        },
+        LiveCase {
+            name: "a question that can't be saved is not put to the policy",
+            policy: true,
+            steps: [.FailAfter { n: 0 }, OPEN_SESSION],
+            events: [closed_event(0, .Failed, "", "disk full", ZERO, true)],
+        },
+        LiveCase {
+            name: "a yes that can't be saved opens nothing, and the question is closed before the next session",
+            policy: true,
+            steps: [.FailAfter { n: 2 }, OPEN_SESSION, .FailAfter { n: 0 }, OPEN_SESSION, OPEN_SESSION, STOP],
+            does: ["ask 3", "ask 5", "connect", "close"],
+            events: [
+                closed_event(3, .Failed, "", "disk full", ZERO, true), closed_event(0, .Failed, "", "disk full", ZERO, true),
+                closed_event(7, .Stopped, "", "", ZERO, true),
+            ],
+            log: [
+                LIVE_QUESTION, r#"{"kind":"policy_answer","id":4,"question":3,"how":"no","why":"disk full"}"#,
+                r#"{"kind":"live_question","id":5,"model":"live","voice":"v"}"#, r#"{"kind":"policy_answer","id":6,"question":5,"how":"yes"}"#,
+                r#"{"kind":"live_opening","id":7,"question":5,"model":"live","voice":"v"}"#,
+                r#"{"kind":"live_closed","id":8,"live":7,"how":"stopped","tokens":{"input":0,"output":0},"exact":true}"#,
+            ],
+        },
+        LiveCase {
+            name: "an opening that can't be saved opens nothing",
+            steps: [.FailAfter { n: 1 }, OPEN_SESSION],
+            events: [closed_event(0, .Failed, "", "disk full", ZERO, true)],
+        },
+        LiveCase {
+            name: "usage that can't be saved is told and closes the session, whose end comes before the next message",
+            steps: [OPEN_SESSION, READY, BEGUN, .FailAfter { n: 0 }, OVER, .Give { input: .Message { text: "Hello" } }],
+            does: ["connect", "close"],
+            events: [
+                .LiveReady { live: 3 }, used_event(3), closed_event(3, .Failed, "", "disk full", FIFTY, true), .MessageSaved { entry: 6 },
+                .TurnEnded { turn: 6, how: .Unknown, why: "offline" },
+            ],
+            log: [
+                OPENING, READY_LINE, r#"{"kind":"live_closed","id":5,"live":3,"how":"failed","why":"disk full","tokens":{"input":30,"output":20},"exact":true}"#,
+                r#"{"kind":"message","id":6,"text":"Hello"}"#, r#"{"kind":"model_call","id":7,"turn":6,"model":"m"}"#,
+                r#"{"kind":"turn_ended","id":8,"turn":6,"how":"unknown","why":"offline"}"#,
+            ],
+        },
+        LiveCase {
+            name: "an end that can't be saved is told as it was, and is saved before the next session",
+            steps: [OPEN_SESSION, .FailAfter { n: 0 }, STOP, OPEN_SESSION, STOP],
+            does: ["connect", "close", "connect", "close"],
+            events: [closed_event(3, .Stopped, "", "", ZERO, true), closed_event(5, .Stopped, "", "", ZERO, true)],
+            log: [
+                OPENING, r#"{"kind":"live_closed","id":4,"live":3,"how":"stopped","tokens":{"input":0,"output":0},"exact":true}"#,
+                r#"{"kind":"live_opening","id":5,"model":"live","voice":"v"}"#,
+                r#"{"kind":"live_closed","id":6,"live":5,"how":"stopped","tokens":{"input":0,"output":0},"exact":true}"#,
+            ],
+        },
+        LiveCase {
+            name: "a turn whose end could not be saved gets it before a session, which can be stopped meanwhile",
+            // The message, then the instructions and the message are fetched, and the end is not saved.
+            steps: [.FailAfter { n: 1 }, .Give { input: .Message { text: "Hello" } }, .FailAfter { n: 0 }, .GoOn, .Hold, OPEN_SESSION, STOP, .GoOn],
+            events: [
+                .MessageSaved { entry: 3 }, .TurnEnded { turn: 3, how: .Failed, why: "disk full" }, closed_event(0, .Stopped, "", "", ZERO, true),
+            ],
+            log: [HELLO, r#"{"kind":"turn_ended","id":4,"turn":3,"how":"failed","why":"disk full"}"#],
+        },
+    ]
+}
+
+struct LiveWorld {
+    core: Core,
+    store: Vec<str>,
+    page: u64,
+    decisions: Vec<Decision>,
+    asked: Option<Output> = .None,
+    held: bool = false,
+    fail_after: Option<u64> = .None,
+    question: u64 = 0,
+    link: Option<RequestId> = .None,
+    /// The connection is open.
+    linked: bool = false,
+    timer: Option<RequestId> = .None,
+    /// The name of the last request for a reply.
+    name: str = "",
+    does: Vec<str> = [],
+    events: Vec<Event> = [],
+}
+
+fn LiveWorld.new(run: u64, policy: bool, page: u64, move store: Vec<str>, move decisions: Vec<Decision>) -> LiveWorld {
+    let model = Model { name: "m" }
+    LiveWorld { core: if policy { Core.with_policy(run, model) } else { Core.new(run, model) }, store, page, decisions }
+}
+
+fn LiveWorld.give(mut w: LiveWorld, move input: Input) needs { std.test.Asserts } {
+    let outputs = w.core.step(move input)
+    for output in move outputs {
+        match move output {
+            .Tell { event } => w.events.push(event),
+            .Ask { id, request: .Timer { seconds } } => {
+                w.timer = .Some(id)
+                w.does.push("timer $seconds")
+            }
+            .Ask { id, request: .Connect { model, first } } => {
+                // Save first: the opening is the last entry, and if the policy was asked, its yes is there too.
+                let line = w.store[w.store.len() - 1].clone()
+                assert is_kind(line, "live_opening") && !w.linked
+                let question = number_after(line, "\"question\":")
+                if !question.is_empty() {
+                    let yes = w.store[w.store.len() - 2].clone()
+                    assert is_kind(yes, "policy_answer") && number_after(yes, "\"question\":") == question && yes.contains(r#""how":"yes""#)
+                }
+                std.test.assert_eq("the model", model, "live")
+                std.test.assert_eq("the settings", first, SETTINGS)
+                w.link = .Some(id)
+                w.linked = true
+                w.does.push("connect")
+            }
+            .Ask { request: .SendLive { on, message }, .. } => {
+                assert w.linked && w.link == .Some(on)
+                w.name = quoted_after(message, "\"event_id\":\"")
+                std.test.assert_eq("the request for a reply", message, "{\"type\":\"response.create\",\"event_id\":\"${w.name}\"}")
+                assert !w.name.is_empty()
+                w.does.push("reply")
+            }
+            .Ask { request: .CloseLive { on }, .. } => {
+                assert w.linked && w.link == .Some(on)
+                w.linked = false
+                w.does.push("close")
+            }
+            .Ask { id, request } => {
+                assert w.asked.is_none()
+                w.asked = .Some(.Ask { id, request })
+            }
+        }
+    }
+}
+
+fn LiveWorld.answer(mut w: LiveWorld) needs { std.test.Asserts } {
+    let .Some(.Ask { id, request }) = std.mem.replace(mut w.asked, .None) else { return }
+    if w.fail_after is .Some(n) {
+        w.fail_after = if n == 0 { .None } else { .Some(n - 1) }
+        if n == 0 {
+            w.give(.Failed { id, why: "disk full" })
+            return
+        }
+    }
+    match move request {
+        .Read { from } => {
+            let first = std.num.min(from - 1, w.store.len())
+            w.give(.Lines { id, lines: w.store.slice(first, std.num.min(first + w.page, w.store.len())) })
+        }
+        .Save { entry, line } => {
+            assert entry == w.store.len() + 1 && !line.contains("\n")
+            w.store.push(line)
+            w.give(.Saved { id })
+        }
+        .Fetch { entries } => {
+            let lines: Vec<str> = []
+            for entry in entries { lines.push(w.store[entry - 1].clone()) }
+            w.give(.Lines { id, lines })
+        }
+        .AskLive { question, model } => {
+            // Save first, and the store has no answer yet.
+            let line = w.store[w.store.len() - 1].clone()
+            assert question == w.store.len() && is_kind(line, "live_question") && quoted_after(line, "\"model\":\"") == model
+            w.question = question
+            w.does.push("ask $question")
+            let decision = w.decisions.try_remove(0) ?? yes()
+            w.give(.Decided { question, decision })
+        }
+        // A turn: its model is not in this world.
+        _ => w.give(.Failed { id, why: "offline" }),
+    }
+}
+
+fn LiveWorld.answer_all(mut w: LiveWorld) needs { std.test.Asserts } {
+    while !w.held && w.asked.is_some() { w.answer() }
+}
+
+fn LiveWorld.play(mut w: LiveWorld, step: LiveStep) needs { std.test.Asserts } {
+    let link = w.link ?? RequestId { run: 0, n: 0 }
+    let timer = w.timer ?? RequestId { run: 0, n: 0 }
+    match step {
+        .Give { input } => w.give(input.clone()),
+        .Hears { message } => w.give(.Live { id: link, message: std.bytes.of_str(message.replace("ASKED", w.name)) }),
+        .HangsUp { code, reason } => {
+            w.linked = false
+            w.give(.LiveClosed { id: link, code, reason: reason.clone() })
+        }
+        .Breaks { why } => {
+            w.linked = false
+            w.give(.Failed { id: link, why: why.clone() })
+        }
+        .TimeUp => w.give(.TimeUp { id: timer }),
+        .TimerBreaks { why } => w.give(.Failed { id: timer, why: why.clone() }),
+        .Decide { decision } => w.give(.Decided { question: w.question, decision: decision.clone() }),
+        .FailAfter { n } => { w.fail_after = .Some(n) }
+        .Hold => { w.held = true }
+        .Answer => w.answer(),
+        .GoOn => { w.held = false }
+    }
+    w.answer_all()
+}
+
+/// Nothing is open, nothing more that comes on the old connection counts, and the log reads as finished.
+fn LiveWorld.finish(mut w: LiveWorld, label: str) needs { std.test.Asserts } {
+    std.test.assert_eq("$label: closed", w.asked.is_none() && !w.linked, true)
+    let told = w.events.len()
+    for late in [READY, OVER, SERVICE_ERROR, .HangsUp { code: 1000, reason: "" }, .TimeUp] { w.play(late) }
+    std.test.assert_eq("$label: late messages", w.events.len(), told)
+    let again = LiveWorld.new(99, true, 1000, w.store.clone(), [])
+    again.play(.Give { input: .Open })
+    std.test.assert_eq("$label: opened again", again.events.len() == 1 && again.events[0] is .Opened { .. }, true)
+    std.test.assert_eq("$label: log stays", again.store, w.store)
+}
+
+test "live sessions, straight through" {
+    for case in live_cases() {
+        for page in [1u64, 1000] {
+            let w = LiveWorld.new(1, case.policy, page, [FORMAT, BRIEF], case.decisions.clone())
+            w.play(.Give { input: .Open })
+            w.events.clear()
+            for step in case.steps { w.play(step) }
+            std.test.assert_eq("${case.name}: what the host did", w.does, case.does)
+            std.test.assert_eq("${case.name}: events", w.events, case.events)
+            std.test.assert_eq("${case.name}: log", w.store.slice(2, w.store.len()), case.log)
+            w.finish(case.name)
+        }
+    }
+}
+
+/// A log that a crash left behind, after its first two entries, and what opening it does.
+struct Crash { name: str, log: Vec<str>, decisions: Vec<Decision> = [], does: Vec<str> = [], events: Vec<Event> = [], adds: Vec<str> = [] }
+
+fn crashes() -> Vec<Crash> {
+    [
+        Crash {
+            name: "an open question is asked again under its number, and can still be a no",
+            log: [LIVE_QUESTION], decisions: [.No { why: "No." }], does: ["ask 3"],
+            events: [closed_event(3, .Refused, "", "No.", ZERO, true)],
+            adds: [r#"{"kind":"policy_answer","id":4,"question":3,"how":"no","why":"No."}"#],
+        },
+        Crash { name: "a question that waits goes on waiting", log: [LIVE_QUESTION], decisions: [.Wait], does: ["ask 3"] },
+        Crash {
+            name: "a saved yes still holds, with its limits",
+            log: [LIVE_QUESTION, LIVE_LIMITED], does: ["timer 30", "connect"], adds: [ALLOWED_OPENING],
+        },
+        Crash {
+            name: "a session that may have opened is closed as unknown",
+            log: [OPENING], events: [closed_event(3, .Unknown, "", REOPENED, .None, false)],
+            adds: ["{\"kind\":\"live_closed\",\"id\":4,\"live\":3,\"how\":\"unknown\",\"why\":\"$REOPENED\",\"tokens\":null,\"exact\":false}"],
+        },
+        Crash {
+            name: "what the log knows of the usage is kept",
+            log: [OPENING, READY_LINE, USED_LINE, r#"{"kind":"live_usage","id":6,"live":3,"tokens":null,"ms":1500,"given":{"type":"duration","seconds":1.5}}"#],
+            events: [closed_event(3, .Unknown, "", REOPENED, FIFTY, false)],
+            adds: ["{\"kind\":\"live_closed\",\"id\":7,\"live\":3,\"how\":\"unknown\",\"why\":\"$REOPENED\",\"tokens\":{\"input\":30,\"output\":20},\"exact\":false}"],
+        },
+    ]
+}
+
+test "live sessions after a crash" {
+    for crash in crashes() {
+        for policy in [false, true] {
+            let w = LiveWorld.new(2, policy, 1, join([FORMAT, BRIEF], crash.log.clone()), crash.decisions.clone())
+            w.play(.Give { input: .Open })
+            w.events.try_remove(0)
+            std.test.assert_eq("${crash.name}: what the host did", w.does, crash.does)
+            std.test.assert_eq("${crash.name}: events", w.events, crash.events)
+            std.test.assert_eq("${crash.name}: log", w.store.slice(2 + crash.log.len(), w.store.len()), crash.adds)
+            w.play(STOP)
+            w.finish(crash.name)
+        }
+    }
+}
+
+/// The first `n` entries of a log with this after its first two.
+fn start_of(log: Vec<str>, n: u64) -> Vec<str> {
+    let lines: Vec<str> = [FORMAT, BRIEF]
+    for line in log { lines.push(line.clone()) }
+    lines.slice(0, n)
+}
+
+/// The program can stop after any save, and the store can fail at any. Each log that leaves is good for another session.
+test "live sessions, from every start of the log and with each answer failing" {
+    for case in live_cases() {
+        for n in 2..=case.log.len() + 2 {
+            for fails in [Option<u64>.None, .Some(0), .Some(1), .Some(2)] {
+                let w = LiveWorld.new(2, case.policy, 1, start_of(case.log, n), [])
+                w.play(.Give { input: .Open })
+                let label = "${case.name}, from $n, failing at ${fails ?? 9}"
+                if w.linked { w.play(STOP) }
+                w.fail_after = fails
+                for step in [OPEN_SESSION, READY, BEGUN, OVER, STOP] { w.play(step) }
+                w.fail_after = .None
+                for step in [OPEN_SESSION, READY, STOP] { w.play(step) }
+                let ends = 0u64
+                let opens = 0u64
+                for line in w.store {
+                    if is_kind(line, "live_opening") { opens = opens + 1 }
+                    if is_kind(line, "live_closed") { ends = ends + 1 }
+                }
+                std.test.assert_eq("$label: each session that opened has its end", ends >= opens && opens > 0, true)
+                w.finish(label)
+            }
+        }
+    }
+}
+
+/// Entries that can't stand where they do, after the first two. The last one is refused.
+fn misplaced() -> Vec<Vec<str>> {
+    [
+        [READY_LINE.replace("\"id\":4", "\"id\":3")],
+        [OPENING, r#"{"kind":"message","id":4,"text":"Hello"}"#],
+        [OPENING, OPENING.replace("\"id\":3", "\"id\":4")],
+        [OPENING, READY_LINE, READY_LINE.replace("\"id\":4", "\"id\":5")],
+        [OPENING, READY_LINE.replace("\"live\":3", "\"live\":2")],
+        [OPENING, r#"{"kind":"live_closed","id":4,"live":3,"how":"refused","tokens":null,"exact":false}"#],
+        [LIVE_QUESTION, r#"{"kind":"live_opening","id":4,"question":3,"model":"live","voice":"v"}"#],
+        [LIVE_QUESTION, r#"{"kind":"live_opening","id":4,"model":"live","voice":"v"}"#],
+        [LIVE_QUESTION, LIVE_YES, ALLOWED_OPENING.replace("\"model\":\"live\"", "\"model\":\"dear\"")],
+        [HELLO, r#"{"kind":"live_question","id":4,"model":"live","voice":"v"}"#],
+    ]
+}
+
+test "a live entry in the wrong place is refused" {
+    for log in misplaced() {
+        let w = LiveWorld.new(1, true, 1000, join([FORMAT, BRIEF], log.clone()), [])
+        w.play(.Give { input: .Open })
+        std.test.assert_eq("$log", w.events, [.LogRefused { entry: log.len() + 2, why: "an entry of this kind can't be here" }])
+    }
+}
