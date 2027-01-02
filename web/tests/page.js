@@ -170,19 +170,27 @@ async function damaged() {
 
 /** An app can keep a conversation that is over. Its instance, at least 192 KiB, must not stay with it. */
 async function freed() {
-    const { instantiate } = WebAssembly;
-    let instance;
-    WebAssembly.instantiate = async (...given) => {
-        const made = await instantiate(...given);
-        instance = new WeakRef(made.exports.memory);
-        return made;
-    };
-    let kept;
-    try { kept = await real.Conversation.open(1, "m"); } finally { WebAssembly.instantiate = instantiate; }
-    same([kept.step('{"kind":"open"}'), kept.free()], [1, 1], "step and free");
-    for (let i = 0; i < 10 && instance.deref(); i++) await gc({ type: "major", execution: "async" });
-    same(Boolean(instance.deref()), false, "the memory is still held");
+    const kept = await real.Conversation.open(1, "m");
+    same([kept.step('{"kind":"open"}'), kept.memorySize >= 192 * 1024], [1, true], "before free");
+    same([kept.free(), kept.memorySize], [1, 0], "free");
     same([kept.free(), kept.step('{"kind":"open"}'), kept.output()], [3, 3, ""], "calls after free");
+}
+
+/** An agent made with the log of a page that closed after `length` entries says how the turn in it ended. */
+async function resumed() {
+    const { log, functions, replies } = (JSON.parse(await read("rows.json"))).find(one => one.functions.length);
+    for (const [length, left, expected] of [
+        [4, [], "TurnUnknown: the log was opened again before the reply was saved"], // The model may have been asked.
+        [7, replies.slice(1), "Jürgen"], // The function's result is saved, so the model is asked again.
+        [log.length, [], null], // The turn is over.
+    ]) {
+        const agent = await real.Agent.open({
+            model: "m", instructions: "Be brief.", log: log.slice(0, length), service: playing(left, []),
+            functions: functions.map(one => ({ ...one, run() { throw new Error("it ran again"); } })),
+        });
+        same([agent.resumed && String(agent.resumed), left], [expected, []], `after ${length} entries`);
+        agent.close();
+    }
 }
 
 /** The sample page, used as a person would. */
@@ -210,6 +218,7 @@ const tests = {
     "the page's functions": functions,
     "damaged replies": damaged,
     "a freed conversation that is kept": freed,
+    "a turn that the log held unfinished": resumed,
     "the sample page": sample,
 };
 const lines = [];

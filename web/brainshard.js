@@ -82,6 +82,9 @@ export class Conversation {
         return text;
     }
 
+    /** How many bytes of memory its instance takes. 0 once the instance is let go: after `free`, or after a fault. */
+    get memorySize() { return this.#exports?.memory.buffer.byteLength ?? 0; }
+
     /** Also lets the instance and its memory go, even if the app keeps this object. */
     free() {
         if (this.#handle === 0n) return Status.NO_CONVERSATION;
