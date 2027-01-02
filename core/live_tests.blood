@@ -2086,3 +2086,258 @@ test "all small orders of a live session with two replies, news and one thing mo
     let count = explore_live([], true, .With, 2, mut Set<str>.new())
     std.test.assert_eq("enough complete schedules explored", count >= 7000, true)
 }
+
+/// What the log must say about the two calls once all is settled. `kept` is how many entries it had at the crash.
+fn check_call_ends(w: LiveWorld, trace: Vec<u64>, kept: Option<u64>, label: str) needs { std.test.Asserts } {
+    for (call, done) in [("a", 5u64), ("b", 7)] {
+        let results = entries_for(w.store, "function_result", call)
+        // The crash or the end came before the log had the calls.
+        if results.is_empty() { continue }
+        let runs = entries_for(w.store, "function_run", call)
+        let questions = entries_for(w.store, "function_question", call)
+        let answers: Vec<str> = if questions.is_empty() { [] } else { answers_to(w.store, questions[0]) }
+        let refused = answers.contains("no")
+        let lost = kept is .Some(n) && results[0] > n
+        if kept is .Some(n) { for run in runs { std.test.assert_eq("$label: $call does not start after the crash", run <= n, true) } }
+        if refused { std.test.assert_eq("$label: a no to $call runs nothing", runs.len(), 0) }
+        let how = if runs.is_empty() {
+            if refused { "refused" } else { "failed" }
+        } else if lost {
+            "unknown"
+        } else if trace.contains(done) {
+            "done"
+        } else {
+            "failed"
+        }
+        let line = w.store[results[0] - 1]
+        std.test.assert_eq("$label: how $call ended", quoted_after(line, "\"how\":\""), how)
+        std.test.assert_eq("$label: the result of $call is its own", line.contains("from $call"), how == "done")
+    }
+}
+
+/// Whether a reply was asked for after the last news or result, and whether the last request still has no answer.
+fn asks_for_reply(does: Vec<str>) -> (bool, bool) {
+    let handed = 0u64
+    let asked = 0u64
+    let ended = 0u64
+    for i in 0..does.len() {
+        if does[i].starts_with("result of ") || does[i].starts_with("news ") { handed = i + 1 }
+        if does[i] == "reply" { asked = i + 1 }
+        if does[i] == "hears 1" || does[i] == "hears 3" { ended = i + 1 }
+    }
+    (handed == 0 || asked > handed, asked > ended)
+}
+
+/// A world in which a live session calls functions, and what an exploration has done in it so far.
+struct CallRun {
+    w: LiveWorld,
+    /// How many of the service's messages came.
+    heard: u64 = 0,
+    /// The actions that went beside the usual course, in order.
+    extras: Vec<u64> = [],
+    /// What happened since the core last had nothing to save. The log may still lack it.
+    since: Vec<u64> = [],
+    /// How many entries the log had at the crash.
+    kept: Option<u64> = .None,
+    /// A save has failed.
+    failed: bool = false,
+}
+
+/// What the service says: the end of the first reply, with two calls, and a second reply.
+fn calls_script() -> Vec<LiveStep> { [calls([see("a"), peek("b")]), began("s"), reply_done("s", "completed", "")] }
+
+/// Does one of the actions that `explore_live_calls` lists, and checks what the host sees of it. `trace` ends with it.
+fn CallRun.act(mut run: CallRun, trace: Vec<u64>, action: u64) needs { std.test.Asserts } {
+    let label = "live calls schedule ${std.json.encode(trace)}"
+    let usual: Vec<u64> = [0, 4, 5, 7, 9, 10, 12, 13]
+    if !usual.contains(action) && !(action == 17 && run.heard == 3) { run.extras.push(action) }
+    if action != 0 { run.since.push(action) }
+    let did = run.w.does.len()
+    let waits = run.w.asked.is_some()
+    match action {
+        0 => {
+            run.w.answer()
+            let line = run.w.store[run.w.store.len() - 1].clone()
+            if waits && run.w.linked && is_kind(line, "function_result") {
+                let first = if did < run.w.does.len() { run.w.does[did].clone() } else { "" }
+                std.test.assert_eq("$label: a saved result is handed over at once", first, "result of ${quoted_after(line, "\"call_id\":\"")}")
+            }
+        }
+        1 => {
+            run.w.fail_after = .Some(0)
+            run.w.answer()
+            run.failed = true
+        }
+        2 | 3 => {
+            if action == 3 {
+                let .Some(.Ask { request: .Save { line, .. }, .. }) = run.w.asked else { assert false; return }
+                let saved = line.clone()
+                run.w.store.push(saved)
+            }
+            run.kept = .Some(run.w.store.len())
+            run.w = LiveWorld.new(2, run.w.policy, 1000, run.w.store.clone(), [])
+            run.w.held = true
+            run.w.play(.Give { input: .Open })
+        }
+        4 => {
+            run.heard = run.heard + 1
+            run.w.does.push("hears ${run.heard}")
+            run.w.play(calls_script()[run.heard - 1])
+        }
+        5 | 7 => {
+            let call = if action == 5 { "a" } else { "b" }
+            run.w.play(.Returns { call, output: "from $call" })
+        }
+        6 | 8 => run.w.play(.Crashes { call: if action == 6 { "a" } else { "b" }, why: "no signal" }),
+        9 | 10 | 11 | 12 | 13 | 14 => {
+            let call = if action < 12 { "a" } else { "b" }
+            for question in run.w.questions.clone() {
+                if !run.w.store[question - 1].contains("\"call_id\":\"$call\"") { continue }
+                if action == 11 || action == 14 {
+                    run.w.give(.Decided { question, decision: .Wait })
+                    continue
+                }
+                run.w.questions = [other for other in run.w.questions if other != question]
+                let says_yes = action == 9 || action == 12
+                run.w.give(.Decided { question, decision: if says_yes { yes() } else { .No { why: "No." } } })
+                // The second answer to a question counts for nothing.
+                run.w.give(.Decided { question, decision: if says_yes { .No { why: "No." } } else { yes() } })
+            }
+        }
+        15 => {
+            run.w.play(RAIN)
+            std.test.assert_eq("$label: news goes out at once", run.w.does.len() > did && run.w.does[did] == "news Rain", true)
+        }
+        16 => {
+            run.w.does.push("stop now")
+            run.w.play(INTERRUPT)
+        }
+        17 => {
+            run.w.play(STOP)
+            std.test.assert_eq("$label: the connection closes at once", run.w.linked, false)
+        }
+        _ => run.w.play(.HangsUp { code: 1006, reason: "" }),
+    }
+    if action > 3 { std.test.assert_eq("$label: a save under way goes on", waits && run.w.asked.is_none(), false) }
+    let (after_it, unanswered) = asks_for_reply(run.w.does)
+    if run.w.linked && run.heard != 2 && run.heard != 0 && !run.extras.contains(16) {
+        std.test.assert_eq("$label: a reply is asked for after news or a result", after_it || unanswered, true)
+    }
+    if run.w.asked.is_none() { run.since = [] }
+}
+
+/// Follows every order from this schedule on, from a session whose first reply is under way. It goes on with one
+/// choice in the same world, and replays the schedule on a fresh core for each of the others.
+/// 0 answers a request, and 1 fails a save. 2 crashes, and 3 crashes after writing a save.
+/// 4 is the service's next message: the end of the first reply with the calls "a" and "b", then a second reply.
+/// 5 and 6 are the function of "a" that returns or fails, and 7 and 8 that of "b".
+/// 9, 10 and 11 are the policy's yes, no and wait for "a", and 12, 13 and 14 those for "b".
+/// 15 is news, 16 is "stop now", 17 stops the session, and 18 loses the connection.
+/// 1, 2, 3, 6, 8, 11, 14, 15, 16, 18, and 17 before the service has said all, are extras: each comes once, and
+/// a run has at most `most`, and one failed save more after a crash. At most `slack` happenings wait for the store.
+/// "Model checking" in `docs/design.md` says what this leaves out.
+fn explore_live_calls(start: Vec<u64>, policy: bool, most: u64, slack: u64, mut seen: Set<str>) -> u64 needs { std.test.Asserts } {
+    let run = CallRun { w: LiveWorld.new(1, policy, 1000, [FORMAT, TOOLS], []) }
+    for step in [LiveStep.Give { input: .Open }, OPEN_SESSION, READY, BEGUN] { run.w.play(step) }
+    run.w.held = true
+    run.w.does.clear()
+    let trace: Vec<u64> = []
+    for action in start {
+        trace.push(action)
+        run.act(trace, action)
+    }
+    let count = 0u64
+    while true {
+        let extras = run.extras.clone()
+        extras.sort()
+        let open = [one.call.clone() for one in run.w.running]
+        // What the host did matters only as far as the core still acts on it or it can show in the log: whether a
+        // reply is owed or a request open, what was handed over, and why the session ended.
+        let (after_it, unanswered) = asks_for_reply(run.w.does)
+        let handed = [one.len() for one in run.w.does if one.starts_with("result of ")].len()
+        let past = if !run.w.linked {
+            "${extras.len()} ${run.failed} ${trace.contains(17)} ${extras.contains(18)}"
+        } else if extras.contains(16) {
+            "$extras ${run.w.does}"
+        } else {
+            "$extras $after_it"
+        }
+        past = "$past ${run.heard} $unanswered $handed"
+        if !seen.insert("${run.since} $past ${run.kept} ${run.w.asked} ${run.w.linked} $open ${run.w.questions}\n${std.text.join(run.w.store, "\n")}") { return count }
+        let choices: Vec<u64> = []
+        if run.w.asked.is_some() { choices.push(0) }
+        let behind = run.since.len() >= slack
+        let spare = run.extras.len() < most
+        if !behind {
+            // A function that runs returns also after the session is over.
+            for one in run.w.running {
+                choices.push(if one.call == "a" { 5 } else { 7 })
+                if spare { choices.push(if one.call == "a" { 6 } else { 8 }) }
+            }
+            // So can the policy answer, until the log has what follows from the end.
+            if run.w.linked || run.w.asked.is_some() {
+                for question in run.w.questions {
+                    let first: u64 = if run.w.store[question - 1].contains("\"call_id\":\"a\"") { 9 } else { 12 }
+                    choices.append_move([first, first + 1])
+                    if spare && run.w.linked { choices.push(first + 2) }
+                }
+            }
+            if run.w.linked { choices.push(if run.heard < 3 { 4 } else { 17 }) }
+        }
+        if choices.is_empty() {
+            let label = "live calls schedule ${std.json.encode(trace)}"
+            // An end that could not be saved comes before the next session. A question still open gets a late yes.
+            run.w.held = false
+            for step in [OPEN_SESSION, READY, STOP] { run.w.play(step) }
+            check_live_log(run.w.store, label, true, run.failed)
+            check_call_ends(run.w, trace, run.kept, label)
+            if !run.failed && run.kept.is_none() {
+                let noted = [line.len() for line in run.w.store if is_kind(line, "live_handed")].len()
+                std.test.assert_eq("$label: the log has each hand-over", noted, [one.len() for one in run.w.does if one.starts_with("result of ")].len())
+                let news = [line.len() for line in run.w.store if is_kind(line, "live_news")].len()
+                std.test.assert_eq("$label: the log has the news", news, if run.extras.contains(15) { 1 } else { 0 })
+            }
+            run.w.finish(label)
+            return count + 1
+        }
+        if !spare && run.kept.is_some() && !run.failed && run.w.asked is .Some(.Ask { request: .Save { .. }, .. }) { choices.push(1) }
+        if spare {
+            if run.w.asked is .Some(.Ask { request: .Save { .. }, .. }) {
+                if !run.failed { choices.push(1) }
+                if run.kept.is_none() { choices.push(3) }
+            }
+            if run.kept.is_none() { choices.push(2) }
+            if run.w.linked && !behind {
+                choices.append_move([15, 16, 18])
+                if run.heard < 3 { choices.push(17) }
+            }
+        }
+        // Each happens once, but for the answers to requests and the service's messages.
+        choices = [choice for choice in choices if choice == 0 || choice == 4 || !trace.contains(choice)]
+        assert trace.len() < 80 && !choices.is_empty()
+        for other in choices.slice(1, choices.len()) {
+            let next = trace.clone()
+            next.push(other)
+            count = count + explore_live_calls(next, policy, most, slack, mut seen)
+        }
+        trace.push(choices[0])
+        run.act(trace, choices[0])
+    }
+    count
+}
+
+@timeout(ms: 90000)
+test "all small orders of function calls, late results and news in a live session, without a policy" {
+    for (most, slack, least) in [(2u64, 1u64, 6500u64), (1, 2, 3000)] {
+        let count = explore_live_calls([], false, most, slack, mut Set<str>.new())
+        std.test.assert_eq("enough complete schedules explored with $most extras and $slack waiting", count >= least, true)
+    }
+}
+
+@timeout(ms: 90000)
+test "all small orders of function calls, late results and news in a live session, with a policy" {
+    for (most, slack, least) in [(1u64, 1u64, 10000u64), (0, 2, 1700)] {
+        let count = explore_live_calls([], true, most, slack, mut Set<str>.new())
+        std.test.assert_eq("enough complete schedules explored with $most extras and $slack waiting", count >= least, true)
+    }
+}
