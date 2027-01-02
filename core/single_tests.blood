@@ -2206,8 +2206,12 @@ struct JobRun {
     arrived: bool = false,
     /// How many jobs the service runs and is paid for.
     jobs: u64 = 0,
-    /// When the start was sent that made the job.
+    /// How many of them nothing could avoid: a start that was sent while the key was valid came after it had run out.
+    late: u64 = 0,
+    /// When the start reached the service that made the last job. A key is valid from then on.
     first: u64 = 0,
+    /// When the first start was sent. That can be a `single_restart`, if the program died before it sent the first.
+    began: u64 = 0,
     truth: JobTruth = .Running,
     /// The service may have been asked to stop the job.
     stops: bool = false,
@@ -2257,6 +2261,8 @@ const JOB_CRASHES: u64 = 2
 /// How much can go wrong or come in between in one schedule: failures, crashes, a cancel, early checks and notices, and a
 /// look at a job that still runs.
 const JOB_TROUBLES: u64 = 3
+/// What a key can't prevent, so the exploration of one must come to it.
+const PAID_TWICE: str = "paid twice, as a start came after its key had run out"
 
 fn SingleWorld.saving(w: SingleWorld) -> str {
     if w.asked is .Some((_, .Save { line, .. })) { line.clone() } else { "" }
@@ -2290,7 +2296,7 @@ fn JobRun.restart(mut r: JobRun) needs { std.test.Asserts } {
     if r.asks() == "cancel" { r.stops = true }
     let w = r.w.clone_host()
     r = JobRun {
-        w: move w, rules: r.rules, label: r.label.clone(), flying: r.flying.clone(), jobs: r.jobs, first: r.first, truth: r.truth,
+        w: move w, rules: r.rules, label: r.label.clone(), flying: r.flying.clone(), jobs: r.jobs, late: r.late, first: r.first, began: r.began, truth: r.truth,
         stops: r.stops, now: r.now, shown: r.shown, started_at: r.started_at, fails: r.fails, crashes: r.crashes,
         cancels: r.cancels, works: r.works, early: r.early, restarts: count(r.w.store, "single_restart"),
         knows_id: r.logged("single_job"), knows_made: r.logged("single_ready"), giving_up: r.logged("single_cancel"),
@@ -2307,13 +2313,14 @@ fn JobRun.arrive(mut r: JobRun, sent: u64) -> bool {
             break
         }
     }
-    if r.jobs == 0 {
-        r.first = sent
-    } else if r.rules.refuses_used_names {
-        return false
-    } else if r.rules.same_key_seconds is .Some(seconds) && std.num.max(sent, r.first) - std.num.min(sent, r.first) < seconds {
-        return true
+    if r.jobs > 0 {
+        if r.rules.refuses_used_names { return false }
+        if r.rules.same_key_seconds is .Some(seconds) {
+            if r.now - r.first < seconds { return true }
+            if sent - r.began < seconds { r.late = r.late + 1 }
+        }
     }
+    r.first = r.now
     r.jobs = r.jobs + 1
     true
 }
@@ -2506,6 +2513,7 @@ fn JobRun.starts(mut r: JobRun) needs { std.test.Asserts } {
         std.test.assert_eq("$label, and the intent is saved", is_kind(last, "single_sending"), true)
         std.test.assert_eq("$label, and it is the first", r.w.sent.len(), 0)
     }
+    if r.w.sent.is_empty() { r.began = r.now }
     r.w.sent.push(shown_media(path, body, keep))
     std.test.assert_eq("$label, and it is the same", r.w.sent[r.w.sent.len() - 1], r.w.sent[0])
     r.started_at = log.len()
@@ -2525,7 +2533,7 @@ fn JobRun.key_holds(r: JobRun) -> bool {
 /// What has to be true after every choice. `failed` says that the last one was a failure.
 fn JobRun.check(mut r: JobRun, failed: bool) needs { std.test.Asserts } {
     let label = r.label.clone()
-    std.test.assert_eq("$label: paid for more than one job", r.jobs > 1, false)
+    std.test.assert_eq("$label: paid for a second job that could be avoided", r.jobs - r.late > 1, false)
     while r.heard < r.w.events.len() {
         let event = r.w.events[r.heard].clone()
         r.heard = r.heard + 1
@@ -2623,7 +2631,7 @@ fn JobRun.others(r: JobRun) -> Vec<JobMove> {
     let all: Vec<JobMove> = []
     let sent = !r.w.sent.is_empty() && r.logged("single_sending")
     if r.flying.len() > (if r.asks() == "start" && !r.arrived { 1u64 } else { 0 }) { all.push(.Arrive) }
-    if r.rules.same_key_seconds.is_some() && !r.over() && r.now < SENT_AT + 600 { all.push(.Later) }
+    if r.rules.same_key_seconds.is_some() && (!r.over() || !r.flying.is_empty()) && r.now < SENT_AT + 600 { all.push(.Later) }
     if r.more() && !r.over() {
         if r.cancels < 1 && !r.giving_up && !r.knows_made { all.push(.Cancel) }
         if sent && r.early < 1 {
@@ -2640,7 +2648,7 @@ fn JobRun.others(r: JobRun) -> Vec<JobMove> {
 
 /// All that can still matter to what follows: what the core was given, its log, and the service.
 fn JobRun.state(r: JobRun) -> str {
-    "${r.since}\n${r.flying} ${r.arrived} ${r.jobs} ${r.first} ${r.truth} ${r.stops} ${r.now} ${r.shown} ${r.started_at} ${r.fails} ${r.crashes} ${r.cancels} ${r.works} ${r.early} ${r.w.sent.len()}\n${std.text.join(r.w.store, "\n")}"
+    "${r.since}\n${r.flying} ${r.arrived} ${r.jobs} ${r.late} ${r.first} ${r.began} ${r.truth} ${r.stops} ${r.now} ${r.shown} ${r.started_at} ${r.fails} ${r.crashes} ${r.cancels} ${r.works} ${r.early} ${r.w.sent.len()}\n${std.text.join(r.w.store, "\n")}"
 }
 
 /// As `explore_single`, for a job.
@@ -2681,6 +2689,7 @@ fn JobSearch.finish(mut s: JobSearch, mut r: JobRun) needs { std.test.Asserts } 
         s.endings.insert("$how$again${if r.logged("single_cancel") { ", given up" } else { "" }}")
     }
     while !r.flying.is_empty() { r.act(.Arrive) }
+    if r.late > 0 { s.endings.insert(PAID_TWICE.clone()) }
     let sent = r.w.sent.len()
     let ended = r.logged("single_ended")
     for _ in 0..2u64 {
@@ -2738,4 +2747,9 @@ test "all small schedules and crashes of a job that can be found" { explore_jobs
 test "all small schedules and crashes of a job whose name is taken once" { explore_jobs(JobRules { cancels: true, ..NAMED }, 17000, job_endings(true)) }
 
 @timeout(ms: 180000)
-test "all small schedules and crashes of a job whose key is valid for a while" { explore_jobs(JobRules { cancels: true, ..KEYED }, 43000, job_endings(true)) }
+test "all small schedules and crashes of a job whose key is valid for a while" {
+    let endings = job_endings(true)
+    endings.push(PAID_TWICE.clone())
+    endings.sort()
+    explore_jobs(JobRules { cancels: true, ..KEYED }, 58000, endings)
+}

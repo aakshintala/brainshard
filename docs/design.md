@@ -232,7 +232,7 @@ A video takes minutes, so the service runs it as a job. The call starts the job 
 |---|---|
 | `finds` | A job can be looked up by the call's name |
 | `refuses_used_names` | It refuses a start whose name was used before |
-| `same_key_seconds` | For so long after a start, another one with the same name is the same job |
+| `same_key_seconds` | For so long after a start reached the service and made a job, another one with the same name that reaches it is the same job |
 | `cancels` | It can be asked to cancel a job, and that never deletes a result |
 
 Only a video takes `jobs`. The name then goes into a path, so it can hold only what an id can. Otherwise the call is refused before anything is saved.
@@ -250,6 +250,7 @@ Only a video takes `jobs`. The name then goes into a path, so it can hold only w
 - **When.** After a restart this happens at once. While the program runs, the core tells `Waiting`, and the next `Check` leads to it.
 - **A second start is saved first,** as `single_restart`, with the safeguard it relies on. It sends the same request as the first. Each further one needs its own entry and the same checks.
 - **The key is checked after that save, just before sending.** With `same_key_seconds` the core asks for the time before the first start and logs it in `single_sending`. It asks again before a second start, and sends only if less than `same_key_seconds` have passed since the first. It does not send if the clock reads earlier than before, or if the log has no time. The call then ends as `unknown`. If the host can't read the clock, the core waits, and the next `Check` tries again.
+- **A key leaves one gap, which the core can't close.** The service counts from when a start reaches it, and the core knows only when it sent one. A start that was sent in time can be on its way for so long that the key has run out when it arrives, and the service then makes a second job. So the app should give fewer seconds than the service promises, by at least the longest time that a start can be on its way. With that margin no start arrives too late.
 - **After a restart, a key is used only if the log has no `single_restart` yet.** With one, the clock may have been read again before the crash, and the log doesn't say what it showed. If the clock went back since, nobody could tell, and the key may have run out. So the call ends as `unknown`, even if the crash came before the second start was sent. A start that is safe by its name has no such limit.
 - **A refusal of a second start says nothing about the first,** and may mean that the name is taken. So the core waits and then looks again, where a refusal of the first start ends the call as `failed`.
 
@@ -821,7 +822,7 @@ Each rule needs a test. The first four also need a property test over random ord
 2. **Never repeat a function by surprise.** If a crash leaves a call without a result, its outcome is recorded as unknown and the model is told. The core runs it again only if it is marked safe to repeat and was not called in a live session, and saves that it does so first. That entry records the earlier run as unknown, and the result tells the model of it.
 3. **Every turn ends,** as done, cancelled, failed or unknown, even when the host cannot do what it was asked. A single call can also end as lost. If a save fails, the turn ends as failed: the app is told, and nothing that waits on that save starts. A single call ends as unknown instead if its request had already been sent. That ending is not in the log, because the store could not take it; with a policy it is saved before the next message, and a rebuild finds the turn still open and carries on under rules 2, 4 and 5.
 4. **Any start of the log is a valid state.** Rebuilding from the first *n* entries gives an agent that can carry on, for every *n*.
-5. **Never pay for a job twice when it can be avoided.** The intent is saved before a job starts, and its id as soon as it is known. After a restart the core checks on that job. If the id was never saved, the core looks the job up by an id of our own, where the provider allows that. Finding nothing proves little, because the start may still be on its way: the job starts again only if the provider refuses a name that was used before. If the core can't look the job up, it starts again only when the provider treats the same key as the same job and the key is still valid. The core checks that after the save, just before sending, and doesn't trust a key if the clock has gone back, or if that can't be known after a restart. Otherwise its outcome is unknown. A call that the app has cancelled is never started again. The host never resends a start by itself. Built for a video in a single call; the app says which of these promises the service makes ("Jobs in single calls, as built").
+5. **Never pay for a job twice when it can be avoided.** The intent is saved before a job starts, and its id as soon as it is known. After a restart the core checks on that job. If the id was never saved, the core looks the job up by an id of our own, where the provider allows that. Finding nothing proves little, because the start may still be on its way: the job starts again only if the provider refuses a name that was used before. If the core can't look the job up, it starts again only when the provider treats the same key as the same job and the key is still valid. The core checks that after the save, just before sending, and doesn't trust a key if the clock has gone back, or if that can't be known after a restart. A start that is sent in time and arrives only after the key has run out can still be paid for twice; the app leaves a margin for that. Otherwise its outcome is unknown. A call that the app has cancelled is never started again. The host never resends a start by itself. Built for a video in a single call; the app says which of these promises the service makes ("Jobs in single calls, as built").
 6. **Every function call gets exactly one result,** in the view and in the log, including calls that were refused, cancelled or cut off. When taking turns, the model is not asked again before that. A live model talks on, and its session is not logged as closed before that. If a save fails, the missing results are saved before the next message, or when the log is next opened.
 7. **A "no" is obeyed,** and so is a limit that came with a "yes".
 
@@ -1176,7 +1177,7 @@ They follow each state once. The state is the log, the pending request, whether 
 - The service answers the start, the lookup, the look, the cancel or the collecting, and says what is true by then. The job still runs, is made, has failed or was stopped after a cancel.
 - The connection is lost. A lost start, or one that was open at a crash, can still reach the service at any later moment, or never does.
 - The service refuses a start, a cancel or the collecting, no longer has the job or its result, or the host can't store the video.
-- The clock fails or goes back. For the service with a key, so much time passes, at any moment and once, that the key is no longer valid.
+- The clock fails or goes back. For the service with a key, so much time passes, at any moment and once, that the key is no longer valid. That can also be while a start is on its way, and the service counts from when the start arrived that made the job.
 - The app gives the job up, looks at it when nothing waits for that, or passes on a message of the webhook, also before the reply to the start.
 - The program crashes, also after a save reached the store but before the answer.
 
@@ -1195,7 +1196,7 @@ So a crash is tried at every point of each run with at most two other such thing
 
 The harness checks rule 5, that no job is paid for twice when that can be avoided:
 
-- the service never makes a second job, in whatever order the starts arrive;
+- the service never makes a second job, in whatever order the starts arrive. The one exception is the gap of a key: a start that was sent less than 600 seconds after the first, and arrived when the key had run out. The exploration must come to that, so it can't be overlooked;
 - a start is sent only if the last entry in the log is a `single_sending` or a `single_restart` that no other start has used, and every start is the same;
 - a further start is sent only if a lookup found nothing and a used name is refused, or if the clock has just said that the key is valid, has not gone back, and no earlier run had started the job again. It is never sent once the id is known or the app gave the job up;
 - the job is looked at only when its id is saved, looked up only while its id is not known, and collected only when `single_ready` is saved with the time until which the result is kept;
@@ -1216,6 +1217,7 @@ They leave this out:
 - A time that is less than the key's but more than nothing between two starts, and a result whose time has run out unless the service says so.
 - An app that changes the call or the service's promises between two starts.
 - A service that breaks its promises. It can then be paid twice, and the core can't prevent that.
+- The margin that an app leaves for a start on its way, and what tells two jobs apart. After the gap above, both have the same id and the same end here.
 
 They follow each state once. The state is the log, what the service keeps, how often each thing in the table happened, and all that the core was given since it last opened the log. Here the core can't keep anything else, so no state is taken for another. A late start and the time that passes are not given to the core, and count only as what the service and the clock then hold.
 

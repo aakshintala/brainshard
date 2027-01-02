@@ -16,7 +16,8 @@ pub struct JobRules {
     pub finds: bool = false,
     /// It refuses to start a job whose name was used before.
     pub refuses_used_names: bool = false,
-    /// For so long after a start, another start with the same name is the same job, and is paid for once.
+    /// For so long after a start reached the service, another one with the same name that reaches it is the same job, and is
+    /// paid for once. Give less than the service promises, by the longest time that a start can be on its way.
     @std.Json(omit_empty)
     pub same_key_seconds: Option<u64> = .None,
     /// It can be asked to cancel a job, and that never deletes a result.
