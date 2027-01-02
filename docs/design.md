@@ -496,7 +496,7 @@ Each line is one step. A blank line, or one that starts with `#`, does nothing. 
 | `log` | prints the log |
 | `save NAME` | adds the session so far to the core's cases |
 
-A request to the model waits until a step gives its reply; a reply given early is kept for the next request. A bad step is reported with its line number and text, changes nothing, and the program goes on. It then ends with exit code 1.
+A request to the model waits until a step gives its reply; a reply given early is kept for the next request. A bad step is reported with its line number and text, with each control character shown as `?`, changes nothing, and the program goes on. It then ends with exit code 1.
 
 `save` writes the case into `core/saved_tests.blood`. It refuses a session that the harness cannot run as it happened: one with a `kill` (the harness already restarts every case from each entry of its log), with a step other than a reply while the model's reply is awaited, with a turn or a request still unfinished, or with a failure that has not happened, that reaches past the turn or step after it, or that hits the request to the model.
 

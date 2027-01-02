@@ -9,6 +9,14 @@ test "a turn from a file and from standard input, saved as a case that the harne
         committed = std.sys.Fs.read_text("core/saved_tests.blood")?
         turn = std.sys.Fs.read_text("drive/turn.txt")?
     }
+    // A committed case with a failure that the turn meets after its reply, and with `$$` in its texts.
+    let session = Session.new()
+    let last = Done {}
+    for step in ["open", "start Be brief.", "fail 5", "say pay $$amount, $${x} and $$$$", "reply Hi", "save a $$amount, and a failure after the reply"] {
+        last = session.step(step)
+    }
+    assert committed.contains(last.row ?? "no row was made")
+
     let steps = "${turn}save one plain turn, saved by hand"
     let empty = "fn saved_cases() -> Vec<Case> {\n    [\n        // `save` in `drive/` adds cases above this line.\n    ]\n}\n"
     provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
@@ -31,5 +39,15 @@ test "a turn from a file and from standard input, saved as a case that the harne
         std.sys.Env.Test.push_arg("steps.txt")
         std.test.assert_eq("a file", main()?, 0u8)
         std.test.assert_eq("the same output", std.sys.Stdio.Capture.stdout_text()?, typed)
+
+        // A control character reaches the terminal neither in the echo nor in the error.
+        std.sys.Stdio.Capture.clear_stdout()
+        std.sys.write_text("steps.txt", "say \x1b]0;x\x07\u{9b}")?
+        std.test.assert_eq("a bad step", main()?, 1u8)
+        std.test.assert_eq(
+            "control characters",
+            std.sys.Stdio.Capture.stdout_text()?,
+            "> say ?]0;x??\nerror: line 1, `say ?]0;x??`: the line holds a control character\n",
+        )
     }
 }

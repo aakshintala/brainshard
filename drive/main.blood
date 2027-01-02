@@ -71,7 +71,7 @@ fn run(mut session: Session, line: u64, text: str) -> bool needs { std.sys.Fs, s
         }
     }
     if problem.is_empty() { return true }
-    print("error: line $line, `${text.trim()}`: $problem\n")?
+    print("error: line $line, `${shown(text.trim())}`: $problem\n")?
     false
 }
 
