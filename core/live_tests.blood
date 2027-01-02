@@ -3022,18 +3022,21 @@ fn explore_live(trace: Vec<u64>, two: bool, news: NewsRuns, most: u64, mut seen:
 }
 
 // Three explorations, so that each has its own time limit and they can run side by side.
+// Local uncached blood test: 26502 ms; limit: 300000 ms.
 @timeout(ms: 300000)
 test "all small orders of a live session with one reply, its playback, its saves and a crash" {
     let count = explore_live([], false, .Maybe, 3, mut Set<str>.new())
     std.test.assert_eq("enough complete schedules explored", count >= 5000, true)
 }
 
+// Local uncached blood test: 29811 ms; limit: 300000 ms.
 @timeout(ms: 300000)
 test "all small orders of a live session in which a second reply begins while the first plays" {
     let count = explore_live([], true, .Without, 2, mut Set<str>.new())
     std.test.assert_eq("enough complete schedules explored", count >= 9000, true)
 }
 
+// Local uncached blood test: 34981 ms; limit: 300000 ms.
 @timeout(ms: 300000)
 test "all small orders of a live session with two replies, news and one thing more" {
     let count = explore_live([], true, .With, 2, mut Set<str>.new())
@@ -3290,6 +3293,7 @@ fn explore_live_calls(start: Vec<u64>, policy: bool, most: u64, slack: u64, mut 
     count
 }
 
+// Local uncached blood test: 18722 ms; limit: 180000 ms.
 @timeout(ms: 180000)
 test "all small orders of function calls, late results and news in a live session, without a policy" {
     for (most, slack, least) in [(2u64, 1u64, 13000u64), (1, 2, 14000)] {
@@ -3298,6 +3302,7 @@ test "all small orders of function calls, late results and news in a live sessio
     }
 }
 
+// Local uncached blood test: 52952 ms; limit: 360000 ms.
 @timeout(ms: 360000)
 test "all small orders of function calls, late results and news in a live session, with a policy" {
     for (most, slack, least) in [(1u64, 1u64, 49000u64), (0, 2, 21000)] {
@@ -3584,21 +3589,25 @@ fn check_recovery(history: Option<History>, most: u64, slack: u64, least: u64, b
     std.test.assert_eq("enough complete schedules explored: $count", count >= least, true)
 }
 
+// Local uncached blood test: 71973 ms; limit: 300000 ms.
 @timeout(ms: 300000)
 test "all small orders of lost connections, restarts, news and a function call, with more that goes wrong" {
     check_recovery(.None, 3, 1, 88000, [[], [1], [6], [7], [9], [10], [6, 7, 7], [7, 7, 8], [6, 7, 9]])
 }
 
+// Local uncached blood test: 59354 ms; limit: 300000 ms.
 @timeout(ms: 300000)
 test "all small orders of lost connections, restarts, news and a function call, with a slower store" {
     check_recovery(.None, 2, 2, 73000, [[], [1], [6], [7], [9], [10], [6, 7], [7, 7], [7, 8]])
 }
 
+// Local uncached blood test: 69187 ms; limit: 300000 ms.
 @timeout(ms: 300000)
 test "all small orders of lost connections, restarts, news and a function call, with a service that starts empty and is told items" {
     check_recovery(.Some(.Items), 2, 2, 80000, [[], [1], [6], [7], [9], [10], [6, 7], [7, 7], [7, 8]])
 }
 
+// Local uncached blood test: 71153 ms; limit: 300000 ms.
 @timeout(ms: 300000)
 test "all small orders of lost connections, restarts, news and a function call, with a service that starts empty and is told one text" {
     check_recovery(.Some(.Text), 2, 2, 80000, [[], [1], [6], [7], [9], [10], [6, 7], [7, 7], [7, 8]])
