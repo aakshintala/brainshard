@@ -1,6 +1,6 @@
 # Design of the core
 
-This is how the core of Brainshard is meant to work. So far the core can begin a conversation, take turns with a model over OpenAI's Responses API, have the host run the functions the model calls, and rebuild from its log. An app can have a policy, which is asked before each model call and each function call. No host sends its requests to a real service. What surrounds it is in [around-the-core.md](around-the-core.md): the *kit*, which is the ready-made parts, and the *bindings*, which make both feel natural in each language.
+This is how the core of Brainshard is meant to work. So far the core can begin a conversation, take turns with a model over OpenAI's Responses API, have the host run the functions the model calls, and rebuild from its log. An app can have a policy, which is asked before each model call and each function call. It can read what OpenAI's Realtime API says in a spoken conversation, but can't hold one yet. No host sends its requests to a real service. What surrounds it is in [around-the-core.md](around-the-core.md): the *kit*, which is the ready-made parts, and the *bindings*, which make both feel natural in each language.
 
 A statement with no mark is settled, and can still be reopened with a reason. **Proposed** marks what has been suggested but not agreed. "Open" at the end lists what nobody has decided.
 
@@ -171,6 +171,29 @@ A reply with no function call ends the turn. **Proposed:** before it ends, the c
 - Usage arrives as reports. Each one says whether it is an addition or a running total, whether it counts tokens or seconds, and whether it is the last. A connection lost in the middle of a reply can lose its report, and the log then says that the usage is unknown.
 - The app can say "stop now" at any time. The host stops the sound first. Some services have no way to cancel, so telling the service is best effort.
 
+### Live messages, as built
+
+`core/realtime.blood` reads what comes from OpenAI's Realtime API. It takes one whole message, or the end of the connection, and says what it means. It keeps nothing between them, and nothing else in the core uses it yet: there is no session, no log entry and no request to the service.
+
+**The host takes the sound out first.** In a `response.output_audio.delta` it puts `{"audio_bytes":N}` in the place of the sound, where `N` is the size of the decoded sound in bytes. The core needs only the size. Sound that is still there makes the message unreadable.
+
+| Message | What it means |
+| --- | --- |
+| `session.updated` | The service has taken our settings, and the session is ready. `session.created` comes before that and means nothing |
+| `input_audio_buffer.speech_started`, `speech_stopped` | A person began or stopped talking |
+| `conversation.item.input_audio_transcription.completed`, `failed` | What the person said, with its usage, or why it could not be written down |
+| `response.created` | A reply began |
+| `response.output_audio.delta`, `response.output_audio_transcript.delta` | More sound of one spoken part of a reply, or more of its words |
+| `response.done` | The service has finished with the reply: whole, cut by a person, cut by the app, cut by the service (a limit, for instance) or failed. It comes with the reply's usage |
+| `conversation.item.truncated` | The service now remembers only the start of a spoken part, up to a time |
+| `error` | A refusal: of a reply while another is under way, of a cancel with nothing to cancel, or any other. It has the service's words and code, and the id of our request if the service names it |
+| Anything else | Nothing. A new kind of message does no harm. Function calls are among these for now |
+
+- **Usage** is an addition, and the only report for that reply or that piece of speech. It counts tokens for a reply, and tokens or seconds for writing down speech. The service's own report is kept beside the figure, because sound and text have different prices. A report that is missing or can't be read is unknown, never zero, and does not spoil its message.
+- **A reply that is done is done,** even if the message doesn't say how in a way the core can read. It then counts as failed, so that nothing waits for it forever.
+- **The end of the connection** comes from the host, since no message says it: the code and the reason of the WebSocket, whether the service, the host or the network ended it. Nothing more comes on that connection. A reply that has not ended by then never will, and its usage is unknown. The reason is kept up to 500 bytes. If there is none, the code stands for it.
+- **A damaged message** is reported as unreadable, with the place and at most 500 bytes of it, and the session can go on. A message is damaged if any of it is not JSON, if something the table needs is missing, empty or of the wrong type, or if it gives more sound or time than an hour, the longest that a session lasts.
+
 ## The policy
 
 The core asks:
@@ -302,7 +325,7 @@ Any other keyword is refused, such as `anyOf`, `$ref`, `pattern`, `format` or `m
 
 ### Spending
 
-Spending is policy. Before each model call the core asks, and obeys "no", "wait", or "yes, up to this many tokens or seconds". Afterwards it reports the usage, and says so when the provider gave none. It holds no prices, totals or groups. "Model calls, as built" says how this works for ordinary model calls. Nothing is built for live sessions.
+Spending is policy. Before each model call the core asks, and obeys "no", "wait", or "yes, up to this many tokens or seconds". Afterwards it reports the usage, and says so when the provider gave none. It holds no prices, totals or groups. "Model calls, as built" says how this works for ordinary model calls. For live sessions, only the reading of usage reports is built ("Live messages, as built").
 
 Replies that a live service starts by itself are not approved one by one. The core asks before the session opens, and a limit that came with that yes covers the whole session. When the reported usage reaches the limit, the core closes the session. Reports arrive after the fact, so a session can go somewhat over. A limit in seconds needs no report: the core asks the host to say when the time is up. A limit in tokens worked in an experiment, and went over by at most 40 tokens in 1,400 with made-up services. A limit in seconds has not been tried in a live session.
 
@@ -608,7 +631,7 @@ Every line of test code has to pay for itself many times over.
 - **Few harnesses, many cases.** A case is data: a row in a table, or a recording. It is not another copy of a test function. Adding one should add no code, or almost none, for the compiler.
 - **There are three harnesses, split by what they drive,** and they share case files where they can:
   1. *The core,* in a made-up world with its own clock, network, store and crashes. Most cases live here.
-  2. *Each service connector:* recorded messages in, their meaning out, and damaged messages.
+  2. *Each service connector:* recorded messages in, their meaning out, and damaged messages. For OpenAI's Realtime API it is `core/realtime_tests.blood`. It cuts one recorded message of each type at every byte and puts wrong bytes at every place. The recordings are in `core/recordings`: a talk with an interruption and three refusals, and a talk whose connection was lost and replaced. Each connection is a case of its own, and its recorded end is given to the connector like its messages. They are unchanged, and only those that a test uses are there. Tests may read files for this; the core itself may not.
   3. *The finished library,* in Python and in a web page: a few of the core's cases, to prove the wiring.
 - **The harness does the multiplying.** The core's harness runs each case straight through, then again from every start of its log, as if the program had been killed there, and checks the rules each time: nothing is sent before its `model_call` is saved, or twice for one; each request holds what the log up to it leads to; every turn ends once; no function starts before its `function_run` is saved, or twice unless it is safe to repeat; each call has one result; a log that the core wrote opens again; and late, repeated or older answers change nothing. What a restart should do follows from the last entry, so a case does not say it. A case with functions says what each one returns and in which order. After a restart a safe function may run again and results may come in another order, so those logs are compared without their `function_run` entries and numbers. A case about the policy says what the policy answers. It is restarted from every start of its log with each answer, for an app with and without a policy; the harness works out how the turn must end, and does not compare the rest of the log. It also checks that each question is saved before it is asked, that a model call or a function has its saved yes, that the question about a function call names the right earlier call, that the limits reach the service and the host, that each allowed call has its usage, and that each turn has its ending in the log before the next message. A new check in the harness covers every case already written.
 - **Tests of the core go only through its outer door:** inputs in, requests and events out. They never look inside. If the door changes, the harness is adapted and the cases stay as they are.

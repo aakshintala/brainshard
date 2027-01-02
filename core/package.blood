@@ -2,4 +2,6 @@ Package {
     name: "brainshard"
     version: "0.0.0"
     caps: []
+    // Only tests have this, to read the recordings.
+    test_caps: [.Fs]
 }
