@@ -553,6 +553,11 @@ fn run_line(n: u64, reply: u64, call: str) -> str {
     "{\"kind\":\"function_run\",\"id\":$n,\"reply\":$reply,\"call_id\":\"$call\"}"
 }
 
+/// A run after a crash cut off the one before it.
+fn rerun_line(n: u64, reply: u64, call: str) -> str {
+    "{\"kind\":\"function_run\",\"id\":$n,\"reply\":$reply,\"call_id\":\"$call\",\"earlier\":\"unknown\"}"
+}
+
 fn result_line(n: u64, reply: u64, call: str, how: str, output: str) -> str {
     "{\"kind\":\"function_result\",\"id\":$n,\"reply\":$reply,\"call_id\":\"$call\",\"how\":\"$how\",\"output\":${std.json.encode(output)}}"
 }
@@ -560,6 +565,7 @@ fn result_line(n: u64, reply: u64, call: str, how: str, output: str) -> str {
 const TO: str = r#"{"type":"object","properties":{"to":{"type":"string"}},"required":["to"]}"#
 const TO_ANN: str = r#"{"to":"Ann"}"#
 const HIDDEN: str = "The result is unknown: the program stopped while the function ran. It may have done its work, or a part of it. It was not run again."
+const AGAIN: str = "The result of an earlier run is unknown: the program stopped while the function ran. It may have done its work, or a part of it. The function was run again, and this is the result of that run:\n"
 
 /// `look` can run twice, and `send` can't.
 fn tools() -> Vec<Function> {
@@ -724,16 +730,16 @@ fn round_cases() -> Vec<Case> {
             ],
             log: join(
                 join(crashed.clone(), [
-                    run_line(8, 5, "b"), result_line(9, 5, "a", "unknown", HIDDEN), result_line(10, 5, "b", "done", "B"),
+                    rerun_line(8, 5, "b"), result_line(9, 5, "a", "unknown", HIDDEN), result_line(10, 5, "b", "done", "${AGAIN}B"),
                 ]),
                 end_lines(10, 3),
             ),
         },
         Case {
-            name: "a function call goes to another model without the service's id",
+            name: "a function call goes to another model unchanged, and the private reasoning does not",
             before: other.clone(),
             functions: tools(),
-            plain: [Plain { holds: "rs_1", item: r#"{"type":"function_call","call_id":"b","name":"look","arguments":"{}"}"# }],
+            plain: [Plain { holds: "rs_1", item: second.clone() }],
             steps: [open()],
             replies: [hi()],
             works: [Work { call: "b", output: "B" }],
@@ -767,6 +773,10 @@ fn arguments() -> Vec<Arguments> {
         with_a(r#"{"type":"integer"}"#, r#"{"a":1.5}"#, "input.a: the type has to be \"integer\""),
         with_a(r#"{"type":"integer"}"#, r#"{"a":1e-99999999999999999999}"#, "input.a: the type has to be \"integer\""),
         with_a(r#"{"type":"integer"}"#, r#"{"a":1e99999999999999999999}"#, ""),
+        with_a(r#"{"enum":[1e1000000000000001]}"#, r#"{"a":1e1000000000000002}"#, "input.a: has to be one of [1e1000000000000001]"),
+        with_a(r#"{"enum":[1e99999999999999999999]}"#, r#"{"a":0.10e100000000000000000000}"#, ""),
+        with_a(r#"{"enum":[-1e-99999999999999999999]}"#, r#"{"a":-10e-100000000000000000000}"#, ""),
+        with_a(r#"{"enum":[1e-100000000000000000000]}"#, r#"{"a":0.1e-99999999999999999999}"#, ""),
         with_a(r#"{"type":["array","null"]}"#, r#"{"a":{}}"#, "input.a: the type has to be [\"array\",\"null\"]"),
         with_a(r#"{"items":{"type":"string"}}"#, r#"{"a":["x",1]}"#, "input.a[]: the type has to be \"string\""),
         with_a(r#"{"items":{"type":"string"},"required":["b"]}"#, r#"{"a":1}"#, ""),
@@ -965,6 +975,11 @@ fn damaged() -> Vec<Damaged> {
         Damaged { name: "a run of a call nobody made", log: join(called.clone(), [run_line(7, 5, "x")]), entry: 7 },
         Damaged { name: "a run for another reply", log: join(called.clone(), [run_line(7, 4, "b")]), entry: 7 },
         Damaged { name: "an unsafe function that ran twice", log: join(called.clone(), [run_line(7, 5, "a")]), entry: 7 },
+        Damaged { name: "a first run that says it is a second one", log: join(called.clone(), [rerun_line(7, 5, "b")]), entry: 7 },
+        Damaged {
+            name: "a second run that does not say so",
+            log: join(called.clone(), [run_line(7, 5, "b"), run_line(8, 5, "b")]), entry: 8,
+        },
         Damaged { name: "a run after the result", log: join(settled.clone(), [run_line(8, 5, "a")]), entry: 8 },
         Damaged { name: "two results for a call", log: join(settled.clone(), [result_line(8, 5, "a", "done", "A")]), entry: 8 },
         Damaged { name: "a model call before every result", log: join(settled.clone(), [r#"{"kind":"model_call","id":8,"turn":3,"model":"m"}"#.clone()]), entry: 8 },
@@ -1343,10 +1358,11 @@ fn missing_results(case: Case, log: Vec<str>) -> Vec<str> {
         }
         for work in case.works {
             if work.call != called.id || !entries_for(lines, "function_result", called.id).is_empty() { continue }
+            let note = if entries_for(log, "function_run", called.id).is_empty() { "" } else { AGAIN.clone() }
             lines.push(if work.fails.is_empty() {
-                result_line(0, 0, called.id, "done", work.output)
+                result_line(0, 0, called.id, "done", "$note${work.output}")
             } else {
-                result_line(0, 0, called.id, "failed", "The function failed: ${work.fails}")
+                result_line(0, 0, called.id, "failed", "${note}The function failed: ${work.fails}")
             })
         }
     }
@@ -1451,11 +1467,15 @@ fn resume(case: Case, n: u64, page: u64) needs { std.test.Asserts } {
     } else {
         let rest = case.events.slice(told, case.events.len())
         want.append_move(if functions { by_message(rest, case.log) } else { rest })
+        // The result of a call that had begun to run says that a crash cut it off.
+        let results = missing_results(case, w.store)
         for called in open_calls(w.store) {
-            if !is_lost(case, w.store, called) { continue }
+            if entries_for(w.store, "function_run", called.id).is_empty() { continue }
             for entry in entries_for(case.log, "function_result", called.id) {
-                changed = true
-                log[entry - 1] = result_line(0, 0, called.id, "unknown", HIDDEN)
+                for at in entries_for(results, "function_result", called.id) {
+                    changed = true
+                    log[entry - 1] = results[at - 1].clone()
+                }
             }
         }
     }

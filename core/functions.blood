@@ -279,7 +279,7 @@ priv fn is_of_type(name: str, value: std.json.Cursor) -> bool fails { std.json.B
         "array" => kind == .Array,
         "number" => kind == .Number,
         // To JSON Schema, `1.0` and `1e2` are integers.
-        "integer" => kind == .Number && Decimal.read(value.raw()?).exponent >= 0,
+        "integer" => kind == .Number && !Decimal.read(value.raw()?).exponent.starts_with("-"),
         _ => kind == .Str,
     }
 }
@@ -302,18 +302,20 @@ priv fn is_one_of(allowed: std.json.Cursor, value: std.json.Cursor) -> bool fail
 }
 
 /// A number of any size, exactly: `digits` times ten to the power `exponent`. The digits neither begin
-/// nor end with a zero, so equal numbers have equal fields. Zero has no digits.
+/// nor end with a zero, and the exponent is a whole number written the shortest way, so equal numbers have
+/// equal fields. Zero has no digits.
 @derive(Eq)
-priv struct Decimal { negative: bool, digits: Vec<u8>, exponent: i64 }
+priv struct Decimal { negative: bool, digits: Vec<u8>, exponent: str }
 
-/// Exponents beyond this count as this. No text that fits in memory brings them back near zero.
-priv const MAX_EXPONENT: i64 = 1000000000000000
+/// The digits of an exponent that surely fit in an `i64`.
+priv const MAX_SHORT_EXPONENT: u64 = 17
 
 /// Reads a number of valid JSON.
 priv fn Decimal.read(text: [u8]) -> Decimal {
     let digits: Vec<u8> = []
-    let places = 0i64
-    let power = 0i64
+    let power: Vec<u8> = []
+    // What the place of the point and the zeros at the end add to the exponent.
+    let shift = 0i64
     let in_fraction = false
     let in_power = false
     let power_negative = false
@@ -326,18 +328,43 @@ priv fn Decimal.read(text: [u8]) -> Decimal {
             if in_power { power_negative = true }
         } else if b >= '0' && b <= '9' {
             if in_power {
-                power = std.num.min(power * 10 + (b - '0').to_i64(), MAX_EXPONENT)
+                if b != '0' || !power.is_empty() { power.push(b) }
             } else {
-                if in_fraction { places = places + 1 }
+                if in_fraction { shift = shift - 1 }
                 if b != '0' || !digits.is_empty() { digits.push(b) }
             }
         }
     }
-    let exponent = (if power_negative { -power } else { power }) - places
     while !digits.is_empty() && digits[digits.len() - 1] == '0' {
         digits.truncate(digits.len() - 1)
-        exponent = exponent + 1
+        shift = shift + 1
     }
-    if digits.is_empty() { return Decimal { negative: false, digits, exponent: 0 } }
-    Decimal { negative: text[0] == '-', digits, exponent }
+    if digits.is_empty() { return Decimal { negative: false, digits, exponent: "0" } }
+    Decimal { negative: text[0] == '-', digits, exponent: exponent_text(power, power_negative, shift) }
+}
+
+/// The exponent with these digits and this sign, plus `shift`.
+priv fn exponent_text(power: Vec<u8>, negative: bool, shift: i64) -> str {
+    if power.len() <= MAX_SHORT_EXPONENT {
+        let short = 0i64
+        for b in power { short = short * 10 + (b - '0').to_i64() }
+        return "${(if negative { -short } else { short }) + shift}"
+    }
+    // `shift` is at most the length of a text in memory, so it can't change the sign of so long a number.
+    let carry = if negative { -shift } else { shift }
+    let backwards: Vec<i64> = []
+    for i in 0..power.len() {
+        let sum = (power[power.len() - 1 - i] - '0').to_i64() + carry
+        let digit = ((sum % 10) + 10) % 10
+        backwards.push(digit)
+        carry = (sum - digit) / 10
+    }
+    while carry > 0 {
+        backwards.push(carry % 10)
+        carry = carry / 10
+    }
+    while backwards[backwards.len() - 1] == 0 { backwards.truncate(backwards.len() - 1) }
+    let out = if negative { "-" } else { "" }
+    for i in 0..backwards.len() { out.push("${backwards[backwards.len() - 1 - i]}") }
+    out
 }

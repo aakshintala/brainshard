@@ -27,8 +27,9 @@ priv enum Entry {
     ModelCall { id: u64, turn: u64, model: str },
     /// The answer to entry `call`. `output` is JSON, as the service sent it.
     Reply { id: u64, call: u64, model: str, @std.Json(raw) output: str },
-    /// A function is about to run, for the call `call_id` of entry `reply`.
-    FunctionRun { id: u64, reply: u64, call_id: str },
+    /// A function is about to run, for the call `call_id` of entry `reply`. `earlier` is how the run before
+    /// this one ended: unknown, since only a crash makes the core run a function again.
+    FunctionRun { id: u64, reply: u64, call_id: str, @std.Json(omit_empty) earlier: Option<Outcome> },
     /// What the model is sent for that call. `output` is its exact text, also when there is no output.
     FunctionResult { id: u64, reply: u64, call_id: str, how: Outcome, output: str },
     TurnEnded { id: u64, turn: u64, how: Ending, @std.Json(omit_empty) why: str },
@@ -53,7 +54,7 @@ priv enum Mark {
     Item { kind: ItemKind },
     Call { turn: u64 },
     Reply { call: u64, calls: Vec<Call> },
-    Run { reply: u64, call_id: str },
+    Run { reply: u64, call_id: str, earlier: Option<Outcome> },
     Result { reply: u64, call_id: str },
     Ended { turn: u64, how: Ending },
 }
@@ -86,7 +87,7 @@ priv fn mark_of(entry: Entry) -> Mark {
         .Message { .. } => .Item { kind: .Message },
         .ModelCall { turn, .. } => .Call { turn },
         .Reply { call, output, .. } => .Reply { call, calls: calls_of(output) },
-        .FunctionRun { reply, call_id, .. } => .Run { reply, call_id: call_id.clone() },
+        .FunctionRun { reply, call_id, earlier, .. } => .Run { reply, call_id: call_id.clone(), earlier },
         .FunctionResult { reply, call_id, .. } => .Result { reply, call_id: call_id.clone() },
         .TurnEnded { turn, how, .. } => .Ended { turn, how },
     }

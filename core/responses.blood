@@ -71,8 +71,9 @@ priv fn write_text(mut w: std.json.Writer, role: str, text: str) {
 }
 
 /// A reply goes back unchanged to the model that gave it. Another model must not see the private
-/// reasoning, and the service refuses reasoning that came without its encrypted text. The other
-/// items can't be sent without it as they are, so then only what the model said and called goes back.
+/// reasoning, and the service refuses reasoning that came without its encrypted text. Then
+/// what the model said goes back as plain text, without the reasoning. A function call is not private, and
+/// always goes back unchanged.
 priv fn write_reply(mut w: std.json.Writer, output: str, same_model: bool) fails { std.json.Bad } {
     let bytes = std.bytes.of_str(output)
     let unchanged = same_model
@@ -82,14 +83,8 @@ priv fn write_reply(mut w: std.json.Writer, output: str, same_model: bool) fails
     }
     let again = std.json.Cursor.new(bytes)
     while again.next_elem()? is .Some(item) {
-        if unchanged {
+        if unchanged || is_call(item)? {
             w.raw(std.text.from_utf8_lossy(item.raw()?))?
-        } else if is_call(item)? {
-            // Without the service's own id, which would point at the reasoning.
-            w.begin_object()
-            w.field_str("type", "function_call")
-            for field in ["call_id", "name", "arguments"] { w.field_str(field, item.field(field)?.as_str()?) }
-            w.end_object()
         } else if !is_reasoning(item)? {
             write_text(mut w, "assistant", said(item)?)
         }

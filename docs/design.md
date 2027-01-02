@@ -98,7 +98,7 @@ When a saved reply calls functions, the turn goes on until a reply calls none:
 1. **Check each call.** The function exists, and the arguments match its schema. A call that fails gets a result that says why, and does not run. The others still do.
 2. **Save a `function_run` for each call, then ask the host to run it** with `Run`, which gives the name and the arguments. Each function starts as soon as its own entry is saved, and does not wait for those before it to finish.
 3. **Take the answers in any order.** `Result` carries the text for the model. `Failed` means that the function failed, or that the host can't run it, and the model is told so. Each is saved as a `function_result`. Only the first answer to a run counts.
-4. **Once every result is saved, ask the model again.** It is sent the reply's own items unchanged, and then the results in the order of the calls.
+4. **Once every result is saved, ask the model again.** It is sent the reply's own function calls unchanged, and then the results in the order of the calls.
 
 There is no event for a function that starts or ends, since the host sees both. There is no policy, timeout, cancelling or limit on rounds yet, so a function that never answers holds its turn open.
 
@@ -107,7 +107,7 @@ There is no event for a function that starts or ends, since the host sees both. 
 | In the log | What the core does |
 |---|---|
 | No `function_run` | It never started. The call is checked and runs as usual |
-| A `function_run`, and the function is safe to repeat | It saves another `function_run` and runs it again |
+| A `function_run`, and the function is safe to repeat | It saves another `function_run`, which records that the outcome of the earlier run is `unknown`, and runs the function again. The call still gets one result, that of the last run. Its text begins by telling the model that an earlier run was cut off and may have done its work |
 | A `function_run`, and the function is not safe to repeat | It does not run again. Its result is `unknown`, and the model is told that it may have done its work |
 
 **If a save fails in between,** no more functions start. Functions that already run can't be called back, so the core waits for their answers. Then it tells the app that the turn has failed. The results still unsaved are kept in memory, and a call that never started gets one that says so. They are saved before the next message, so the log stays complete. If one of those saves fails too, the message has failed and can be given again. If the program stops first, opening the log goes on with that turn, by the table above.
@@ -263,7 +263,7 @@ Each line is one flat JSON object with its `kind` and its `id`. The ids count up
 | `message` | `text`: something the app gave the model to read. It begins a turn, which is named by this entry's id |
 | `model_call` | `turn`, `model`. The request is about to be sent |
 | `reply` | `call`: the `model_call` it answers; `model`; `output`: the service's own items, private reasoning included |
-| `function_run` | `reply`, `call_id`: the call. The function is about to run. A second one for the same call is valid only if the function is safe to repeat |
+| `function_run` | `reply`, `call_id`: the call. The function is about to run. A second one for the same call is valid only if the function is safe to repeat, and has `earlier`: `unknown`, which is how the run before it ended |
 | `function_result` | `reply`, `call_id`; `how`: `done`, `failed` (also when a failed save kept it from starting), `refused` (it failed a check and did not run) or `unknown`; `output`: the exact text the model is sent, also when it says what went wrong. Exactly one for each call |
 | `turn_ended` | `turn`; `how`: `done`, which needs a `reply` before it, `failed` or `unknown`; `why`, unless it is done |
 
@@ -324,7 +324,7 @@ A store does four things: append in order, say when an entry is safe, return man
 - **The view grows at its end,** or changes in one explicit, recorded swap. This keeps the provider's cache useful.
 - **A swap replaces or removes any stretch of the view.** A note in its place is optional. The app or the model may choose what goes. The core never separates a function call from its result, and any note is written before the old entries leave the view.
 - **The core never shortens because of memory,** and never by itself. With no shortening policy, the app gets the provider's "too long" error.
-- **Private reasoning goes back unchanged** to the model that produced it, and to no other. With OpenAI's Responses API, the service keeps nothing (`store` is false), so the core asks for the reasoning in encrypted form. The app says whether the model reasons, because one that doesn't can refuse that request. Another model is sent only what was said, as plain text, and the function calls without the service's own ids. So is the same model when a reply's reasoning came without its encrypted form.
+- **Private reasoning goes back unchanged** to the model that produced it, and to no other. With OpenAI's Responses API, the service keeps nothing (`store` is false), so the core asks for the reasoning in encrypted form. The app says whether the model reasons, because one that doesn't can refuse that request. Another model is sent only what was said, as plain text, and the function calls, which always go back unchanged. So is the same model when a reply's reasoning came without its encrypted form.
 
 ### Caching
 
@@ -371,7 +371,7 @@ Neither undoes what functions did. **Proposed:** a rewind stops what is still ru
 Each rule needs a test. The first four also need a property test over random orders of events, and a model check whose limits are written down.
 
 1. **Save first.** Nothing with an outside effect starts until the entry that leads to it is saved: functions, jobs, model calls and opening a live session. For model calls this adds one save to each call; that cost has to be measured.
-2. **Never repeat a function by surprise.** If a crash leaves a call without a result, its outcome is recorded as unknown and the model is told. The core runs it again only if it is marked safe to repeat, and saves that it does so first.
+2. **Never repeat a function by surprise.** If a crash leaves a call without a result, its outcome is recorded as unknown and the model is told. The core runs it again only if it is marked safe to repeat, and saves that it does so first. That entry records the earlier run as unknown, and the result tells the model of it.
 3. **Every turn ends,** as done, cancelled, failed or unknown, even when the host cannot do what it was asked. A single call can also end as lost. If a save fails, the turn ends as failed: the app is told, and nothing that waits on that save starts. A single call ends as unknown instead if its request had already been sent. That ending is not in the log, because the store could not take it; a rebuild finds the turn still open and carries on under rules 2, 4 and 5.
 4. **Any start of the log is a valid state.** Rebuilding from the first *n* entries gives an agent that can carry on, for every *n*.
 5. **Never pay for a job twice when it can be avoided.** The intent is saved before a job starts, and its id as soon as it is known. After a restart the core checks on that job. If the id was never saved, the core looks the job up by an id of our own, where the provider allows that. Finding nothing proves little, because the start may still be on its way: the job starts again only if the provider refuses a name that was used before. If the core can't look the job up, it starts again only when the provider treats the same key as the same job and the key is still valid. The core checks that after the save, just before sending, and doesn't trust a key if the clock has gone back. Otherwise its outcome is unknown. A call that the app has cancelled is never started again. The host never resends a start by itself.

@@ -120,6 +120,9 @@ priv const PAGE_BYTES: u64 = 65536
 /// What the model is told when a crash has hidden a result.
 priv const NO_RESULT: str = "The result is unknown: the program stopped while the function ran. It may have done its work, or a part of it. It was not run again."
 
+/// What stands before the result of a function that ran again after a crash.
+priv const RAN_AGAIN: str = "The result of an earlier run is unknown: the program stopped while the function ran. It may have done its work, or a part of it. The function was run again, and this is the result of that run:\n"
+
 priv enum State {
     Closed,
     Reading { request: RequestId },
@@ -135,7 +138,14 @@ priv enum State {
 }
 
 /// A function call of the last reply.
-priv struct Call { call_id: str, name: str, arguments: str, stage: Stage }
+priv struct Call {
+    call_id: str,
+    name: str,
+    arguments: str,
+    stage: Stage,
+    /// A run before the last one was cut off by a crash.
+    ran_before: bool = false,
+}
 
 priv enum Stage {
     New,
@@ -315,7 +325,11 @@ priv fn Core.add(mut c: Core, move mark: Mark, bytes: u64) -> bool {
         .Call { turn } => turn != 0 && turn == c.turn && settled,
         .Ended { turn, how } => turn != 0 && turn == c.turn && settled && (how != .Done || c.reply.is_some()),
         .Reply { call, .. } => call != 0 && call == c.call,
-        .Run { reply, call_id } => if c.open_call(reply, call_id) is .Some(at) { c.can_run(c.calls[at]) } else { false },
+        .Run { reply, call_id, earlier } => if c.open_call(reply, call_id) is .Some(at) {
+            c.can_run(c.calls[at]) && earlier == c.calls[at].earlier()
+        } else {
+            false
+        },
         .Result { reply, call_id } => c.open_call(reply, call_id).is_some(),
     }
     if !in_place { return false }
@@ -339,8 +353,11 @@ priv fn Core.add(mut c: Core, move mark: Mark, bytes: u64) -> bool {
             c.calls = calls
             c.call = 0
         }
-        .Run { reply, call_id } => {
-            if c.open_call(reply, call_id) is .Some(at) { c.calls[at].stage = .Lost }
+        .Run { reply, call_id, earlier } => {
+            if c.open_call(reply, call_id) is .Some(at) {
+                c.calls[at].ran_before = earlier.is_some()
+                c.calls[at].stage = .Lost
+            }
         }
         .Result { reply, call_id } => {
             if c.open_call(reply, call_id) is .Some(at) {
@@ -366,6 +383,11 @@ priv fn Core.open_call(c: Core, reply: u64, call_id: str) -> Option<u64> {
         if c.calls[at].call_id == call_id && !(c.calls[at].stage is .Saved { .. }) { return .Some(at) }
     }
     .None
+}
+
+/// How the run before the next one ended, if there was one.
+priv fn Call.earlier(call: Call) -> Option<Outcome> {
+    if call.stage is .Lost { .Some(.Unknown) } else { .None }
 }
 
 /// Whether a run that starts now surprises nobody.
@@ -472,7 +494,7 @@ priv fn Core.go_on(mut c: Core) -> Vec<Output> {
     for at in 0..c.calls.len() {
         if c.calls[at].stage is .Running { .. } { running = true }
         if c.can_run(c.calls[at]) {
-            let entry: Entry = .FunctionRun { id: c.entries + 1, reply, call_id: c.calls[at].call_id.clone() }
+            let entry: Entry = .FunctionRun { id: c.entries + 1, reply, call_id: c.calls[at].call_id.clone(), earlier: c.calls[at].earlier() }
             return c.save(move entry, .Run { at })
         }
     }
@@ -522,7 +544,8 @@ priv fn Core.runs(c: Core, id: RequestId) -> bool {
 priv fn Core.call_ended(mut c: Core, id: RequestId, how: Outcome, move output: str) -> Vec<Output> {
     for at in 0..c.calls.len() {
         if !(c.calls[at].stage is .Running { request } && request == id) { continue }
-        c.end_call(at, how, move output)
+        let told = if c.calls[at].ran_before { "$RAN_AGAIN$output" } else { output }
+        c.end_call(at, how, move told)
         // Otherwise a save is under way, and the result takes its turn.
         return if c.state is .Running { c.go_on() } else { [] }
     }
