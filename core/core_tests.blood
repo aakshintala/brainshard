@@ -503,12 +503,14 @@ fn policed(name: str, decisions: Vec<Decision>, replies: Vec<Reply>, events: Vec
     }
 }
 
-/// The same when request `n` after the message's fails. Then comes a turn that goes well.
+/// The same when request `n` after the message's fails. The next message saves what the turn still lacks, which
+/// is the end of `log`. That fails once too, and then comes a turn that goes well.
 fn policed_failure(name: str, n: u64, replies: Vec<Reply>, events: Vec<Event>, log: Vec<str>) -> Case {
     let case = policed(name, if n == 0 { [yes()].to_vec() } else { [yes(), yes()].to_vec() }, join(replies.clone(), [used(hi())]), events, log)
     let next = case.log.len() + 1
     // The answer to the first question comes again, too late.
-    case.steps = [open(), .FailAfter { n: n + 1 }, say("Hello"), decide(4, yes()), say("Again")]
+    case.steps = [open(), .FailAfter { n: n + 1 }, say("Hello"), decide(4, yes()), .FailNext, say("Again"), say("Again")]
+    case.events.push(.MessageFailed { why: "disk full" })
     case.events.append_move(allowed_events(next))
     case.log.append_move(allowed_lines(next, "Again"))
     case
@@ -522,7 +524,7 @@ fn policed_loss(name: str, reply: Reply, text: str, tokens: Option<Tokens>, how:
     events.append_move([.Usage { call: 6, tokens }, .TurnEnded { turn: 3, how, why: why.clone() }])
     policed(name, [.Yes { limit: LIMITS }], [reply.clone()], events, [
         QUESTION.clone(), LIMITED.clone(), ALLOWED_CALL.clone(),
-        "{\"kind\":\"usage\",\"id\":7,\"call\":6,\"tokens\":$usage}",
+        "{\"kind\":\"usage\",\"id\":7,\"call\":6,\"tokens\":$usage,\"how\":\"$ending\",\"why\":${std.json.encode(why)}}",
         "{\"kind\":\"turn_ended\",\"id\":8,\"turn\":3,\"how\":\"$ending\",\"why\":${std.json.encode(why)}}",
     ])
 }
@@ -575,6 +577,11 @@ fn policy_cases() -> Vec<Case> {
     let stopped = used(Reply {
         body: "${DELTA}data: {\"type\":\"response.incomplete\",\"response\":{\"incomplete_details\":{\"reason\":\"max_output_tokens\"}}}\n\n",
     })
+    let unended = policed_failure("the ending after a no can't be saved", 3, [], [.TurnEnded { turn: 3, how: .Failed, why: "Too dear" }], [
+        QUESTION, r#"{"kind":"policy_answer","id":5,"question":4,"how":"no","why":"Too dear"}"#,
+        r#"{"kind":"turn_ended","id":6,"turn":3,"how":"failed","why":"Too dear"}"#,
+    ])
+    unended.decisions[0] = .No { why: "Too dear" }
     let oops = Reply { body: "data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"message\":\"Oops\"}}}\n\n" }
     [
         policed("the policy says yes", [yes()], [used(hi())], said, done),
@@ -606,19 +613,43 @@ fn policy_cases() -> Vec<Case> {
         },
         round,
         unanswered,
-        policed_failure("the question can't be saved, so it is not asked", 0, [], [full.clone()], []),
-        policed_failure("the answer can't be saved, so the yes does not count", 2, [], [full.clone()], [QUESTION.clone()]),
+        policed_failure("the question can't be saved, so it is not asked", 0, [], [full.clone()], [
+            r#"{"kind":"turn_ended","id":4,"turn":3,"how":"failed","why":"disk full"}"#,
+        ]),
+        policed_failure("the answer can't be saved, so the yes does not count", 2, [], [full.clone()], [
+            QUESTION, r#"{"kind":"policy_answer","id":5,"question":4,"how":"no","why":"disk full"}"#,
+            r#"{"kind":"turn_ended","id":6,"turn":3,"how":"failed","why":"disk full"}"#,
+        ]),
+        unended,
         policed_failure(
             "the reply can't be saved, and its usage is told", 6, [used(hi())],
-            [.Text { text: "Hi" }, .Usage { call: 6, tokens: TOKENS }, full.clone()], done.slice(0, 3),
+            [.Text { text: "Hi" }, .Usage { call: 6, tokens: TOKENS }, full.clone()], join(done.slice(0, 3), [
+                r#"{"kind":"usage","id":7,"call":6,"tokens":{"input":12,"output":5},"how":"failed","why":"disk full"}"#.clone(),
+                r#"{"kind":"turn_ended","id":8,"turn":3,"how":"failed","why":"disk full"}"#.clone(),
+            ]),
         ),
         policed_failure(
             "the usage can't be saved, and is told", 7, [used(hi())],
-            [.Text { text: "Hi" }, .Usage { call: 6, tokens: TOKENS }, full.clone()], done.slice(0, 4),
+            [.Text { text: "Hi" }, .Usage { call: 6, tokens: TOKENS }, full.clone()], join(done.slice(0, 4), [
+                r#"{"kind":"usage","id":8,"call":6,"tokens":{"input":12,"output":5},"how":"failed","why":"disk full"}"#.clone(),
+                r#"{"kind":"turn_ended","id":9,"turn":3,"how":"failed","why":"disk full"}"#.clone(),
+            ]),
+        ),
+        policed_failure(
+            "the usage of a reply that calls a function can't be saved", 7, [used(asks([call("b", "look", "{}")]))],
+            [.Usage { call: 6, tokens: TOKENS }, full.clone()], join(done.slice(0, 3), [
+                asked_line(7, [call("b", "look", "{}")]).replace("\"call\":4", "\"call\":6"),
+                result_line(8, 7, "b", "failed", "The function did not run: disk full"),
+                r#"{"kind":"usage","id":9,"call":6,"tokens":{"input":12,"output":5},"how":"failed","why":"disk full"}"#.clone(),
+                r#"{"kind":"turn_ended","id":10,"turn":3,"how":"failed","why":"disk full"}"#.clone(),
+            ]),
         ),
         policed_failure(
             "the usage of a reply that failed can't be saved", 6, [used(oops)],
-            [.Usage { call: 6, tokens: TOKENS }, .TurnEnded { turn: 3, how: .Failed, why: "the service failed: Oops" }], done.slice(0, 3),
+            [.Usage { call: 6, tokens: TOKENS }, .TurnEnded { turn: 3, how: .Failed, why: "the service failed: Oops" }], join(done.slice(0, 3), [
+                r#"{"kind":"usage","id":7,"call":6,"tokens":{"input":12,"output":5},"how":"failed","why":"the service failed: Oops"}"#.clone(),
+                r#"{"kind":"turn_ended","id":8,"turn":3,"how":"failed","why":"the service failed: Oops"}"#.clone(),
+            ]),
         ),
         policed_loss("the reply reaches the token limit", stopped, "Hal", TOKENS, .Failed, "the service stopped early: max_output_tokens, and the policy's limit is 100 tokens"),
         policed_loss("a reply that fails has its usage", used(oops), "", TOKENS, .Failed, "the service failed: Oops"),
@@ -1196,6 +1227,13 @@ fn damaged() -> Vec<Damaged> {
         Damaged { name: "a call to a model that the policy did not allow", log: join(asked.clone(), [YES.clone(), r#"{"kind":"model_call","id":6,"turn":3,"model":"x"}"#.clone()]), entry: 6 },
         Damaged { name: "a turn that ends before the usage", log: join(counted.slice(0, 6), [r#"{"kind":"turn_ended","id":7,"turn":3,"how":"failed"}"#.clone()]), entry: 7 },
         Damaged { name: "two usages of a call", log: join(counted.clone(), [r#"{"kind":"usage","id":8,"call":6,"tokens":null}"#.clone()]), entry: 8 },
+        Damaged { name: "a usage that says the turn is done", log: join(counted.slice(0, 6), [r#"{"kind":"usage","id":7,"call":6,"tokens":null,"how":"done"}"#.clone()]), entry: 7 },
+        Damaged { name: "a question after a usage that ends the turn", log: join(counted.slice(0, 6), [
+            r#"{"kind":"usage","id":7,"call":6,"tokens":null,"how":"failed","why":"x"}"#.clone(), r#"{"kind":"policy_question","id":8,"turn":3,"model":"m"}"#.clone(),
+        ]), entry: 8 },
+        Damaged { name: "a usage that ends the turn before every result", log: join(counted.slice(0, 6), [
+            asked_line(7, [call("b", "look", "{}")]).replace("\"call\":4", "\"call\":6"), r#"{"kind":"usage","id":8,"call":6,"tokens":null,"how":"failed"}"#.clone(),
+        ]), entry: 8 },
         Damaged { name: "a run of a call nobody made", log: join(called.clone(), [run_line(7, 5, "x")]), entry: 7 },
         Damaged { name: "a run for another reply", log: join(called.clone(), [run_line(7, 4, "b")]), entry: 7 },
         Damaged { name: "an unsafe function that ran twice", log: join(called.clone(), [run_line(7, 5, "a")]), entry: 7 },
@@ -1548,6 +1586,12 @@ fn World.finish(w: World, label: str) needs { std.test.Asserts } {
         }
     }
     check_policy(w.store, label)
+    if w.policy {
+        // No message replaces a turn that has no ending.
+        let messages = [line.len() for line in w.store if is_kind(line, "message")].len()
+        let endings = [line.len() for line in w.store if is_kind(line, "turn_ended")].len()
+        std.test.assert_eq("$label: endings in the log", endings, messages)
+    }
     let new = Core.new(9, w.model.clone())
     let outputs = new.step(.Open)
     while !outputs.is_empty() && outputs[0] is .Ask { id, request: .Read { from } } {
@@ -1558,20 +1602,20 @@ fn World.finish(w: World, label: str) needs { std.test.Asserts } {
     std.test.assert_eq("$label: opened again", opened, .Some(.Opened { items: items_of(w.store), functions: w.functions.clone() }))
 }
 
-/// Each question has its answer, a no ends the turn, and each call the policy allowed has its usage. Only a
-/// failed save cuts that short, and then a new message follows.
+/// Each question has its answer, a no ends the turn, and each call the policy allowed has its usage, also when
+/// a save failed.
 fn check_policy(log: Vec<str>, label: str) needs { std.test.Asserts } {
     for i in 0..log.len() {
         let next = i + 1
         if is_kind(log[i], "policy_question") {
-            std.test.assert_eq("$label: answer to ${i + 1}", is_kind(log[next], "policy_answer") || is_kind(log[next], "message"), true)
+            std.test.assert_eq("$label: answer to ${i + 1}", is_kind(log[next], "policy_answer"), true)
         } else if is_kind(log[i], "policy_answer") && log[i].contains(r#""how":"no""#) {
-            std.test.assert_eq("$label: no at ${i + 1}", is_kind(log[next], "turn_ended") || is_kind(log[next], "message"), true)
+            std.test.assert_eq("$label: no at ${i + 1}", is_kind(log[next], "turn_ended"), true)
         } else if is_kind(log[i], "model_call") {
             while is_kind(log[next], "reply") || is_kind(log[next], "function_result") { next = next + 1 }
             let allowed = !yes_before_last(log.slice(0, i + 1)).is_empty()
             let counted = is_kind(log[next], "usage") && number_after(log[next], "\"call\":") == "${i + 1}"
-            std.test.assert_eq("$label: usage of ${i + 1}", counted, allowed && !is_kind(log[next], "message"))
+            std.test.assert_eq("$label: usage of ${i + 1}", counted, allowed)
         }
     }
 }
@@ -1861,6 +1905,7 @@ fn restart_policy(case: Case, n: u64, page: u64, policy: bool, decision: Decisio
     w.schedule = label.clone()
     w.decisions = [decision.clone() for _ in 0..4]
     w.play(open())
+    if n < 2 { w.play(declare(case.functions)) }
     let ends: Vec<Ending> = []
     let answered: Ending = if decision is .No { .. } { .Failed } else { .Done }
     let asked: Ending = if policy { answered } else { .Done }
@@ -1872,7 +1917,11 @@ fn restart_policy(case: Case, n: u64, page: u64, policy: bool, decision: Decisio
         }
         let last = log[n - 1].clone()
         let replied = log[n - 2].clone()
-        ends.push(if is_kind(last, "model_call") || (is_kind(last, "usage") && is_kind(replied, "model_call")) {
+        ends.push(if is_kind(last, "usage") && last.contains("\"how\":") {
+            // The usage says how the turn ends, and why.
+            std.test.assert_eq("$label: the ending", w.store[n], case.log[n])
+            if last.contains("\"how\":\"failed\"") { .Failed } else { .Unknown }
+        } else if is_kind(last, "model_call") || (is_kind(last, "usage") && is_kind(replied, "model_call")) {
             .Unknown
         } else if is_kind(last, "policy_question") {
             // A question in the log needs its answer, whether or not the app still has a policy.
@@ -1918,7 +1967,7 @@ test "the core's cases, straight through and from every start of the log" {
             if case.sent is .Some(sent) { std.test.assert_eq("${case.name}: sent", w.sent, sent) }
             if has_policy(case) {
                 assert w.decisions.is_empty()
-                for n in 2..=case.log.len() {
+                for n in 0..=case.log.len() {
                     for policy in [true, false] {
                         for decision in [Decision.Yes { limit: LIMITS }, .No { why: "No" }, .Wait] { restart_policy(case, n, page, policy, decision) }
                     }

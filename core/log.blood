@@ -34,8 +34,12 @@ priv enum Entry {
         id: u64, question: u64, how: Ruling, @std.Json(omit_empty) tokens: Option<u64>,
         @std.Json(omit_empty) seconds: Option<u64>, @std.Json(omit_empty) why: str,
     },
-    /// What entry `call` used, where null means that nobody here knows.
-    Usage { id: u64, call: u64, tokens: Option<Tokens> },
+    /// What entry `call` used, where null means that nobody here knows. `how` and `why` are there only if the
+    /// turn ends after this, and say how.
+    Usage {
+        id: u64, call: u64, tokens: Option<Tokens>, @std.Json(omit_empty) how: Option<Ending>,
+        @std.Json(omit_empty) why: str,
+    },
     /// A function is about to run, for the call `call_id` of entry `reply`. `earlier` is how the run before
     /// this one ended: unknown, since only a crash makes the core run a function again.
     FunctionRun { id: u64, reply: u64, call_id: str, @std.Json(omit_empty) earlier: Option<Outcome> },
@@ -73,7 +77,7 @@ priv enum Mark {
     /// `refused` is the policy's reason, if it said no.
     Answer { question: u64, limit: Limit, refused: Option<str> },
     Call { turn: u64, model: str },
-    Usage { call: u64 },
+    Usage { call: u64, close: Option<Close> },
     Reply { call: u64, calls: Vec<Call> },
     Run { reply: u64, call_id: str, earlier: Option<Outcome> },
     Result { reply: u64, call_id: str },
@@ -112,7 +116,9 @@ priv fn mark_of(entry: Entry) -> Mark {
             question, limit: Limit { tokens, seconds }, refused: if how == .No { .Some(why.clone()) } else { .None },
         },
         .ModelCall { turn, model, .. } => .Call { turn, model: model.clone() },
-        .Usage { call, .. } => .Usage { call },
+        .Usage { call, how, why, .. } => .Usage {
+            call, close: if how is .Some(how) { .Some(Close { how, why: why.clone() }) } else { .None },
+        },
         .Reply { call, output, .. } => .Reply { call, calls: calls_of(output) },
         .FunctionRun { reply, call_id, earlier, .. } => .Run { reply, call_id: call_id.clone(), earlier },
         .FunctionResult { reply, call_id, .. } => .Result { reply, call_id: call_id.clone() },

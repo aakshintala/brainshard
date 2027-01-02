@@ -192,12 +192,13 @@ priv enum Stage {
     Saved { item: Item },
 }
 
-/// What the policy has said about the next model call.
+/// What the policy has said about the next model call, or why there is none.
 priv enum Gate {
     Unasked,
     Asked { question: u64, model: str },
     Allowed { model: str, limit: Limit },
-    Refused { why: str },
+    /// The turn only has to end: the policy said no, or the last call gave no whole reply.
+    Closed { how: Ending, why: str },
 }
 
 /// How a turn is about to end.
@@ -221,6 +222,8 @@ priv enum Next {
     Continue,
     /// The turn is over, whether the line that says so was saved or not.
     TellEnd { how: Ending, why: str },
+    /// An entry that an earlier turn still owed the log was saved. A message waits for the rest.
+    Settled,
 }
 
 /// One conversation.
@@ -248,8 +251,14 @@ pub struct Core {
     priv arrived: Vec<u64>,
     /// Why the store could not take an entry while calls were open. Nothing starts or is saved any more.
     priv broken: Option<str>,
-    /// A message that waits for results that an earlier turn could not save.
+    /// A message that waits for what an earlier turn could not save.
     priv waiting: Option<str>,
+    /// How the app was told that the open turn ended, when the log could not take it.
+    priv unsaved: Option<Close>,
+    /// What the call `uncounted` used, if that is all that could not be saved.
+    priv used: Option<Tokens>,
+    /// A policy was asked about the open turn.
+    priv governed: bool,
     priv items: Vec<Item>,
     priv functions: Vec<Function>,
     priv state: State,
@@ -260,7 +269,7 @@ pub struct Core {
 pub fn Core.new(run: u64, move model: Model) -> Core {
     Core {
         run, model, policy: false, requests: 0, entries: 0, turn: 0, call: 0, gate: .Unasked, uncounted: 0, reply: .None, calls: [], arrived: [],
-        broken: .None, waiting: .None, items: [], functions: [], state: .Closed,
+        broken: .None, waiting: .None, unsaved: .None, used: .None, governed: false, items: [], functions: [], state: .Closed,
     }
 }
 
@@ -311,6 +320,8 @@ priv fn Core.open(mut c: Core) -> Vec<Output> {
     c.call = 0
     c.gate = .Unasked
     c.uncounted = 0
+    c.unsaved = .None
+    c.governed = false
     c.reply = .None
     c.calls.clear()
     c.arrived.clear()
@@ -340,14 +351,27 @@ priv fn Core.save_instructions(mut c: Core, move text: str, move functions: Vec<
 
 priv fn Core.message(mut c: Core, move text: str) -> Vec<Output> {
     if c.refusal() is .Some(why) { return tell(.Refused { why }) }
-    if !c.calls.is_empty() {
-        c.waiting = .Some(text)
-        return c.go_on()
-    }
-    c.save_message(move text)
+    c.waiting = .Some(text)
+    if !c.calls.is_empty() { return c.go_on() }
+    c.take_waiting()
 }
 
-priv fn Core.save_message(mut c: Core, move text: str) -> Vec<Output> {
+/// Saves the message that waits. A turn with a policy that could not save its ending comes first: it gets
+/// what it still lacks, and ends in the log as the app was told.
+priv fn Core.take_waiting(mut c: Core) -> Vec<Output> {
+    if c.turn != 0 && (c.policy || c.governed) && c.unsaved is .Some(close) {
+        let id = c.entries + 1
+        let (how, why) = (close.how, close.why.clone())
+        if c.uncounted != 0 {
+            return c.save(.Usage { id, call: c.uncounted, tokens: c.used, how: .Some(how), why }, .Settled)
+        }
+        // An answer that is not in the log does not count, so the question is closed with a no.
+        if c.gate is .Asked { question, .. } {
+            return c.save(.PolicyAnswer { id, question, how: .No, tokens: .None, seconds: .None, why }, .Settled)
+        }
+        return c.save(.TurnEnded { id, turn: c.turn, how, why }, .Settled)
+    }
+    let .Some(text) = move std.mem.replace(mut c.waiting, .None) else { return [] }
     c.save(.Message { id: c.entries + 1, text }, .BeginTurn)
 }
 
@@ -396,7 +420,7 @@ priv fn Core.add(mut c: Core, move mark: Mark, bytes: u64) -> bool {
         .Question { turn, .. } => c.rests(turn) && c.call == 0 && (c.gate is .Unasked || c.gate is .Allowed { .. }),
         .Answer { question, .. } => c.gate is .Asked { question: open, .. } && question == open,
         .Call { turn, model } => c.rests(turn) && (c.gate is .Unasked || c.allows(model)),
-        .Usage { call } => call != 0 && call == c.uncounted,
+        .Usage { call, close } => call != 0 && call == c.uncounted && if close is .Some(last) { settled && last.how != .Done } else { true },
         .Ended { turn, how } => c.rests(turn) && !(c.gate is .Asked { .. }) && (how != .Done || c.reply.is_some()),
         .Reply { call, .. } => call != 0 && call == c.call,
         .Run { reply, call_id, earlier } => if c.open_call(reply, call_id) is .Some(at) {
@@ -418,18 +442,26 @@ priv fn Core.add(mut c: Core, move mark: Mark, bytes: u64) -> bool {
                 c.gate = .Unasked
                 c.uncounted = 0
                 c.reply = .None
+                c.unsaved = .None
+                c.governed = false
             }
         }
-        .Question { model, .. } => { c.gate = .Asked { question: entry, model } }
+        .Question { model, .. } => {
+            c.gate = .Asked { question: entry, model }
+            c.governed = true
+        }
         .Answer { limit, refused, .. } => {
             if move std.mem.replace(mut c.gate, .Unasked) is .Asked { model, .. } {
                 c.gate = match move refused {
-                    .Some(why) => .Refused { why },
+                    .Some(why) => .Closed { how: .Failed, why },
                     .None => .Allowed { model, limit },
                 }
             }
         }
-        .Usage { .. } => { c.uncounted = 0 }
+        .Usage { close, .. } => {
+            c.uncounted = 0
+            if move close is .Some(Close { how, why }) { c.gate = .Closed { how, why } }
+        }
         .Call { .. } => {
             c.call = entry
             // A yes is good for one call.
@@ -460,6 +492,7 @@ priv fn Core.add(mut c: Core, move mark: Mark, bytes: u64) -> bool {
             c.turn = 0
             c.call = 0
             c.gate = .Unasked
+            c.unsaved = .None
         }
     }
     true
@@ -563,6 +596,7 @@ priv fn Core.saved(mut c: Core, id: RequestId) -> Vec<Output> {
             c.go_on()
         }
         .TellEnd { how, why } => tell(.TurnEnded { turn, how, why }),
+        .Settled => c.take_waiting(),
     }
 }
 
@@ -604,7 +638,9 @@ priv fn Core.lose_reply(mut c: Core, how: Ending, move why: str, tokens: Option<
 
 priv fn Core.count(mut c: Core, tokens: Option<Tokens>, move close: Option<Close>) -> Vec<Output> {
     let call = c.uncounted
-    c.save(.Usage { id: c.entries + 1, call, tokens }, .Counted { call, tokens, close })
+    let how: Option<Ending> = if close is .Some(last) { .Some(last.how) } else { .None }
+    let why = if close is .Some(last) { last.why.clone() } else { "" }
+    c.save(.Usage { id: c.entries + 1, call, tokens, how, why }, .Counted { call, tokens, close })
 }
 
 priv fn Core.decided(mut c: Core, question: u64, move decision: Decision) -> Vec<Output> {
@@ -672,12 +708,11 @@ priv fn Core.go_on(mut c: Core) -> Vec<Output> {
         return []
     }
     c.state = .Ready
-    let waiting = std.mem.replace(mut c.waiting, .None)
     if std.mem.replace(mut c.broken, .None) is .Some(why) {
-        if waiting.is_some() { return tell(.MessageFailed { why }) }
-        return tell(.TurnEnded { turn: c.turn, how: .Failed, why })
+        if std.mem.replace(mut c.waiting, .None).is_some() { return tell(.MessageFailed { why }) }
+        return c.tell_unsaved(.Failed, why)
     }
-    if move waiting is .Some(text) { return c.save_message(move text) }
+    if c.waiting.is_some() { return c.take_waiting() }
     c.ask_model()
 }
 
@@ -712,8 +747,13 @@ priv fn Core.call_ended(mut c: Core, id: RequestId, how: Outcome, move output: s
     []
 }
 
+/// Tells how the turn ended, which the log does not say.
+priv fn Core.tell_unsaved(mut c: Core, how: Ending, move why: str) -> Vec<Output> {
+    c.unsaved = .Some(Close { how, why: why.clone() })
+    tell(.TurnEnded { turn: c.turn, how, why })
+}
+
 priv fn Core.save_failed(mut c: Core, move then: Next, move why: str) -> Vec<Output> {
-    let turn = c.turn
     match move then {
         .SaveInstructions { .. } | .Open { .. } => {
             c.state = .Blank
@@ -722,24 +762,30 @@ priv fn Core.save_failed(mut c: Core, move then: Next, move why: str) -> Vec<Out
         .BeginTurn => tell(.MessageFailed { why }),
         .Run { .. } | .GoOn => c.stop_calls(move why),
         // The store can't take an entry, so the ending is told and not saved.
-        .Send { .. } | .Continue => tell(.TurnEnded { turn, how: .Failed, why }),
+        .Send { .. } | .Continue => c.tell_unsaved(.Failed, move why),
         .Replied { tokens } => {
             // What was used is told all the same.
             let outputs = if c.uncounted != 0 { tell(.Usage { call: c.uncounted, tokens }) } else { [] }
-            outputs.push(.Tell { event: .TurnEnded { turn, how: .Failed, why } })
+            c.used = tokens
+            outputs.append_move(c.tell_unsaved(.Failed, move why))
             outputs
         }
         .Counted { call, tokens, close } => {
+            c.used = tokens
             let outputs = tell(.Usage { call, tokens })
             outputs.append_move(match move close {
-                .Some(Close { how, why: first }) => tell(.TurnEnded { turn, how, why: first }),
+                .Some(Close { how, why: first }) => c.tell_unsaved(how, move first),
                 .None => c.stop_calls(move why),
             })
             outputs
         }
         .TellEnd { how, why: first } => {
-            if how == .Done { return tell(.TurnEnded { turn, how: .Failed, why }) }
-            tell(.TurnEnded { turn, how, why: first })
+            if how == .Done { return c.tell_unsaved(.Failed, move why) }
+            c.tell_unsaved(how, move first)
+        }
+        .Settled => {
+            c.waiting = .None
+            tell(.MessageFailed { why })
         }
     }
 }
@@ -863,10 +909,10 @@ priv fn Core.finish_turn(mut c: Core) -> Vec<Output> {
     // The service may have said what the call used, but only the program that stopped heard it.
     if c.uncounted != 0 { return c.count(.None, .None) }
     if !c.calls.is_empty() { return c.begin_calls() }
+    if c.gate is .Closed { how, why } { return c.end_turn(how, why.clone()) }
     if c.reply.is_some() { return c.end_turn(.Done, "") }
     // The request may have been sent, and it must not be paid for twice.
     if c.call != 0 { return c.end_turn(.Unknown, "the log was opened again before the reply was saved") }
-    if c.gate is .Refused { why } { return c.end_turn(.Failed, why.clone()) }
     c.ask_model()
 }
 
