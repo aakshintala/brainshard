@@ -10,3 +10,7 @@
 *.a
 *.dylib
 __pycache__/
+/python/build/
+/python/dist/
+*.egg-info/
+*.whl

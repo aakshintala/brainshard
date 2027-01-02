@@ -35,17 +35,22 @@ def check(source, cases, out):
     return results
 
 
+def faulty_source(to):
+    """A copy of the library's source in which the message "have a fault" has one."""
+    for package in "core", "native":
+        shutil.copytree(ROOT / package, to / package)
+    (to / "workspace.blood").write_text('Workspace {\n    members: ["core", "native"]\n}\n')
+    core = to / "core" / "lib.blood"
+    text = core.read_text()
+    assert text.count(STEP) == 1, "Core.step is not where the fault goes in"
+    core.write_text(text.replace(STEP, STEP + FAULT))
+    return to
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="brainshard-boundary-") as tmp:
         tmp = Path(tmp)
-        faulty = tmp / "source"
-        for package in "core", "native":
-            shutil.copytree(ROOT / package, faulty / package)
-        (faulty / "workspace.blood").write_text('Workspace {\n    members: ["core", "native"]\n}\n')
-        core = faulty / "core" / "lib.blood"
-        text = core.read_text()
-        assert text.count(STEP) == 1, "Core.step is not where the fault goes in"
-        core.write_text(text.replace(STEP, STEP + FAULT))
+        faulty = faulty_source(tmp / "source")
         with ThreadPoolExecutor() as pool:
             jobs = [pool.submit(check, ROOT, "cases.txt", tmp / "real"), pool.submit(check, faulty, "faults.txt", tmp / "faulty")]
             results = [result for job in jobs for result in job.result()]
