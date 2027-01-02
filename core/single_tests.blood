@@ -20,9 +20,13 @@ struct SingleCase {
     before: Vec<str> = [],
     /// None when nothing may be sent.
     reply: Option<Reply> = .None,
+    /// What the host stores of the reply, before it passes on the rest.
+    stores: Vec<Media> = [],
+    /// After those, the host can't store the next one.
+    store_fails: bool = false,
     /// Each happens once, in order.
     acts: Vec<Act> = [],
-    /// The body of the request, for a case that is about it.
+    /// The body of the request, for a case that is about it. For media it is the whole request, as `shown_media` writes it.
     sent: str = "",
     events: Vec<SingleEvent>,
     /// The whole log at the end.
@@ -69,9 +73,9 @@ fn made(rest: Vec<SingleEvent>) -> Vec<SingleEvent> {
     join([SingleEvent.NeedsCall, .Made { name: "sum-1" }], rest.clone())
 }
 fn opened(rest: Vec<SingleEvent>) -> Vec<SingleEvent> { join([SingleEvent.Opened { name: "sum-1" }], rest.clone()) }
-fn ends(how: SingleEnding, why: str) -> SingleEvent { .Ended { how, why: why.clone(), text: "", saved: true } }
-fn ends_unsaved(how: SingleEnding, why: str) -> SingleEvent { .Ended { how, why: why.clone(), text: "", saved: false } }
-fn says_hi() -> SingleEvent { .Ended { how: .Done, why: "", text: "Hi", saved: true } }
+fn ends(how: SingleEnding, why: str) -> SingleEvent { .Ended { how, why: why.clone(), text: "", media: [], saved: true } }
+fn ends_unsaved(how: SingleEnding, why: str) -> SingleEvent { .Ended { how, why: why.clone(), text: "", media: [], saved: false } }
+fn says_hi() -> SingleEvent { .Ended { how: .Done, why: "", text: "Hi", media: [], saved: true } }
 fn streams(text: str) -> SingleEvent { .Text { text: text.clone() } }
 fn costs(basis: Basis) -> SingleEvent { .Cost { cost: Cost { basis }, saved: true } }
 fn costs_unsaved(basis: Basis) -> SingleEvent { .Cost { cost: Cost { basis }, saved: false } }
@@ -86,6 +90,7 @@ fn single_cases() -> Vec<SingleCase> {
     cases.append_move(cost_cases())
     cases.append_move(save_cases())
     cases.append_move(refusal_cases())
+    cases.append_move(media_cases())
     for bad in bad_replies() { cases.push(bad_single(bad)) }
     cases
 }
@@ -430,6 +435,177 @@ fn refusal_cases() -> Vec<SingleCase> {
     ]
 }
 
+const PICTURE: Media = Media { id: "pic-1", media_type: "image/png", bytes: 70 }
+const SOUND: Media = Media { id: "snd-1", media_type: "audio/mpeg", bytes: 900 }
+const IMAGE_CALL: SingleCall = SingleCall { name: "sum-1", model: "m", text: "A cat", makes: .Some(.Image {}) }
+const IMAGE_JSON: str = r#"{"name":"sum-1","model":"m","text":"A cat","makes":{"kind":"image"}}"#
+const SPEECH_CALL: SingleCall = SingleCall { name: "sum-1", model: "m", text: "Hello", makes: .Some(.Speech { voice: "alloy" }) }
+const SPEECH_JSON: str = r#"{"name":"sum-1","model":"m","text":"Hello","makes":{"kind":"speech","voice":"alloy"}}"#
+const HEARD_CALL: SingleCall = SingleCall { name: "sum-1", model: "m", text: "", makes: .Some(.Transcript { sound: SOUND }) }
+const HEARD_JSON: str = r#"{"name":"sum-1","model":"m","text":"","makes":{"kind":"transcript","sound":{"id":"snd-1","media_type":"audio/mpeg","bytes":900}}}"#
+
+/// The replies have the shape that the service documents. They are not recordings. The host has taken the image out.
+const IMAGE_REPLY: str = r#"{"created":1713833628,"data":[{"b64_json":""}],"output_format":"png","quality":"high","size":"1024x1024","usage":{"total_tokens":17,"input_tokens":12,"output_tokens":5,"input_tokens_details":{"text_tokens":12,"image_tokens":0}}}"#
+const HEARD_REPLY: str = r#"{"text":"Good morning.","usage":{"type":"tokens","input_tokens":12,"input_token_details":{"text_tokens":0,"audio_tokens":12},"output_tokens":5,"total_tokens":17}}"#
+
+/// What `Request.SendMedia` says, in one line.
+fn shown_media(path: str, body: MediaBody, keep: Keep) -> str {
+    let what = match body {
+        .Json { body } => body.clone(),
+        .Form { fields, media } => {
+            let all = ""
+            for field in fields { all.push("${field.name}=${field.value}&") }
+            "${all}file=${media.id}"
+        }
+    }
+    let kept = match keep {
+        .Nothing => "nothing",
+        .Body => "the body",
+        .Base64 { field } => field.clone(),
+    }
+    "$path $what, keep $kept"
+}
+
+fn sent_media(call: str, rest: Vec<str>) -> Vec<str> {
+    join([FORMAT.clone(), "{\"kind\":\"single_call\",\"id\":2,\"call\":$call}", SENDING.clone()], rest.clone())
+}
+
+fn stored(how: SingleEnding, why: str, media: Vec<Media>) -> SingleEvent {
+    .Ended { how, why: why.clone(), text: "", media: media.clone(), saved: true }
+}
+
+/// A call for media that is sent and then not done. Nothing says what it cost.
+fn undone(name: str, call: SingleCall, json: str, reply: Reply, how: (SingleEnding, str), why: str) -> SingleCase {
+    SingleCase {
+        name: name.clone(), call: call.clone(), reply: .Some(reply.clone()),
+        events: made([ends(how.0, why), costs(.Unknown)]),
+        log: sent_media(json, [ended_line(4, how.1, why), cost_line(5, "unknown", "")]),
+    }
+}
+
+/// The host stored the picture, and the call is still not done. The log and the app keep the picture's id.
+fn kept(move case: SingleCase, how: SingleEnding, word: str, why: str) -> SingleCase {
+    SingleCase {
+        call: IMAGE_CALL, stores: [PICTURE], events: made([stored(how, why, [PICTURE]), costs(.Unknown)]),
+        log: sent_media(IMAGE_JSON, [
+            "{\"kind\":\"single_ended\",\"id\":4,\"call\":2,\"how\":\"$word\",\"why\":\"$why\",\"media\":[{\"id\":\"pic-1\",\"media_type\":\"image/png\",\"bytes\":70}]}",
+            cost_line(5, "unknown", ""),
+        ]),
+        ..case
+    }
+}
+
+/// A call that the core refuses before it saves anything.
+fn cant_make(name: str, makes: MediaCall, instructions: str, why: SingleRefusal) -> SingleCase {
+    SingleCase {
+        name: name.clone(), call: SingleCall { makes: .Some(makes.clone()), instructions: instructions.clone(), ..ONE_CALL.clone() },
+        events: [.NeedsCall, .Refused { why }], log: [],
+    }
+}
+
+fn media_cases() -> Vec<SingleCase> {
+    let lost = (SingleEnding.Lost, "lost".clone())
+    let unknown = (SingleEnding.Unknown, "unknown".clone())
+    let no_limit = "the policy's limit on tokens can't be kept for this kind of call"
+    [
+        SingleCase {
+            name: "an image", call: IMAGE_CALL, reply: .Some(Reply { body: IMAGE_REPLY }), stores: [PICTURE],
+            sent: r#"/v1/images/generations {"model":"m","prompt":"A cat"}, keep b64_json"#,
+            events: made([stored(.Done, "", [PICTURE]), figures(.Given, USED)]),
+            log: sent_media(IMAGE_JSON, [
+                r#"{"kind":"single_ended","id":4,"call":2,"how":"done","media":[{"id":"pic-1","media_type":"image/png","bytes":70}]}"#,
+                cost_line(5, "given", USED_JSON),
+            ]),
+        },
+        SingleCase {
+            name: "speech", call: SingleCall { instructions: "Softly.", ..SPEECH_CALL.clone() }, reply: .Some(Reply {}), stores: [SOUND],
+            sent: r#"/v1/audio/speech {"model":"m","input":"Hello","voice":"alloy","instructions":"Softly."}, keep the body"#,
+            events: made([stored(.Done, "", [SOUND]), costs(.Unknown)]),
+            log: sent_media(r#"{"name":"sum-1","model":"m","instructions":"Softly.","text":"Hello","makes":{"kind":"speech","voice":"alloy"}}"#, [
+                r#"{"kind":"single_ended","id":4,"call":2,"how":"done","media":[{"id":"snd-1","media_type":"audio/mpeg","bytes":900}]}"#,
+                cost_line(5, "unknown", ""),
+            ]),
+        },
+        SingleCase {
+            name: "a transcript", call: HEARD_CALL, reply: .Some(Reply { body: HEARD_REPLY }),
+            sent: "/v1/audio/transcriptions model=m&response_format=json&file=snd-1, keep nothing",
+            events: made([.Ended { how: .Done, why: "", text: "Good morning.", media: [], saved: true }, figures(.Given, USED)]),
+            log: sent_media(HEARD_JSON, [
+                r#"{"kind":"single_ended","id":4,"call":2,"how":"done","text":"Good morning."}"#, cost_line(5, "given", USED_JSON),
+            ]),
+        },
+        SingleCase {
+            name: "a transcript with a hint, paid by the second", call: SingleCall { text: "Names: Ada", ..HEARD_CALL.clone() },
+            reply: .Some(Reply { body: r#"{"text":"Ada","usage":{"type":"duration","seconds":9}}"# }),
+            sent: "/v1/audio/transcriptions model=m&response_format=json&prompt=Names: Ada&file=snd-1, keep nothing",
+            events: made([.Ended { how: .Done, why: "", text: "Ada", media: [], saved: true }, costs(.Unknown)]),
+            log: sent_media(HEARD_JSON.replace("\"text\":\"\"", "\"text\":\"Names: Ada\""), [
+                r#"{"kind":"single_ended","id":4,"call":2,"how":"done","text":"Ada"}"#, cost_line(5, "unknown", ""),
+            ]),
+        },
+        undone("an image that the service refuses", IMAGE_CALL, IMAGE_JSON,
+            Reply { status: 400, body: r#"{"error":{"message":"Not that"}}"# }, (.Failed, "failed"), "the service answered 400: Not that"),
+        undone("speech that the service refuses", SPEECH_CALL, SPEECH_JSON,
+            Reply { status: 429, body: r#"{"error":{"message":"Slow down"}}"# }, (.Failed, "failed"), "the service answered 429: Slow down"),
+        undone("speech without sound", SPEECH_CALL, SPEECH_JSON, Reply {}, lost, "the reply holds no sound"),
+        SingleCase {
+            store_fails: true,
+            ..undone("speech that the host can't store", SPEECH_CALL, SPEECH_JSON, Reply {}, lost, "the host could not store the result: disk full")
+        },
+        SingleCase {
+            stores: [Media { id: "", ..SOUND.clone() }],
+            ..undone("a stored sound without an id", SPEECH_CALL, SPEECH_JSON, Reply {}, lost, "the host gave no id for what it stored")
+        },
+        undone("speech whose connection is lost", SPEECH_CALL, SPEECH_JSON, Reply { breaks: true }, unknown, "connection lost"),
+        undone("a link in place of an image", IMAGE_CALL, IMAGE_JSON,
+            Reply { body: r#"{"data":[{"url":"https://example.com/1"}]}"# }, lost, "the reply holds no image"),
+        undone("no list of images", IMAGE_CALL, IMAGE_JSON, Reply { body: "{}" }, lost, "the reply holds no list of images"),
+        undone("a transcript without its text", HEARD_CALL, HEARD_JSON, Reply { body: r#"{"text":7}"# }, lost, "the reply holds no text"),
+        undone("a transcript whose connection is lost", HEARD_CALL, HEARD_JSON, Reply { body: HEARD_REPLY, breaks: true }, unknown, "connection lost"),
+        kept(SingleCase { name: "one image of two is stored", reply: .Some(Reply { body: r#"{"data":[{"b64_json":""},{"b64_json":""}]}"# }), events: [], log: [] },
+            .Lost, "lost", "the reply holds 2 images, and the host stored 1"),
+        kept(SingleCase { name: "the connection is lost after an image", reply: .Some(Reply { breaks: true }), events: [], log: [] },
+            .Unknown, "unknown", "connection lost"),
+        kept(SingleCase { name: "cancelled after an image", reply: .Some(Reply {}), acts: [gives("send", .Cancel)], events: [], log: [] },
+            .Cancelled, "cancelled", CANCELLED),
+        SingleCase {
+            name: "the ending of an image can't be saved, and the host still has the image",
+            call: IMAGE_CALL, reply: .Some(Reply { body: IMAGE_REPLY }), stores: [PICTURE], acts: [fails("save 4")],
+            events: made([
+                .Ended { how: .Unknown, why: "the ending could not be saved: disk full", text: "", media: [PICTURE], saved: false },
+                .Cost { cost: Cost { basis: .Given, figures: .Some(USED) }, saved: false },
+            ]),
+            log: sent_media(IMAGE_JSON, []),
+        },
+        SingleCase {
+            name: "a page in place of a sound", call: SPEECH_CALL, reply: .Some(Reply {}),
+            stores: [Media { id: "snd-2", media_type: "text/html", bytes: 9 }],
+            events: made([
+                stored(.Lost, "the service sent text/html, and not audio/", [Media { id: "snd-2", media_type: "text/html", bytes: 9 }]),
+                costs(.Unknown),
+            ]),
+            log: sent_media(SPEECH_JSON, [
+                r#"{"kind":"single_ended","id":4,"call":2,"how":"lost","why":"the service sent text/html, and not audio/","media":[{"id":"snd-2","media_type":"text/html","bytes":9}]}"#,
+                cost_line(5, "unknown", ""),
+            ]),
+        },
+        SingleCase {
+            name: "a limit on tokens that an image can't keep", call: IMAGE_CALL, policy: true, decisions: [.Yes { limit: LIMITS }],
+            events: made([ends(.Failed, no_limit), costs(.Nothing)]),
+            log: [
+                FORMAT.clone(), "{\"kind\":\"single_call\",\"id\":2,\"call\":$IMAGE_JSON}", SINGLE_QUESTION.clone(),
+                r#"{"kind":"policy_answer","id":4,"question":3,"how":"yes","tokens":100,"seconds":30}"#,
+                ended_line(5, "failed", no_limit), cost_line(6, "nothing", ""),
+            ],
+        },
+        cant_make("a video", .Video {}, "", .NoVideo),
+        cant_make("speech without a voice", .Speech { voice: "" }, "", .NoVoice),
+        cant_make("a transcript without a sound", .Transcript { sound: Media { id: "", ..SOUND.clone() } }, "", .NoSound),
+        cant_make("an image with instructions", .Image {}, "Be brief.", .NoInstructions),
+        cant_make("a transcript with instructions", .Transcript { sound: SOUND }, "Be brief.", .NoInstructions),
+    ]
+}
+
 /// The made-up host. A small page goes with the smallest pieces, so each reply is also cut at every byte.
 struct SingleWorld {
     single: Single,
@@ -440,6 +616,8 @@ struct SingleWorld {
     store: Vec<str>,
     decisions: Vec<Decision>,
     reply: Option<Reply>,
+    stores: Vec<Media>,
+    store_fails: bool,
     acts: Vec<Act>,
     /// The bodies that were sent.
     sent: Vec<str> = [],
@@ -455,7 +633,7 @@ fn play_single(case: SingleCase, run: u64, page: u64, store: Vec<str>) -> Single
     let w = SingleWorld {
         single: if case.policy { Single.with_policy(run) } else { Single.new(run) }, run, page, policy: case.policy,
         call: case.call.clone(), store: store.clone(), decisions: case.decisions.clone(), reply: case.reply.clone(),
-        acts: case.acts.clone(),
+        stores: case.stores.clone(), store_fails: case.store_fails, acts: case.acts.clone(),
     }
     w.give(.Open)
     loop {
@@ -497,6 +675,7 @@ fn SingleWorld.ignores(mut w: SingleWorld, id: RequestId) needs { std.test.Asser
     for input in [
         SingleInput.Saved { id }, .Failed { id, why: "late" }, .Lines { id, lines: [] }, .Status { id, status: 500 },
         .Bytes { id, bytes: std.bytes.of_str(DELTA) }, .End { id }, .TimeUp { id },
+        .Stored { id, media: PICTURE }, .NotStored { id, why: "late" },
     ] {
         assert w.single.step(input.clone()).is_empty()
     }
@@ -550,6 +729,10 @@ fn SingleWorld.answer(mut w: SingleWorld) needs { std.test.Asserts } {
             w.sent.push(body.clone())
             w.stream(id)
         }
+        .SendMedia { path, body, keep } => {
+            w.sent.push(shown_media(path, body, keep))
+            w.stream(id)
+        }
         _ => { assert false }
     }
     w.ignores(id)
@@ -570,6 +753,8 @@ fn SingleWorld.stream(mut w: SingleWorld, id: RequestId) needs { std.test.Assert
         return
     }
     if reply.status != 0 { w.give(.Status { id, status: reply.status }) }
+    for media in w.stores { w.give(.Stored { id, media: media.clone() }) }
+    if w.store_fails { w.give(.NotStored { id, why: "disk full" }) }
     let bytes = std.bytes.of_str(reply.body)
     let piece = if w.page == 1 { 1u64 } else { 1000000 }
     let at = 0u64
@@ -599,8 +784,11 @@ fn restart_single(case: SingleCase, n: u64, page: u64) needs { std.test.Asserts 
     let start = case.log.slice(0, n)
     let sending = count(start, "single_sending") == 1
     let ended = count(start, "single_ended") == 1
-    let refused = false
-    for line in start { if is_kind(line, "policy_answer") && line.contains("\"how\":\"no\"") { refused = true } }
+    // The harness's own yes limits the tokens, which can't be kept for media, so that sends nothing either.
+    let refused = case.policy && case.call.makes.is_some()
+    for line in start {
+        if is_kind(line, "policy_answer") && line.contains("\"how\":\"no\"") { refused = true }
+    }
     let again = SingleCase {
         name: label.clone(), call: case.call.clone(), policy: case.policy, reply: .Some(hi()), events: [], log: [],
     }
@@ -627,7 +815,7 @@ test "single calls, straight through and from every start of the log" {
             std.test.assert_eq("${case.name}: sent", w.sent.len(), if case.reply.is_some() { 1u64 } else { 0 })
             if !case.sent.is_empty() { std.test.assert_eq("${case.name}: body", w.sent, [case.sent.clone()]) }
             assert w.acts.is_empty() && w.decisions.is_empty()
-            if case.call.name.is_empty() { continue }
+            if case.log.is_empty() { continue }
             for n in 0..=case.log.len() { restart_single(case, n, page) }
         }
     }
@@ -656,6 +844,10 @@ test "a damaged log of a single call is refused, and nothing is sent or written"
         ("a given cost without a figure", over, cost_line(6, "given", "")),
         ("no cost for a call that was sent and done", sent_lines([SINGLE_DONE.clone()]), cost_line(5, "nothing", "")),
         ("no cost for a call that was sent and failed", sent_lines([ended_line(4, "failed", "no")]), cost_line(5, "nothing", "")),
+        ("an image that is done and not there", sent_media(IMAGE_JSON, []), r#"{"kind":"single_ended","id":4,"call":2,"how":"done"}"#),
+        ("an image of a text call", sent_lines([]), r#"{"kind":"single_ended","id":4,"call":2,"how":"done","text":"Hi","media":[{"id":"pic-1","media_type":"image/png","bytes":70}]}"#),
+        ("an image of a call that was not sent", sent_media(IMAGE_JSON, []).slice(0, 2), r#"{"kind":"single_ended","id":3,"call":2,"how":"failed","why":"no","media":[{"id":"pic-1","media_type":"image/png","bytes":70}]}"#),
+        ("a call that nothing here can make", [FORMAT.clone()], r#"{"kind":"single_call","id":2,"call":{"name":"sum-1","model":"m","text":"A cat","makes":{"kind":"video"}}}"#),
         ("a figure for what was not sent", free, cost_line(5, "given", USED_JSON)),
     ]
     for (name, start, bad) in rows {
@@ -665,5 +857,43 @@ test "a damaged log of a single call is refused, and nothing is sent or written"
         std.test.assert_eq("$name: entry", blamed, log.len())
         std.test.assert_eq("$name: log", w.store, log)
         assert w.sent.is_empty()
+    }
+}
+
+/// How a call ends when the service sends this.
+fn damaged_end(call: SingleCall, stores: Vec<Media>, body: Vec<u8>) -> SingleEnding needs { std.test.Asserts } {
+    let c = Single.new(1)
+    c.step(.Open)
+    c.step(.Lines { id: RequestId { run: 1, n: 1 }, lines: [] })
+    c.step(.Make { call: call.clone() })
+    for n in 2..5u64 { c.step(.Saved { id: RequestId { run: 1, n } }) }
+    let id = RequestId { run: 1, n: 5 }
+    c.step(.Status { id, status: 200 })
+    for media in stores { c.step(.Stored { id, media: media.clone() }) }
+    c.step(.Bytes { id, bytes: body.clone() })
+    c.step(.End { id })
+    for output in c.step(.Saved { id: RequestId { run: 1, n: 6 } }) {
+        if output is .Tell { event: .Ended { how, .. } } { return how }
+    }
+    assert false
+    .Failed
+}
+
+/// Cuts each reply at every byte, and puts wrong bytes at every place.
+test "no damage to a reply about media stops a single call" {
+    let rows: Vec<(SingleCall, Vec<Media>, str)> = [(IMAGE_CALL, [PICTURE], IMAGE_REPLY), (HEARD_CALL, [], HEARD_REPLY)]
+    for (call, stores, body) in rows {
+        let whole = std.bytes.of_str(body)
+        assert damaged_end(call, stores, whole) == .Done
+        for at in 0..whole.len() {
+            assert damaged_end(call, stores, whole.slice(0, at)) == .Unknown
+            for wrong in [0xFFu8, '"', '}', '9', '-'] {
+                let broken = whole.clone()
+                broken[at] = wrong
+                // No JSON holds the first of them. With another one the reply may still be whole.
+                let how = damaged_end(call, stores, broken)
+                assert how == .Unknown || wrong != 0xFF
+            }
+        }
     }
 }

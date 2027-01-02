@@ -1,0 +1,159 @@
+/// OpenAI's services for images, speech and written-down speech: writes the request of a single call, and reads
+/// the reply. Images and sound stay with the host, and only their ids come here.
+namespace brainshard
+
+/// An image or a sound that the host keeps.
+@derive(Eq, Show, std.Json)
+pub struct Media {
+    /// The host's own id for it.
+    pub id: str,
+    /// Such as "image/png" or "audio/mpeg".
+    pub media_type: str,
+    pub bytes: u64,
+}
+
+/// What a single call makes, if it is not text from text.
+@derive(Eq, Show, std.Json)
+@std.Json(tag: "kind", rename_all: "snake_case")
+pub enum MediaCall {
+    /// An image of what `SingleCall.text` describes.
+    Image {},
+    /// `SingleCall.text`, spoken by this voice. The instructions say how.
+    Speech { voice: str },
+    /// What is said in this sound, as text. `SingleCall.text` can hint at its words and style, or be empty.
+    Transcript { sound: Media },
+    /// Refused for now: the only service here makes a video as a job.
+    Video {},
+}
+
+/// The body of `Request.SendMedia`.
+@derive(Eq, Show)
+pub enum MediaBody {
+    Json { body: str },
+    /// A `multipart/form-data` body: these fields, and then `media` in a field named `file`. The service tells the
+    /// format from the file's name, so the host gives it one with the usual ending for the media type.
+    Form { fields: Vec<FormField>, media: Media },
+}
+
+@derive(Eq, Show)
+pub struct FormField { pub name: str, pub value: str }
+
+/// What the host must store of a reply whose status is from 200 to 299, before it tells the core about it. A reply
+/// with another status is passed on whole.
+@derive(Eq, Show)
+pub enum Keep {
+    Nothing,
+    /// The whole body. None of it is passed on.
+    Body,
+    /// What each string named `field` holds in base64, wherever it is in the JSON. The body is passed on with an
+    /// empty string in each of these places, after the last `SingleInput.Stored`.
+    Base64 { field: str },
+}
+
+priv const IMAGE_FIELD: str = "b64_json"
+
+/// Why nothing here can make this.
+fn MediaCall.problem(m: MediaCall, instructions: str) -> Option<SingleRefusal> {
+    match m {
+        .Video { .. } => .Some(.NoVideo),
+        .Speech { voice } => if voice.is_empty() { .Some(.NoVoice) } else { .None },
+        .Transcript { sound } => if sound.id.is_empty() || !sound.media_type.contains("/") {
+            .Some(.NoSound)
+        } else if !instructions.is_empty() {
+            .Some(.NoInstructions)
+        } else {
+            .None
+        },
+        .Image { .. } => if instructions.is_empty() { .None } else { .Some(.NoInstructions) },
+    }
+}
+
+/// How the media type of what it makes begins. None if it makes text.
+fn MediaCall.made_type(m: MediaCall) -> Option<str> {
+    match m {
+        .Image { .. } => .Some("image/"),
+        .Speech { .. } => .Some("audio/"),
+        .Transcript { .. } | .Video { .. } => .None,
+    }
+}
+
+priv fn media_request(call: SingleCall, makes: MediaCall) -> Request {
+    match makes {
+        .Transcript { sound } => {
+            let fields = [
+                FormField { name: "model", value: call.model.clone() }, FormField { name: "response_format", value: "json" },
+            ].to_vec()
+            if !call.text.is_empty() { fields.push(FormField { name: "prompt", value: call.text.clone() }) }
+            .SendMedia { path: "/v1/audio/transcriptions", body: .Form { fields, media: sound.clone() }, keep: .Nothing }
+        }
+        .Speech { voice } => {
+            let w = std.json.Writer.new()
+            w.begin_object()
+            w.field_str("model", call.model)
+            w.field_str("input", call.text)
+            w.field_str("voice", voice)
+            if !call.instructions.is_empty() { w.field_str("instructions", call.instructions) }
+            w.end_object()
+            .SendMedia { path: "/v1/audio/speech", body: .Json { body: w.finish() }, keep: .Body }
+        }
+        // `MediaCall.problem` lets no video come this far.
+        .Image { .. } | .Video { .. } => {
+            let w = std.json.Writer.new()
+            w.begin_object()
+            w.field_str("model", call.model)
+            w.field_str("prompt", call.text)
+            w.end_object()
+            .SendMedia {
+                path: "/v1/images/generations", body: .Json { body: w.finish() }, keep: .Base64 { field: IMAGE_FIELD.clone() },
+            }
+        }
+    }
+}
+
+/// Keeps the next piece of a reply that is not a stream.
+fn Incoming.keep(mut r: Incoming, bytes: [u8]) {
+    if !r.refused() {
+        r.data.push_bytes(bytes)
+        return
+    }
+    let at = 0u64
+    let _ = r.read(bytes, mut at)
+}
+
+/// Reads a whole reply that the service did not refuse. `stored` is how many images the host has stored of it.
+fn Incoming.media_end(mut r: Incoming, makes: MediaCall, stored: u64) -> SingleEnd {
+    if makes is .Speech { .. } { return SingleEnd { how: .Lost, why: "the reply holds no sound" } }
+    let data = r.data.view_of()
+    // What can't be read may have been anything.
+    try { std.json.Doc.parse_bytes(data)? } catch {
+        bad => {
+            return SingleEnd {
+                how: .Unknown,
+                why: "the service sent what can't be read: expected ${bad.expected} at byte ${bad.at} of ${excerpt(std.text.from_utf8_lossy(data))}",
+            }
+        }
+    }
+    let tokens = usage_of(std.json.Cursor.new(data))
+    let end = if makes is .Transcript { .. } { transcript_end(data) } else { image_end(data, stored) }
+    r.tokens = tokens
+    end
+}
+
+priv fn transcript_end(data: [u8]) -> SingleEnd {
+    try { SingleEnd { how: .Done, text: std.json.Cursor.new(data).field("text")?.as_str()? } } catch {
+        _ => SingleEnd { how: .Lost, why: "the reply holds no text" }
+    }
+}
+
+priv fn image_end(data: [u8], stored: u64) -> SingleEnd {
+    let named = 0u64
+    try {
+        let images = std.json.Cursor.new(data).field("data")?
+        while images.next_elem()? is .Some(image) {
+            if image.opt_str(IMAGE_FIELD)?.is_some() { named = named + 1 }
+        }
+    } catch { _ => { return SingleEnd { how: .Lost, why: "the reply holds no list of images" } } }
+    if named == 0 { return SingleEnd { how: .Lost, why: "the reply holds no image" } }
+    if named != stored { return SingleEnd { how: .Lost, why: "the reply holds $named images, and the host stored $stored" } }
+    SingleEnd { how: .Done }
+}
