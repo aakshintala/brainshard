@@ -1049,7 +1049,8 @@ The harness checks that:
 - the request is sent at most once over all restarts, only when `single_sending` is the last entry in the log, with a policy only after a saved yes, and with its limits;
 - the ending says what happened to the call, with what the host stored. It is `unknown` if the log has `single_sending` and no ending when it is opened;
 - an ending or a cost is told as saved only if the log has it, and as unsaved only when a save has just failed;
-- a call that was sent never costs `nothing`, no figure that the log has is dropped, and once nothing waits the cost has the newest figures;
+- a call that was sent never costs `nothing`, and each cost that is saved has exactly the newest figures that the host gave, and older ones that were saved, also over a crash. The harness works these out itself and does not read them from the log;
+- no save or other request waits while a reply is open: figures that come during it are saved after the ending. So a reply never overlaps with the save of a cost, and there is no such order to explore;
 - a cancel, a price, a second call or a second opening is refused exactly when it can't be used, and then changes nothing. The same holds for an answer to a request that the core has moved on from;
 - a run never stops before the call has an ending, which was told;
 - the log then opens again, twice, with what it had unchanged, one ending, and nothing sent for a second time.

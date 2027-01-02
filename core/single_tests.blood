@@ -986,6 +986,10 @@ struct SingleRun {
     stored: bool = false,
     /// The last price that the host gave.
     price: u64 = 0,
+    /// The cost that the pending save must write, worked out when the store was asked and not read from its line.
+    due: Cost = Cost { basis: .Nothing },
+    /// The figures of the last cost that was due and reached the store. A restart keeps them.
+    kept: Figures = Figures {},
     /// Events that were checked.
     heard: u64 = 0,
 }
@@ -1166,6 +1170,7 @@ fn SingleRun.hear(mut r: SingleRun, one: SingleMove) needs { std.test.Asserts } 
 
 fn SingleRun.act(mut r: SingleRun, one: SingleMove) needs { std.test.Asserts } {
     let line = r.saving()
+    if is_kind(line, "single_cost") && (one == .Answer || one == .CrashWritten) { r.kept = r.due.figures.clone() ?? Figures {} }
     match one {
         .Answer => {
             r.taken_back = r.taken_back || (r.cancelled && is_kind(line, "single_sending"))
@@ -1196,7 +1201,7 @@ fn SingleRun.act(mut r: SingleRun, one: SingleMove) needs { std.test.Asserts } {
         }
         .Crash | .CrashWritten => {
             r.crashes = r.crashes + 1
-            if one == .CrashWritten { r.w.store.push(line) }
+            if one == .CrashWritten { r.w.store.push(line.clone()) }
             r.restart()
         }
         .Cancel => {
@@ -1221,6 +1226,8 @@ fn SingleRun.act(mut r: SingleRun, one: SingleMove) needs { std.test.Asserts } {
     }
     // The host sends at once.
     if r.w.asked is .Some((_, .Send { .. })) || r.w.asked is .Some((_, .SendMedia { .. })) { r.w.answer() }
+    // A price that comes during a save gets an entry of its own, so what is due stays.
+    if is_kind(r.saving(), "single_cost") && r.saving() != line { r.due = r.cost() }
     r.check(one == .Fail)
 }
 
@@ -1246,14 +1253,13 @@ fn SingleRun.check(mut r: SingleRun, failed: bool) needs { std.test.Asserts } {
             .NeedsCall | .Text { .. } => {}
         }
     }
+    // The cost is saved after the ending, so a reply and a save never overlap, and `choices` need not mix them.
+    std.test.assert_eq("$label: a request while the reply is open", r.w.open.is_some() && r.w.asked.is_some(), false)
     let line = r.saving()
     if is_kind(line, "single_ended") { r.check_ending(line) }
     if is_kind(line, "single_cost") {
-        // A figure that the log has is never dropped.
-        let before = last_of(r.w.store, "single_cost")
-        for key in ["\"tokens\"", "\"price\""] {
-            std.test.assert_eq("$label: $key is kept", line.contains(key) || !before.contains(key), true)
-        }
+        let due = single_told_line(.Cost { cost: r.due.clone(), saved: true }, r.w.store.len() + 1)
+        std.test.assert_eq("$label: the cost to save", line, due)
     }
     if r.finished() { r.check_cost() }
     r.refusals()
@@ -1280,24 +1286,22 @@ fn SingleRun.check_ending(r: SingleRun, line: str) needs { std.test.Asserts } {
     std.test.assert_eq("${r.label}: the ending", line, single_told_line(.Ended { how, why, text, media, saved: true }, id))
 }
 
-/// Once nothing waits, the last cost that the app was told has every figure that was given since the program started,
-/// and those that the log has.
+/// What the call costs, from what the host gave since the program started and the figures that were saved before.
+fn SingleRun.cost(r: SingleRun) -> Cost {
+    let speech = r.w.call.makes is .Some(.Speech { .. })
+    let figures = Figures {
+        tokens: if r.whole && !speech { TOKENS } else { r.kept.tokens },
+        price: if r.price != 0 { .Some(Price { billionths: r.price, currency: "USD" }) } else { r.kept.price.clone() },
+    }
+    if figures.tokens.is_some() || figures.price.is_some() { return Cost { basis: .Given, figures: .Some(figures) } }
+    Cost { basis: if r.may_cost() { .Unknown } else { .Nothing } }
+}
+
+/// Once nothing waits, the app was told that cost last.
 fn SingleRun.check_cost(r: SingleRun) needs { std.test.Asserts } {
     let told: Option<Cost> = .None
     for event in r.w.events { if event is .Cost { cost, .. } { told = .Some(cost.clone()) } }
-    let old = last_of(r.w.store, "single_cost")
-    let price = if r.price != 0 { r.price } else { std.num.parse_u64(number_after(old, "\"billionths\":")) ?? 0 }
-    let speech = r.w.call.makes is .Some(.Speech { .. })
-    let figures = Figures {
-        tokens: if (r.whole && !speech) || old.contains("\"tokens\"") { TOKENS } else { .None },
-        price: if price != 0 { .Some(Price { billionths: price, currency: "USD" }) } else { .None },
-    }
-    let cost = if figures.tokens.is_some() || figures.price.is_some() {
-        Cost { basis: .Given, figures: .Some(figures) }
-    } else {
-        Cost { basis: if r.may_cost() { .Unknown } else { .Nothing } }
-    }
-    std.test.assert_eq("${r.label}: the cost", told, .Some(cost))
+    std.test.assert_eq("${r.label}: the cost", told, .Some(r.cost()))
 }
 
 /// Gives what can't be used now. The replay goes on after it, so it also shows that it changed nothing.
