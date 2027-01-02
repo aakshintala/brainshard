@@ -293,6 +293,29 @@ priv fn reply_request(name: str) -> str {
     w.finish()
 }
 
+/// Adds news to the conversation. It has the rank of a person's message, so that text from outside can't overrule
+/// the instructions. An error about it gives `name`.
+priv fn news_message(name: str, text: str) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("type", "conversation.item.create")
+    w.field_str("event_id", name)
+    w.key("item")
+    w.begin_object()
+    w.field_str("type", "message")
+    w.field_str("role", "user")
+    w.key("content")
+    w.begin_array()
+    w.begin_object()
+    w.field_str("type", "input_text")
+    w.field_str("text", text)
+    w.end_object()
+    w.end_array()
+    w.end_object()
+    w.end_object()
+    w.finish()
+}
+
 /// Stops reply `reply`, if it is not finished. If it is, the service says that there is nothing to cancel.
 priv fn cancel_request(reply: str) -> str {
     let w = std.json.Writer.new()

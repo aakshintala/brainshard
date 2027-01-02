@@ -29,7 +29,9 @@ priv struct Live {
     /// The name of our last request for a reply, or empty once the service has refused it. It stays after a reply
     /// that was taken for its answer, because the service may have begun that one by itself.
     asked: str = "",
-    /// The app has said "stop now" since it last asked for a reply, so what it asked for must not play.
+    /// A reply has ended since we last asked for one. A late refusal as busy may be because of that one.
+    ended: bool = false,
+    /// The app has said "stop now" since we last asked for a reply, so what we asked for must not play.
     unwanted: bool = false,
     /// The replies that are not both finished and over in the log, in the order they began.
     replies: Vec<LiveReply> = [],
@@ -57,8 +59,8 @@ priv enum ReplyAsk {
     None,
     /// The service has it. `begun` once a reply began after it, which is taken for the answer.
     Sent { begun: bool },
-    /// It has to wait until the reply under way has ended. `open` if the service also has one that it has not
-    /// answered.
+    /// It has to wait until the reply under way has ended, or the next one if none is. `open` if the service also
+    /// has an earlier one that it has not answered.
     Owed { open: bool },
 }
 
@@ -99,6 +101,12 @@ priv const NOTE_MS: u64 = 5000
 
 /// The names of our requests to shorten an item begin with this.
 priv const SHORTEN: str = "shorten_"
+
+/// The names of our requests for a reply begin with this.
+priv const REPLY_ASK: str = "ask_"
+
+/// The names of our messages with news begin with this.
+priv const NEWS: str = "news_"
 
 priv struct End { how: LiveEnd, code: str = "", why: str }
 
@@ -214,6 +222,7 @@ fn Core.fact_entry(c: Core, event: Event) -> Option<Entry> {
             .None
         },
         .LivePersonSaid { live, text } => .Some(.LiveSaid { id, live, text: text.clone() }),
+        .LiveNews { live, text } => .Some(.LiveNews { id, live, text: text.clone() }),
         .LiveRefused { live, code, why } => .Some(.LiveRefused { id, live, code: code.clone(), why: why.clone() }),
         _ => .None,
     }
@@ -265,7 +274,8 @@ fn Core.hear(mut c: Core, move heard: LiveHeard) -> Vec<Output> {
                 c.live.facts.push(.LiveReplyBegan { live, reply: reply.clone() })
             }
             // "Stop now" came before the service began what the app had asked for.
-            if c.live.unwanted && c.live.ask is .Sent { begun: false } && c.live.find(reply) is .Some(at) {
+            let answers = c.live.ask is .Sent { begun: false } || c.live.ask is .Owed { open: true } && c.live.reply.is_none()
+            if c.live.unwanted && answers && c.live.find(reply) is .Some(at) {
                 outputs.append_move(c.hush_reply(at, .App))
                 outputs.append_move(c.cancel(reply))
             }
@@ -275,6 +285,7 @@ fn Core.hear(mut c: Core, move heard: LiveHeard) -> Vec<Output> {
         .ReplyEnded { reply, how, used } => {
             outputs.append_move(c.finish_reply(reply, how))
             c.live.reply = .None
+            c.live.ended = true
             if used.is_none() { c.live.exact = false }
             c.note_usage(move used)
             if c.live.ask is .Sent { begun: true } { c.live.ask = .None }
@@ -298,6 +309,10 @@ fn Core.hear(mut c: Core, move heard: LiveHeard) -> Vec<Output> {
         .Refused { what: .NothingToCancel, .. } => {}
         // Telling the service what was heard is only our best effort.
         .Refused { request: .Some(named), .. } if named.starts_with(SHORTEN) => {}
+        // The reply that was asked for with the news is a request of its own.
+        .Refused { code, request: .Some(named), why, .. } if named.starts_with(NEWS) => c.live.facts.push(.LiveRefused { live, code, why }),
+        // We have asked again since, so nothing is left to do for the earlier request.
+        .Refused { what: .Busy, request: .Some(named), .. } if named.starts_with(REPLY_ASK) && named != c.live.asked => {}
         .Refused { what, code, request, why } => {
             let busy = what is .Busy
             let ours = match request {
@@ -309,6 +324,10 @@ fn Core.hear(mut c: Core, move heard: LiveHeard) -> Vec<Output> {
             c.live.asked = ""
             c.live.ask = if busy && !c.live.unwanted || c.live.ask is .Owed { .. } { .Owed { open: false } } else { .None }
             if !busy { c.live.facts.push(.LiveRefused { live, code, why }) }
+            // No reply is known that the next request could wait for. After a refusal as busy there is one that the
+            // core never heard begin, unless it has ended already.
+            let free = c.live.reply.is_none() && (!busy || c.live.ended)
+            if free && c.live.ask is .Owed { .. } { outputs.append_move(c.send_ask()) }
         }
         .Unreadable { why } => {
             // It may have been a usage report.
@@ -354,12 +373,32 @@ fn Core.ask_reply(mut c: Core) -> Vec<Output> {
     if c.live.ask is .None { c.send_ask() } else { [] }
 }
 
+/// Hands news to the service at once. The log notes it after that, and a reply is asked for.
+fn Core.give_news(mut c: Core, move text: str) -> Vec<Output> {
+    if !c.live.told || c.live.end.is_some() { return tell(.Refused { why: .NoLive }) }
+    let .Some(on) = c.live.link else { return tell(.Refused { why: .NoLive }) }
+    let id = c.next_request()
+    let message = news_message("$NEWS${id.run}_${id.n}", text)
+    let outputs: Vec<Output> = [.Ask { id, request: .SendLive { on, message } }]
+    c.live.facts.push(.LiveNews { live: c.live.entry, text })
+    if c.live.reply.is_none() && c.live.ask is .None {
+        outputs.append_move(c.send_ask())
+    } else {
+        // The reply under way, or one asked for before, may begin without the news.
+        c.live.ask = .Owed { open: c.live.ask is .Sent { .. } || c.live.ask is .Owed { open: true } }
+    }
+    if c.state is .Talking { outputs.append_move(c.live_on()) }
+    outputs
+}
+
 priv fn Core.send_ask(mut c: Core) -> Vec<Output> {
     let .Some(on) = c.live.link else { return [] }
     let id = c.next_request()
-    let name = "ask_${id.run}_${id.n}"
+    let name = "$REPLY_ASK${id.run}_${id.n}"
     let message = reply_request(name)
     c.live.ask = .Sent { begun: false }
+    c.live.ended = false
+    c.live.unwanted = false
     c.live.asked = name
     [.Ask { id, request: .SendLive { on, message } }]
 }
@@ -392,7 +431,7 @@ fn Core.end_live(mut c: Core, how: LiveEnd, move code: str, move why: str) -> Ve
 
 priv fn Core.cut_live(mut c: Core, how: LiveEnd, move code: str, move why: str) -> Vec<Output> {
     if c.live.end.is_some() { return [] }
-    if c.live.reply.is_some() || c.live.ask is .Sent { .. } { c.live.exact = false }
+    if c.live.reply.is_some() || c.live.ask is .Sent { .. } || c.live.ask is .Owed { open: true } { c.live.exact = false }
     let by: Interrupter = match how {
         .Stopped => .App,
         .Limit => .Limit,
@@ -698,7 +737,7 @@ fn Core.interrupt(mut c: Core) -> Vec<Output> {
     if !c.live.told || c.live.end.is_some() { return tell(.Refused { why: .NoLive }) }
     // A reply that waits for this one to end is not wanted either, nor one that the service has yet to begin.
     c.live.unwanted = true
-    if c.live.ask is .Owed { open } { c.live.ask = if open { .Sent { begun: true } } else { .None } }
+    if c.live.ask is .Owed { open } { c.live.ask = if open { .Sent { begun: c.live.reply.is_some() } } else { .None } }
     let outputs = c.hush(.App)
     let under_way: Vec<str> = []
     for reply in c.live.replies { if !reply.seen.finished && reply.hush is .Some(Hush { by: .App, .. }) { under_way.push(reply.name.clone()) } }

@@ -84,6 +84,8 @@ pub enum Input {
     LiveClosed { id: RequestId, code: u64, reason: str },
     /// Ask the model to speak now. If a reply is under way, it is asked once that one has ended.
     AskReply,
+    /// Hand this news to the model at once, also while it speaks, and ask for a reply as `AskReply` does.
+    News { text: str },
     /// So much of reply `reply` was heard so far, in milliseconds over all its spoken parts. `reply` is the
     /// service's own id, which comes with the sound, and `id` is the request that opened the connection. Give
     /// it about once a second and at the end of the sound. It never has to wait for the log.
@@ -184,7 +186,10 @@ pub enum Event {
     LiveUsage { live: u64, usage: Option<LiveUsage> },
     /// A person said this, as the service wrote it down. That can come after the reply that answers it.
     LivePersonSaid { live: u64, text: str },
-    /// The service refused the reply that `Input.AskReply` asked for. The session goes on.
+    /// This news was handed to the service. That does not mean that the service received it.
+    LiveNews { live: u64, text: str },
+    /// The service refused the reply that `Input.AskReply` or `Input.News` asked for, or the news itself. The
+    /// session goes on.
     LiveRefused { live: u64, code: str, why: str },
     /// The service began reply `reply`, which is the service's own id, as in the events below.
     LiveReplyBegan { live: u64, reply: str },
@@ -461,6 +466,7 @@ pub fn Core.step(mut c: Core, move input: Input) -> Vec<Output> {
             []
         },
         .AskReply => c.ask_reply(),
+        .News { text } => c.give_news(move text),
         .Played { id, reply, ms } => if c.live.link == .Some(id) { c.played(reply, ms) } else { [] },
         .SoundStopped { id, ms } => c.sound_stopped(id, .Some(ms)),
         .Interrupt => c.interrupt(),
@@ -624,7 +630,7 @@ priv fn Core.add(mut c: Core, move mark: Mark, bytes: u64) -> bool {
         .LiveOpening { question: .None, .. } => entry > 2 && settled && c.turn == 0 && c.live.can_begin(),
         .LiveOpening { question: .Some(question), model, voice } => c.live.allows(question, model, voice),
         .LiveReady { live } => c.live.is_open(live) && !(replay && c.live.ready),
-        .LiveUsage { live, .. } | .LiveSaid { live } | .LiveRefused { live } => c.live.is_open(live),
+        .LiveUsage { live, .. } | .LiveSaid { live } | .LiveNews { live } | .LiveRefused { live } => c.live.is_open(live),
         .LiveReply { live, .. } => c.live.is_open(live),
         .LiveFinished { reply, .. } => if c.live.logged(reply) is .Some(log) { !log.finished } else { false },
         .LivePlaying { reply, ms } => if c.live.logged(reply) is .Some(log) { !log.over && ms > log.ms } else { false },
@@ -736,7 +742,7 @@ priv fn Core.add(mut c: Core, move mark: Mark, bytes: u64) -> bool {
         }
         .LiveReady { .. } => if replay { c.live.ready = true },
         .LiveUsage { tokens, .. } => if replay { c.live.count(tokens) },
-        .LiveSaid { .. } | .LiveRefused { .. } => {}
+        .LiveSaid { .. } | .LiveNews { .. } | .LiveRefused { .. } => {}
         .LiveReply { name, .. } => c.live.log_reply(entry, move name, replay),
         .LiveFinished { reply, ms, text } => c.live.log_finished(reply, ms, move text, replay),
         .LivePlaying { reply, ms } => c.live.log_played(reply, ms, false, replay),
