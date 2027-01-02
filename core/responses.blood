@@ -40,7 +40,8 @@ priv fn write_entry(mut w: std.json.Writer, entry: Entry, model: Model) fails { 
         .PolicyQuestion { .. } | .PolicyAnswer { .. } | .Usage { .. } => {}
         .FunctionQuestion { .. } | .FunctionAnswer { .. } => {}
         .LiveQuestion { .. } | .LiveOpening { .. } | .LiveReady { .. } => {}
-        .LiveUsage { .. } | .LiveRefused { .. } | .LiveClosed { .. } => {}
+        .LiveUsage { .. } | .LiveSaid { .. } | .LiveRefused { .. } | .LiveClosed { .. } => {}
+        .LiveReply { .. } | .LiveFinished { .. } | .LivePlaying { .. } | .LiveHeard { .. } | .LiveInterrupted { .. } => {}
     }
 }
 

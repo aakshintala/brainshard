@@ -61,14 +61,61 @@ priv enum Entry {
         id: u64, live: u64, tokens: Option<Tokens>, @std.Json(omit_empty) ms: Option<u64>,
         @std.Json(raw) given: str,
     },
+    /// A person said this, as the service wrote it down. That can come after the reply that answers it.
+    LiveSaid { id: u64, live: u64, text: str },
     /// The service refused our request for a reply. The session goes on.
     LiveRefused { id: u64, live: u64, @std.Json(omit_empty) code: str, why: str },
+    /// The service began to speak in session `live`. The entries about this reply name this one. `name` is the
+    /// service's own id.
+    LiveReply { id: u64, live: u64, name: str },
+    /// The service has finished with a reply, which says nothing about how much was heard. It made `ms` of sound,
+    /// and `text` is what that says.
+    LiveFinished { id: u64, reply: u64, how: Finish, @std.Json(omit_empty) why: str, ms: u64, text: str },
+    /// So much of a reply was heard so far.
+    LivePlaying { id: u64, reply: u64, ms: u64 },
+    /// All of a reply was heard.
+    LiveHeard { id: u64, reply: u64, ms: u64 },
+    /// The rest of a reply will not be heard. `ms` was, or maybe more unless that is `exact`. What those words
+    /// were is never exact, and null if nobody here knows.
+    LiveInterrupted { id: u64, reply: u64, by: Interrupter, ms: u64, exact: bool, approximate_text: Option<str> },
     /// The session is over. `live` is the question if the connection was never about to open. `tokens` adds up
     /// the reports, and is null if nothing is known. Unless it is `exact`, more may have been used.
     LiveClosed {
         id: u64, live: u64, how: LiveEnd, @std.Json(omit_empty) code: str, @std.Json(omit_empty) why: str,
         tokens: Option<Tokens>, exact: bool,
     },
+}
+
+/// How the service finished with a spoken reply.
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Finish {
+    Whole,
+    /// It stopped because a person began to talk.
+    Person,
+    /// It stopped because the app asked for that.
+    App,
+    /// It stopped by itself, for instance at a limit.
+    Service,
+    Failed,
+}
+
+/// What kept the rest of a spoken reply from being heard.
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Interrupter {
+    /// A person began to talk.
+    Person,
+    /// The app stopped the reply or the session.
+    App,
+    /// The session reached a limit that came with the policy's yes.
+    Limit,
+    /// The session failed: see its `live_closed`.
+    Failed,
+    /// The connection was lost.
+    Lost,
+    /// The program stopped.
+    Crash,
 }
 
 /// Why a live session is over.
@@ -131,7 +178,13 @@ priv enum Mark {
     LiveOpening { question: Option<u64>, model: str, voice: str },
     LiveReady { live: u64 },
     LiveUsage { live: u64, tokens: Option<Tokens> },
+    LiveSaid { live: u64 },
     LiveRefused { live: u64 },
+    LiveReply { live: u64, name: str },
+    LiveFinished { reply: u64, ms: u64, text: str },
+    LivePlaying { reply: u64, ms: u64 },
+    LiveHeard { reply: u64, ms: u64 },
+    LiveInterrupted { reply: u64, ms: u64 },
     LiveClosed { live: u64, how: LiveEnd },
 }
 
@@ -148,7 +201,9 @@ priv fn read_entry(line: str, want: u64) -> Result<Entry, BadLine> {
         .FunctionQuestion { id, .. } | .FunctionAnswer { id, .. } => id,
         .PolicyQuestion { id, .. } | .PolicyAnswer { id, .. } | .Usage { id, .. } => id,
         .LiveQuestion { id, .. } | .LiveOpening { id, .. } | .LiveReady { id, .. } => id,
-        .LiveUsage { id, .. } | .LiveRefused { id, .. } | .LiveClosed { id, .. } => id,
+        .LiveUsage { id, .. } | .LiveSaid { id, .. } | .LiveRefused { id, .. } | .LiveClosed { id, .. } => id,
+        .LiveReply { id, .. } | .LiveFinished { id, .. } | .LivePlaying { id, .. } => id,
+        .LiveHeard { id, .. } | .LiveInterrupted { id, .. } => id,
     }
     if id != want { return .Err(BadLine { why: "the id is $id" }) }
     if entry is .Format { version, .. } && version != FORMAT_VERSION {
@@ -185,7 +240,13 @@ priv fn mark_of(entry: Entry) -> Mark {
         .LiveOpening { question, model, voice, .. } => .LiveOpening { question, model: model.clone(), voice: voice.clone() },
         .LiveReady { live, .. } => .LiveReady { live },
         .LiveUsage { live, tokens, .. } => .LiveUsage { live, tokens },
+        .LiveSaid { live, .. } => .LiveSaid { live },
         .LiveRefused { live, .. } => .LiveRefused { live },
+        .LiveReply { live, name, .. } => .LiveReply { live, name: name.clone() },
+        .LiveFinished { reply, ms, text, .. } => .LiveFinished { reply, ms, text: text.clone() },
+        .LivePlaying { reply, ms, .. } => .LivePlaying { reply, ms },
+        .LiveHeard { reply, ms, .. } => .LiveHeard { reply, ms },
+        .LiveInterrupted { reply, ms, .. } => .LiveInterrupted { reply, ms },
         .LiveClosed { live, how, .. } => .LiveClosed { live, how },
     }
 }

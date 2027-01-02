@@ -9,6 +9,11 @@ enum LiveStep {
     Hears { message: str },
     HangsUp { code: u64, reason: str },
     Breaks { why: str },
+    /// The host has played so much of this reply.
+    Plays { reply: str, ms: u64 },
+    /// The host has stopped the reply that it was first told to stop, after so much of it.
+    Stops { ms: u64 },
+    CantStop { why: str },
     TimeUp,
     TimerBreaks { why: str },
     Decide { decision: Decision },
@@ -52,6 +57,7 @@ const SETTINGS: str = r#"{"type":"session.update","session":{"type":"realtime","
 
 const OPENING: str = r#"{"kind":"live_opening","id":3,"model":"live","voice":"v"}"#
 const READY_LINE: str = r#"{"kind":"live_ready","id":4,"live":3}"#
+const BEGAN_LINE: str = r#"{"kind":"live_reply","id":5,"live":3,"name":"r"}"#
 const LIVE_QUESTION: str = r#"{"kind":"live_question","id":3,"model":"live","voice":"v"}"#
 const LIVE_YES: str = r#"{"kind":"policy_answer","id":4,"question":3,"how":"yes"}"#
 const LIVE_LIMITED: str = r#"{"kind":"policy_answer","id":4,"question":3,"how":"yes","tokens":80,"seconds":30}"#
@@ -67,6 +73,49 @@ fn used_event(live: u64) -> Event {
 fn closed_event(live: u64, how: LiveEnd, code: str, why: str, tokens: Option<Tokens>, exact: bool) -> Event {
     .LiveClosed { live, how, code: code.clone(), why: why.clone(), tokens, exact }
 }
+
+/// A reply of no sound: it began, was finished, and with that was heard, and it used 30 and 20 tokens.
+fn silent_events(live: u64, reply: str) -> Vec<Event> {
+    [
+        .LiveReplyBegan { live, reply: reply.clone() }, .LiveReplyFinished { live, reply: reply.clone(), how: .Whole, why: "", ms: 0, text: "" },
+        .LiveReplyHeard { live, reply: reply.clone(), ms: 0 }, used_event(live),
+    ]
+}
+
+/// What the log says of it, from entry `at` on.
+fn silent_lines(live: u64, reply: str, at: u64) -> Vec<str> {
+    [
+        "{\"kind\":\"live_reply\",\"id\":$at,\"live\":$live,\"name\":\"$reply\"}",
+        "{\"kind\":\"live_finished\",\"id\":${at + 1},\"reply\":$at,\"how\":\"whole\",\"ms\":0,\"text\":\"\"}",
+        "{\"kind\":\"live_heard\",\"id\":${at + 2},\"reply\":$at,\"ms\":0}",
+        "{\"kind\":\"live_usage\",\"id\":${at + 3},\"live\":$live,\"tokens\":{\"input\":30,\"output\":20},\"given\":{\"input_tokens\":30,\"output_tokens\":20}}",
+    ]
+}
+
+fn flat<T>(move parts: Vec<Vec<T>>) -> Vec<T> {
+    let all: Vec<T> = []
+    for part in move parts { all.append_move(part) }
+    all
+}
+
+fn began(name: str) -> LiveStep { .Hears { message: "{\"type\":\"response.created\",\"response\":{\"id\":\"$name\"}}" } }
+
+/// The reply ended in this way, and used 30 and 20 tokens.
+fn reply_done(name: str, status: str, reason: str) -> LiveStep {
+    .Hears { message: "{\"type\":\"response.done\",\"response\":{\"id\":\"$name\",\"status\":\"$status\",\"status_details\":{\"reason\":\"$reason\"},\"usage\":{\"input_tokens\":30,\"output_tokens\":20}}}" }
+}
+
+/// So much more sound of this item, and the words in it.
+fn sound(reply: str, item: str, ms: u64) -> LiveStep {
+    .Hears { message: "{\"type\":\"response.output_audio.delta\",\"response_id\":\"$reply\",\"item_id\":\"$item\",\"delta\":{\"audio_bytes\":${ms * 48}}}" }
+}
+
+fn words(reply: str, item: str, text: str) -> LiveStep {
+    .Hears { message: "{\"type\":\"response.output_audio_transcript.delta\",\"response_id\":\"$reply\",\"item_id\":\"$item\",\"delta\":\"$text\"}" }
+}
+
+const PERSON: LiveStep = .Hears { message: r#"{"type":"input_audio_buffer.speech_started","item_id":"p"}"# }
+const INTERRUPT: LiveStep = .Give { input: .Interrupt }
 
 const ZERO: Option<Tokens> = .Some(Tokens { input: 0, output: 0 })
 const FIFTY: Option<Tokens> = .Some(Tokens { input: 30, output: 20 })
@@ -86,28 +135,25 @@ fn live_cases() -> Vec<LiveCase> {
             policy: true, decisions: [limits.clone()],
             steps: [OPEN_SESSION, READY, BEGUN, OVER, .TimeUp],
             does: ["ask 3", "timer 30", "connect", "close"],
-            events: [.LiveReady { live: 5 }, used_event(5), closed_event(5, .Limit, "", LIVE_TIME_UP, FIFTY, true)],
-            log: [
-                LIVE_QUESTION, LIVE_LIMITED, ALLOWED_OPENING, r#"{"kind":"live_ready","id":6,"live":5}"#,
-                r#"{"kind":"live_usage","id":7,"live":5,"tokens":{"input":30,"output":20},"given":{"input_tokens":30,"output_tokens":20}}"#,
-                "{\"kind\":\"live_closed\",\"id\":8,\"live\":5,\"how\":\"limit\",\"why\":\"$LIVE_TIME_UP\",\"tokens\":{\"input\":30,\"output\":20},\"exact\":true}",
-            ],
+            events: flat([[.LiveReady { live: 5 }], silent_events(5, "r"), [closed_event(5, .Limit, "", LIVE_TIME_UP, FIFTY, true)]]),
+            log: flat([
+                [LIVE_QUESTION, LIVE_LIMITED, ALLOWED_OPENING, r#"{"kind":"live_ready","id":6,"live":5}"#], silent_lines(5, "r", 7),
+                ["{\"kind\":\"live_closed\",\"id\":11,\"live\":5,\"how\":\"limit\",\"why\":\"$LIVE_TIME_UP\",\"tokens\":{\"input\":30,\"output\":20},\"exact\":true}"],
+            ]),
         },
         LiveCase {
             name: "the limit in tokens covers all replies of the session together",
             policy: true, decisions: [limits.clone()],
             steps: [OPEN_SESSION, READY, BEGUN, OVER, BEGUN, OVER, BEGUN],
             does: ["ask 3", "timer 30", "connect", "close"],
-            events: [
-                .LiveReady { live: 5 }, used_event(5), used_event(5),
-                closed_event(5, .Limit, "", "the session used 100 tokens, and the policy's limit is 80", .Some(Tokens { input: 60, output: 40 }), true),
-            ],
-            log: [
-                LIVE_QUESTION, LIVE_LIMITED, ALLOWED_OPENING, r#"{"kind":"live_ready","id":6,"live":5}"#,
-                r#"{"kind":"live_usage","id":7,"live":5,"tokens":{"input":30,"output":20},"given":{"input_tokens":30,"output_tokens":20}}"#,
-                r#"{"kind":"live_usage","id":8,"live":5,"tokens":{"input":30,"output":20},"given":{"input_tokens":30,"output_tokens":20}}"#,
-                r#"{"kind":"live_closed","id":9,"live":5,"how":"limit","why":"the session used 100 tokens, and the policy's limit is 80","tokens":{"input":60,"output":40},"exact":true}"#,
-            ],
+            events: flat([
+                [.LiveReady { live: 5 }], silent_events(5, "r"), silent_events(5, "r"),
+                [closed_event(5, .Limit, "", "the session used 100 tokens, and the policy's limit is 80", .Some(Tokens { input: 60, output: 40 }), true)],
+            ]),
+            log: flat([
+                [LIVE_QUESTION, LIVE_LIMITED, ALLOWED_OPENING, r#"{"kind":"live_ready","id":6,"live":5}"#], silent_lines(5, "r", 7), silent_lines(5, "r", 11),
+                [r#"{"kind":"live_closed","id":15,"live":5,"how":"limit","why":"the session used 100 tokens, and the policy's limit is 80","tokens":{"input":60,"output":40},"exact":true}"#],
+            ]),
         },
         LiveCase {
             name: "a limit of no tokens or no seconds is reached before anything opens",
@@ -196,29 +242,41 @@ fn live_cases() -> Vec<LiveCase> {
         },
         LiveCase {
             name: "a stop closes the connection before what was heard is saved, and a reply under way has unknown usage",
-            steps: [OPEN_SESSION, READY, BEGUN, OVER, .Hold, BEGUN, OVER, BEGUN, STOP, OVER, .GoOn],
+            steps: [OPEN_SESSION, READY, BEGUN, OVER, .Hold, began("s"), reply_done("s", "completed", ""), began("t"), STOP, reply_done("t", "completed", ""), .GoOn],
             does: ["connect", "close"],
-            events: [
-                .LiveReady { live: 3 }, used_event(3), used_event(3),
-                closed_event(3, .Stopped, "", "", .Some(Tokens { input: 60, output: 40 }), false),
-            ],
-            log: [
-                OPENING, READY_LINE, USED_LINE,
-                r#"{"kind":"live_usage","id":6,"live":3,"tokens":{"input":30,"output":20},"given":{"input_tokens":30,"output_tokens":20}}"#,
-                r#"{"kind":"live_closed","id":7,"live":3,"how":"stopped","tokens":{"input":60,"output":40},"exact":false}"#,
-            ],
+            events: flat([
+                [.LiveReady { live: 3 }], silent_events(3, "r"), silent_events(3, "s"),
+                [
+                    .LiveReplyBegan { live: 3, reply: "t" },
+                    .LiveReplyInterrupted { live: 3, reply: "t", by: .App, ms: 0, exact: false, approximate_text: .Some("") },
+                    closed_event(3, .Stopped, "", "", .Some(Tokens { input: 60, output: 40 }), false),
+                ],
+            ]),
+            log: flat([
+                [OPENING, READY_LINE], silent_lines(3, "r", 5), silent_lines(3, "s", 9),
+                [
+                    r#"{"kind":"live_reply","id":13,"live":3,"name":"t"}"#,
+                    r#"{"kind":"live_interrupted","id":14,"reply":13,"by":"app","ms":0,"exact":false,"approximate_text":""}"#,
+                    r#"{"kind":"live_closed","id":15,"live":3,"how":"stopped","tokens":{"input":60,"output":40},"exact":false}"#,
+                ],
+            ]),
         },
         LiveCase {
-            name: "a reply without a usage report is unknown, never zero, and usage in time is not tokens",
+            name: "what a person said is logged, a reply without a usage report is unknown, never zero, and usage in time is not tokens",
             steps: [OPEN_SESSION, READY, BEGUN, .Hears { message: r#"{"type":"response.done","response":{"id":"r","status":"completed"}}"# }, SPOKEN, STOP],
             does: ["connect", "close"],
-            events: [.LiveReady { live: 3 }, .LiveUsage { live: 3, usage: .None },
+            events: [
+                .LiveReady { live: 3 }, .LiveReplyBegan { live: 3, reply: "r" },
+                .LiveReplyFinished { live: 3, reply: "r", how: .Whole, why: "", ms: 0, text: "" }, .LiveReplyHeard { live: 3, reply: "r", ms: 0 },
+                .LiveUsage { live: 3, usage: .None }, .LivePersonSaid { live: 3, text: "Hi" },
                 .LiveUsage { live: 3, usage: .Some(LiveUsage { amount: .Time { ms: 1500 }, given: r#"{"type":"duration","seconds":1.5}"# }) },
                 closed_event(3, .Stopped, "", "", .None, false)],
             log: [
-                OPENING, READY_LINE, r#"{"kind":"live_usage","id":5,"live":3,"tokens":null,"given":null}"#,
-                r#"{"kind":"live_usage","id":6,"live":3,"tokens":null,"ms":1500,"given":{"type":"duration","seconds":1.5}}"#,
-                r#"{"kind":"live_closed","id":7,"live":3,"how":"stopped","tokens":null,"exact":false}"#,
+                OPENING, READY_LINE, BEGAN_LINE, r#"{"kind":"live_finished","id":6,"reply":5,"how":"whole","ms":0,"text":""}"#,
+                r#"{"kind":"live_heard","id":7,"reply":5,"ms":0}"#, r#"{"kind":"live_usage","id":8,"live":3,"tokens":null,"given":null}"#,
+                r#"{"kind":"live_said","id":9,"live":3,"text":"Hi"}"#,
+                r#"{"kind":"live_usage","id":10,"live":3,"tokens":null,"ms":1500,"given":{"type":"duration","seconds":1.5}}"#,
+                r#"{"kind":"live_closed","id":11,"live":3,"how":"stopped","tokens":null,"exact":false}"#,
             ],
         },
         LiveCase {
@@ -235,8 +293,18 @@ fn live_cases() -> Vec<LiveCase> {
                 .Hears { message: r#"{"type":"response.done","response":{"id":"r","status":"failed","status_details":{"error":{"code":"c","message":"No room."}},"usage":{"input_tokens":30,"output_tokens":20}}}"# },
             ],
             does: ["connect", "close"],
-            events: [.LiveReady { live: 3 }, used_event(3), closed_event(3, .Failed, "c", "No room.", FIFTY, true)],
-            log: [OPENING, READY_LINE, USED_LINE, r#"{"kind":"live_closed","id":6,"live":3,"how":"failed","code":"c","why":"No room.","tokens":{"input":30,"output":20},"exact":true}"#],
+            events: [
+                .LiveReady { live: 3 }, .LiveReplyBegan { live: 3, reply: "r" },
+                .LiveReplyFinished { live: 3, reply: "r", how: .Failed, why: "No room.", ms: 0, text: "" }, used_event(3),
+                .LiveReplyInterrupted { live: 3, reply: "r", by: .Failed, ms: 0, exact: false, approximate_text: .Some("") },
+                closed_event(3, .Failed, "c", "No room.", FIFTY, true),
+            ],
+            log: [
+                OPENING, READY_LINE, BEGAN_LINE, r#"{"kind":"live_finished","id":6,"reply":5,"how":"failed","why":"No room.","ms":0,"text":""}"#,
+                USED_LINE.replace("\"id\":5", "\"id\":7"),
+                r#"{"kind":"live_interrupted","id":8,"reply":5,"by":"failed","ms":0,"exact":false,"approximate_text":""}"#,
+                r#"{"kind":"live_closed","id":9,"live":3,"how":"failed","code":"c","why":"No room.","tokens":{"input":30,"output":20},"exact":true}"#,
+            ],
         },
         LiveCase {
             name: "a refusal as busy closes the session if the service has no request of ours",
@@ -245,13 +313,17 @@ fn live_cases() -> Vec<LiveCase> {
             does: ["connect", "close", "connect", "close"],
             events: [
                 .LiveReady { live: 3 }, closed_event(3, .Failed, "conversation_already_has_active_response", "Wait.", ZERO, true),
-                .LiveReady { live: 6 }, closed_event(6, .Failed, "conversation_already_has_active_response", "Wait.", .None, false),
+                .LiveReady { live: 6 }, .LiveReplyBegan { live: 6, reply: "r" },
+                .LiveReplyInterrupted { live: 6, reply: "r", by: .Failed, ms: 0, exact: false, approximate_text: .Some("") },
+                closed_event(6, .Failed, "conversation_already_has_active_response", "Wait.", .None, false),
             ],
             log: [
                 OPENING, READY_LINE,
                 r#"{"kind":"live_closed","id":5,"live":3,"how":"failed","code":"conversation_already_has_active_response","why":"Wait.","tokens":{"input":0,"output":0},"exact":true}"#,
                 r#"{"kind":"live_opening","id":6,"model":"live","voice":"v"}"#, r#"{"kind":"live_ready","id":7,"live":6}"#,
-                r#"{"kind":"live_closed","id":8,"live":6,"how":"failed","code":"conversation_already_has_active_response","why":"Wait.","tokens":null,"exact":false}"#,
+                r#"{"kind":"live_reply","id":8,"live":6,"name":"r"}"#,
+                r#"{"kind":"live_interrupted","id":9,"reply":8,"by":"failed","ms":0,"exact":false,"approximate_text":""}"#,
+                r#"{"kind":"live_closed","id":10,"live":6,"how":"failed","code":"conversation_already_has_active_response","why":"Wait.","tokens":null,"exact":false}"#,
             ],
         },
         LiveCase {
@@ -269,8 +341,15 @@ fn live_cases() -> Vec<LiveCase> {
             name: "a lost connection closes the session, and what was under way is unknown",
             steps: [OPEN_SESSION, READY, BEGUN, .HangsUp { code: 1006, reason: "" }, OVER],
             does: ["connect"],
-            events: [.LiveReady { live: 3 }, closed_event(3, .Lost, "1006", "the connection closed with code 1006", .None, false)],
-            log: [OPENING, READY_LINE, r#"{"kind":"live_closed","id":5,"live":3,"how":"lost","code":"1006","why":"the connection closed with code 1006","tokens":null,"exact":false}"#],
+            events: [
+                .LiveReady { live: 3 }, .LiveReplyBegan { live: 3, reply: "r" },
+                .LiveReplyInterrupted { live: 3, reply: "r", by: .Lost, ms: 0, exact: false, approximate_text: .Some("") },
+                closed_event(3, .Lost, "1006", "the connection closed with code 1006", .None, false),
+            ],
+            log: [
+                OPENING, READY_LINE, BEGAN_LINE, r#"{"kind":"live_interrupted","id":6,"reply":5,"by":"lost","ms":0,"exact":false,"approximate_text":""}"#,
+                r#"{"kind":"live_closed","id":7,"live":3,"how":"lost","code":"1006","why":"the connection closed with code 1006","tokens":null,"exact":false}"#,
+            ],
         },
         LiveCase {
             name: "a connection that can't be made closes the session",
@@ -291,19 +370,17 @@ fn live_cases() -> Vec<LiveCase> {
         },
         LiveCase {
             name: "a request for a reply waits for the one under way, also if the service says so first",
+            // The third to end is one that the core never heard begin: only its usage counts.
             steps: [OPEN_SESSION, ASK, READY, ASK, ASK, BUSY, BEGUN, OVER, BEGUN, ASK, NAMED_BUSY, OVER, BUSY, OVER, BEGUN, OVER, STOP],
             does: ["connect", "reply", "reply", "reply", "reply", "close"],
-            events: [
-                .Refused { why: .NoLive }, .LiveReady { live: 3 }, used_event(3), used_event(3), used_event(3), used_event(3),
-                closed_event(3, .Stopped, "", "", .Some(Tokens { input: 120, output: 80 }), true),
-            ],
-            log: [
-                OPENING, READY_LINE, USED_LINE,
-                r#"{"kind":"live_usage","id":6,"live":3,"tokens":{"input":30,"output":20},"given":{"input_tokens":30,"output_tokens":20}}"#,
-                r#"{"kind":"live_usage","id":7,"live":3,"tokens":{"input":30,"output":20},"given":{"input_tokens":30,"output_tokens":20}}"#,
-                r#"{"kind":"live_usage","id":8,"live":3,"tokens":{"input":30,"output":20},"given":{"input_tokens":30,"output_tokens":20}}"#,
-                r#"{"kind":"live_closed","id":9,"live":3,"how":"stopped","tokens":{"input":120,"output":80},"exact":true}"#,
-            ],
+            events: flat([
+                [.Refused { why: .NoLive }, .LiveReady { live: 3 }], silent_events(3, "r"), silent_events(3, "r"), [used_event(3)],
+                silent_events(3, "r"), [closed_event(3, .Stopped, "", "", .Some(Tokens { input: 120, output: 80 }), true)],
+            ]),
+            log: flat([
+                [OPENING, READY_LINE], silent_lines(3, "r", 5), silent_lines(3, "r", 9), [USED_LINE.replace("\"id\":5", "\"id\":13")], silent_lines(3, "r", 14),
+                [r#"{"kind":"live_closed","id":18,"live":3,"how":"stopped","tokens":{"input":120,"output":80},"exact":true}"#],
+            ]),
         },
         LiveCase {
             name: "a request for a reply that is refused for another reason is logged and dropped",
@@ -344,16 +421,228 @@ fn live_cases() -> Vec<LiveCase> {
         },
         LiveCase {
             name: "usage that can't be saved is told and closes the session, whose end comes before the next message",
-            steps: [OPEN_SESSION, READY, BEGUN, .FailAfter { n: 0 }, OVER, .Give { input: .Message { text: "Hello" } }],
+            steps: [OPEN_SESSION, READY, BEGUN, .FailAfter { n: 2 }, OVER, .Give { input: .Message { text: "Hello" } }],
+            does: ["connect", "close"],
+            events: flat([
+                [.LiveReady { live: 3 }], silent_events(3, "r"),
+                [
+                    closed_event(3, .Failed, "", "disk full", FIFTY, true), .MessageSaved { entry: 9 },
+                    .TurnEnded { turn: 9, how: .Unknown, why: "offline" },
+                ],
+            ]),
+            log: [
+                OPENING, READY_LINE, BEGAN_LINE, r#"{"kind":"live_finished","id":6,"reply":5,"how":"whole","ms":0,"text":""}"#,
+                r#"{"kind":"live_heard","id":7,"reply":5,"ms":0}"#, r#"{"kind":"live_closed","id":8,"live":3,"how":"failed","why":"disk full","tokens":{"input":30,"output":20},"exact":true}"#,
+                r#"{"kind":"message","id":9,"text":"Hello"}"#, r#"{"kind":"model_call","id":10,"turn":9,"model":"m"}"#,
+                r#"{"kind":"turn_ended","id":11,"turn":9,"how":"unknown","why":"offline"}"#,
+            ],
+        },
+        LiveCase {
+            name: "a reply that is heard to its end: it began, was finished, was played for a while and was heard",
+            steps: [
+                OPEN_SESSION, READY, BEGUN, sound("r", "i", 4000), words("r", "i", "One two "), .Plays { reply: "r", ms: 3000 },
+                sound("r", "i", 8000), words("r", "i", "three."), OVER, .Plays { reply: "r", ms: 5000 }, .Plays { reply: "r", ms: 9000 },
+                .Plays { reply: "r", ms: 10000 }, .Plays { reply: "r", ms: 12000 }, .Plays { reply: "r", ms: 12000 }, PERSON, INTERRUPT, STOP,
+            ],
             does: ["connect", "close"],
             events: [
-                .LiveReady { live: 3 }, used_event(3), closed_event(3, .Failed, "", "disk full", FIFTY, true), .MessageSaved { entry: 6 },
-                .TurnEnded { turn: 6, how: .Unknown, why: "offline" },
+                .LiveReady { live: 3 }, .LiveReplyBegan { live: 3, reply: "r" },
+                .LiveReplyFinished { live: 3, reply: "r", how: .Whole, why: "", ms: 12000, text: "One two three." }, used_event(3),
+                .LiveReplyPlaying { live: 3, reply: "r", ms: 5000 }, .LiveReplyPlaying { live: 3, reply: "r", ms: 10000 },
+                .LiveReplyHeard { live: 3, reply: "r", ms: 12000 }, closed_event(3, .Stopped, "", "", FIFTY, true),
             ],
             log: [
-                OPENING, READY_LINE, r#"{"kind":"live_closed","id":5,"live":3,"how":"failed","why":"disk full","tokens":{"input":30,"output":20},"exact":true}"#,
-                r#"{"kind":"message","id":6,"text":"Hello"}"#, r#"{"kind":"model_call","id":7,"turn":6,"model":"m"}"#,
-                r#"{"kind":"turn_ended","id":8,"turn":6,"how":"unknown","why":"offline"}"#,
+                OPENING, READY_LINE, BEGAN_LINE, r#"{"kind":"live_finished","id":6,"reply":5,"how":"whole","ms":12000,"text":"One two three."}"#,
+                USED_LINE.replace("\"id\":5", "\"id\":7"), r#"{"kind":"live_playing","id":8,"reply":5,"ms":5000}"#,
+                r#"{"kind":"live_playing","id":9,"reply":5,"ms":10000}"#, r#"{"kind":"live_heard","id":10,"reply":5,"ms":12000}"#,
+                r#"{"kind":"live_closed","id":11,"live":3,"how":"stopped","tokens":{"input":30,"output":20},"exact":true}"#,
+            ],
+        },
+        LiveCase {
+            name: "a person interrupts before the reply is finished, and the sound stops before anything is saved",
+            // Of the second item nothing was heard. What was heard of the first ends after a whole word.
+            steps: [
+                OPEN_SESSION, READY, .Hold, BEGUN, sound("r", "i", 2000), words("r", "i", "One two three four"), sound("r", "j", 1000),
+                words("r", "j", " five"), .Plays { reply: "r", ms: 900 }, PERSON, PERSON, .Stops { ms: 1000 }, reply_done("r", "cancelled", "turn_detected"), .GoOn, STOP,
+            ],
+            does: ["connect", "stop r", "shorten i to 1000", "shorten j to 0", "close"],
+            events: [
+                .LiveReady { live: 3 }, .LiveReplyBegan { live: 3, reply: "r" },
+                .LiveReplyInterrupted { live: 3, reply: "r", by: .Person, ms: 1000, exact: true, approximate_text: .Some("One two") },
+                .LiveReplyFinished { live: 3, reply: "r", how: .Person, why: "", ms: 3000, text: "One two three four five" }, used_event(3),
+                closed_event(3, .Stopped, "", "", FIFTY, true),
+            ],
+            log: [
+                OPENING, READY_LINE, BEGAN_LINE, r#"{"kind":"live_interrupted","id":6,"reply":5,"by":"person","ms":1000,"exact":true,"approximate_text":"One two"}"#,
+                r#"{"kind":"live_finished","id":7,"reply":5,"how":"person","ms":3000,"text":"One two three four five"}"#,
+                USED_LINE.replace("\"id\":5", "\"id\":8"),
+                r#"{"kind":"live_closed","id":9,"live":3,"how":"stopped","tokens":{"input":30,"output":20},"exact":true}"#,
+            ],
+        },
+        LiveCase {
+            name: "a person interrupts after the reply is finished, and the host can't say how much was heard",
+            steps: [
+                OPEN_SESSION, READY, BEGUN, sound("r", "i", 2000), words("r", "i", "One two"), OVER, .Plays { reply: "r", ms: 1000 }, PERSON,
+                .CantStop { why: "no device" }, STOP,
+            ],
+            does: ["connect", "stop r", "shorten i to 1000", "close"],
+            events: [
+                .LiveReady { live: 3 }, .LiveReplyBegan { live: 3, reply: "r" },
+                .LiveReplyFinished { live: 3, reply: "r", how: .Whole, why: "", ms: 2000, text: "One two" }, used_event(3),
+                .LiveReplyInterrupted { live: 3, reply: "r", by: .Person, ms: 1000, exact: false, approximate_text: .Some("One") },
+                closed_event(3, .Stopped, "", "", FIFTY, true),
+            ],
+            log: [
+                OPENING, READY_LINE, BEGAN_LINE, r#"{"kind":"live_finished","id":6,"reply":5,"how":"whole","ms":2000,"text":"One two"}"#,
+                USED_LINE.replace("\"id\":5", "\"id\":7"),
+                r#"{"kind":"live_interrupted","id":8,"reply":5,"by":"person","ms":1000,"exact":false,"approximate_text":"One"}"#,
+                r#"{"kind":"live_closed","id":9,"live":3,"how":"stopped","tokens":{"input":30,"output":20},"exact":true}"#,
+            ],
+        },
+        LiveCase {
+            name: "the app interrupts before the reply is finished, and the reply it still waited for is not asked for",
+            steps: [
+                OPEN_SESSION, INTERRUPT, READY, BEGUN, sound("r", "i", 2000), words("r", "i", "One two"), ASK, INTERRUPT, INTERRUPT,
+                .Stops { ms: 1000 }, NOTHING_TO_CANCEL, sound("r", "i", 500), sound("r", "j", 1000), reply_done("r", "cancelled", "client_cancelled"), STOP,
+            ],
+            does: ["connect", "stop r", "cancel r", "cancel r", "shorten i to 1000", "shorten i to 1000", "shorten j to 0", "close"],
+            events: [
+                .Refused { why: .NoLive }, .LiveReady { live: 3 }, .LiveReplyBegan { live: 3, reply: "r" },
+                .LiveReplyInterrupted { live: 3, reply: "r", by: .App, ms: 1000, exact: true, approximate_text: .Some("One") },
+                .LiveReplyFinished { live: 3, reply: "r", how: .App, why: "", ms: 3500, text: "One two" }, used_event(3),
+                closed_event(3, .Stopped, "", "", FIFTY, true),
+            ],
+            log: [
+                OPENING, READY_LINE, BEGAN_LINE, r#"{"kind":"live_interrupted","id":6,"reply":5,"by":"app","ms":1000,"exact":true,"approximate_text":"One"}"#,
+                r#"{"kind":"live_finished","id":7,"reply":5,"how":"app","ms":3500,"text":"One two"}"#, USED_LINE.replace("\"id\":5", "\"id\":8"),
+                r#"{"kind":"live_closed","id":9,"live":3,"how":"stopped","tokens":{"input":30,"output":20},"exact":true}"#,
+            ],
+        },
+        LiveCase {
+            name: "the app interrupts before the service begins what it asked for, and sound that was on its way is cut too",
+            // The sound of "s" was heard to where it was, and then grows. The last request is refused because of a reply
+            // that the core never heard begin, and is not made again.
+            steps: [
+                OPEN_SESSION, READY, ASK, INTERRUPT, BEGUN, .Stops { ms: 0 }, sound("r", "i", 1000), reply_done("r", "cancelled", "client_cancelled"),
+                ASK, began("s"), sound("s", "k", 1000), ASK, INTERRUPT, .Stops { ms: 1000 }, sound("s", "k", 500), reply_done("s", "cancelled", "client_cancelled"),
+                ASK, INTERRUPT, NAMED_BUSY, reply_done("x", "completed", ""), STOP,
+            ],
+            does: ["connect", "reply", "stop r", "cancel r", "shorten i to 0", "reply", "stop s", "cancel s", "shorten k to 1000", "reply", "close"],
+            events: [
+                .LiveReady { live: 3 }, .LiveReplyBegan { live: 3, reply: "r" },
+                .LiveReplyInterrupted { live: 3, reply: "r", by: .App, ms: 0, exact: true, approximate_text: .Some("") },
+                .LiveReplyFinished { live: 3, reply: "r", how: .App, why: "", ms: 1000, text: "" }, used_event(3),
+                .LiveReplyBegan { live: 3, reply: "s" },
+                .LiveReplyInterrupted { live: 3, reply: "s", by: .App, ms: 1000, exact: true, approximate_text: .Some("") },
+                .LiveReplyFinished { live: 3, reply: "s", how: .App, why: "", ms: 1500, text: "" }, used_event(3), used_event(3),
+                closed_event(3, .Stopped, "", "", .Some(Tokens { input: 90, output: 60 }), true),
+            ],
+            log: [
+                OPENING, READY_LINE, BEGAN_LINE, r#"{"kind":"live_interrupted","id":6,"reply":5,"by":"app","ms":0,"exact":true,"approximate_text":""}"#,
+                r#"{"kind":"live_finished","id":7,"reply":5,"how":"app","ms":1000,"text":""}"#, USED_LINE.replace("\"id\":5", "\"id\":8"),
+                r#"{"kind":"live_reply","id":9,"live":3,"name":"s"}"#,
+                r#"{"kind":"live_interrupted","id":10,"reply":9,"by":"app","ms":1000,"exact":true,"approximate_text":""}"#,
+                r#"{"kind":"live_finished","id":11,"reply":9,"how":"app","ms":1500,"text":""}"#, USED_LINE.replace("\"id\":5", "\"id\":12"),
+                USED_LINE.replace("\"id\":5", "\"id\":13"),
+                r#"{"kind":"live_closed","id":14,"live":3,"how":"stopped","tokens":{"input":90,"output":60},"exact":true}"#,
+            ],
+        },
+        LiveCase {
+            name: "the app interrupts after the reply is finished, and the connection is lost before the host has answered",
+            steps: [
+                OPEN_SESSION, READY, BEGUN, sound("r", "i", 2000), words("r", "i", "One two"), OVER, .Plays { reply: "r", ms: 1000 }, INTERRUPT,
+                .HangsUp { code: 1006, reason: "" }, .Stops { ms: 1200 },
+            ],
+            does: ["connect", "stop r"],
+            events: [
+                .LiveReady { live: 3 }, .LiveReplyBegan { live: 3, reply: "r" },
+                .LiveReplyFinished { live: 3, reply: "r", how: .Whole, why: "", ms: 2000, text: "One two" }, used_event(3),
+                .LiveReplyInterrupted { live: 3, reply: "r", by: .App, ms: 1000, exact: false, approximate_text: .Some("One") },
+                closed_event(3, .Lost, "1006", "the connection closed with code 1006", FIFTY, false),
+            ],
+            log: [
+                OPENING, READY_LINE, BEGAN_LINE, r#"{"kind":"live_finished","id":6,"reply":5,"how":"whole","ms":2000,"text":"One two"}"#,
+                USED_LINE.replace("\"id\":5", "\"id\":7"),
+                r#"{"kind":"live_interrupted","id":8,"reply":5,"by":"app","ms":1000,"exact":false,"approximate_text":"One"}"#,
+                r#"{"kind":"live_closed","id":9,"live":3,"how":"lost","code":"1006","why":"the connection closed with code 1006","tokens":{"input":30,"output":20},"exact":false}"#,
+            ],
+        },
+        LiveCase {
+            name: "sound that runs out just before it is stopped was heard, and is not interrupted",
+            steps: [OPEN_SESSION, READY, BEGUN, sound("r", "i", 2000), OVER, PERSON, .Stops { ms: 2000 }, STOP],
+            does: ["connect", "stop r", "close"],
+            events: [
+                .LiveReady { live: 3 }, .LiveReplyBegan { live: 3, reply: "r" },
+                .LiveReplyFinished { live: 3, reply: "r", how: .Whole, why: "", ms: 2000, text: "" }, used_event(3),
+                .LiveReplyHeard { live: 3, reply: "r", ms: 2000 }, closed_event(3, .Stopped, "", "", FIFTY, true),
+            ],
+            log: [
+                OPENING, READY_LINE, BEGAN_LINE, r#"{"kind":"live_finished","id":6,"reply":5,"how":"whole","ms":2000,"text":""}"#,
+                USED_LINE.replace("\"id\":5", "\"id\":7"), r#"{"kind":"live_heard","id":8,"reply":5,"ms":2000}"#,
+                r#"{"kind":"live_closed","id":9,"live":3,"how":"stopped","tokens":{"input":30,"output":20},"exact":true}"#,
+            ],
+        },
+        LiveCase {
+            name: "damaged messages and impossible reports of the host while a reply plays change nothing that is known",
+            // The host tells of a reply that there is not, of more than there is, and of less than before.
+            steps: [
+                OPEN_SESSION, READY, BEGUN, sound("r", "i", 2000), .Hears { message: "{" },
+                .Plays { reply: "x", ms: 9000 }, .Stops { ms: 5 }, .Plays { reply: "r", ms: 18446744073709551615 }, .Plays { reply: "r", ms: 1 },
+                .Hears { message: r#"{"type":"response.done","response":{"id":"r","status":7,"usage":"lots"}}"# },
+            ],
+            does: ["connect", "close"],
+            events: [
+                .LiveReady { live: 3 }, .LiveReplyBegan { live: 3, reply: "r" },
+                .LiveUnreadable { live: 3, why: "the service sent what can't be read: expected str at byte 1 of {" },
+                .LiveReplyFinished { live: 3, reply: "r", how: .Failed, why: "the service did not say how the reply ended", ms: 2000, text: "" },
+                .LiveUsage { live: 3, usage: .None },
+                .LiveReplyInterrupted { live: 3, reply: "r", by: .Failed, ms: 2000, exact: false, approximate_text: .Some("") },
+                closed_event(3, .Failed, "", "the service did not say how the reply ended", .None, false),
+            ],
+            log: [
+                OPENING, READY_LINE, BEGAN_LINE,
+                r#"{"kind":"live_finished","id":6,"reply":5,"how":"failed","why":"the service did not say how the reply ended","ms":2000,"text":""}"#,
+                r#"{"kind":"live_usage","id":7,"live":3,"tokens":null,"given":null}"#,
+                r#"{"kind":"live_interrupted","id":8,"reply":5,"by":"failed","ms":2000,"exact":false,"approximate_text":""}"#,
+                r#"{"kind":"live_closed","id":9,"live":3,"how":"failed","why":"the service did not say how the reply ended","tokens":null,"exact":false}"#,
+            ],
+        },
+        LiveCase {
+            name: "while the store is behind, a reply gets one note of how much was heard, and it can be interrupted",
+            steps: [
+                OPEN_SESSION, READY, .Hold, BEGUN, sound("r", "i", 20000), .Plays { reply: "r", ms: 5000 }, .Plays { reply: "r", ms: 11000 }, INTERRUPT,
+                .Stops { ms: 11000 }, .GoOn, STOP,
+            ],
+            does: ["connect", "stop r", "cancel r", "shorten i to 11000", "close"],
+            events: [
+                .LiveReady { live: 3 }, .LiveReplyBegan { live: 3, reply: "r" }, .LiveReplyPlaying { live: 3, reply: "r", ms: 11000 },
+                .LiveReplyInterrupted { live: 3, reply: "r", by: .App, ms: 11000, exact: true, approximate_text: .Some("") },
+                closed_event(3, .Stopped, "", "", .None, false),
+            ],
+            log: [
+                OPENING, READY_LINE, BEGAN_LINE, r#"{"kind":"live_playing","id":6,"reply":5,"ms":11000}"#,
+                r#"{"kind":"live_interrupted","id":7,"reply":5,"by":"app","ms":11000,"exact":true,"approximate_text":""}"#,
+                r#"{"kind":"live_closed","id":8,"live":3,"how":"stopped","tokens":null,"exact":false}"#,
+            ],
+        },
+        LiveCase {
+            name: "what can't be saved of a reply that the log has is told, and is saved before the next session",
+            steps: [
+                OPEN_SESSION, READY, BEGUN, sound("r", "i", 2000), words("r", "i", "One two"), .FailAfter { n: 0 }, OVER, OPEN_SESSION, STOP,
+            ],
+            does: ["connect", "close", "connect", "close"],
+            events: [
+                .LiveReady { live: 3 }, .LiveReplyBegan { live: 3, reply: "r" },
+                .LiveReplyFinished { live: 3, reply: "r", how: .Whole, why: "", ms: 2000, text: "One two" }, used_event(3),
+                .LiveReplyInterrupted { live: 3, reply: "r", by: .Failed, ms: 0, exact: false, approximate_text: .Some("") },
+                closed_event(3, .Failed, "", "disk full", FIFTY, true), closed_event(9, .Stopped, "", "", ZERO, true),
+            ],
+            log: [
+                OPENING, READY_LINE, BEGAN_LINE, r#"{"kind":"live_finished","id":6,"reply":5,"how":"whole","ms":2000,"text":"One two"}"#,
+                r#"{"kind":"live_interrupted","id":7,"reply":5,"by":"failed","ms":0,"exact":false,"approximate_text":""}"#,
+                r#"{"kind":"live_closed","id":8,"live":3,"how":"failed","why":"disk full","tokens":{"input":30,"output":20},"exact":true}"#,
+                r#"{"kind":"live_opening","id":9,"model":"live","voice":"v"}"#,
+                r#"{"kind":"live_closed","id":10,"live":9,"how":"stopped","tokens":{"input":0,"output":0},"exact":true}"#,
             ],
         },
         LiveCase {
@@ -392,7 +681,9 @@ struct LiveWorld {
     /// The connection is open.
     linked: bool = false,
     timer: Option<RequestId> = .None,
-    /// The name of the last request for a reply.
+    /// The requests to stop the sound that have no answer.
+    stops: Vec<RequestId> = [],
+    /// The name of the last request that has one.
     name: str = "",
     does: Vec<str> = [],
     events: Vec<Event> = [],
@@ -429,10 +720,24 @@ fn LiveWorld.give(mut w: LiveWorld, move input: Input) needs { std.test.Asserts 
             }
             .Ask { request: .SendLive { on, message }, .. } => {
                 assert w.linked && w.link == .Some(on)
+                let kind = quoted_after(message, "\"type\":\"")
+                if kind == "response.cancel" {
+                    w.does.push("cancel ${quoted_after(message, "\"response_id\":\"")}")
+                    continue
+                }
                 w.name = quoted_after(message, "\"event_id\":\"")
+                if kind == "conversation.item.truncate" {
+                    w.does.push("shorten ${quoted_after(message, "\"item_id\":\"")} to ${number_after(message, "\"audio_end_ms\":")}")
+                    continue
+                }
                 std.test.assert_eq("the request for a reply", message, "{\"type\":\"response.create\",\"event_id\":\"${w.name}\"}")
                 assert !w.name.is_empty()
                 w.does.push("reply")
+            }
+            .Ask { id, request: .StopSound { on, reply } } => {
+                assert w.linked && w.link == .Some(on)
+                w.stops.push(id)
+                w.does.push("stop $reply")
             }
             .Ask { request: .CloseLive { on }, .. } => {
                 assert w.linked && w.link == .Some(on)
@@ -503,6 +808,9 @@ fn LiveWorld.play(mut w: LiveWorld, step: LiveStep) needs { std.test.Asserts } {
             w.linked = false
             w.give(.Failed { id: link, why: why.clone() })
         }
+        .Plays { reply, ms } => w.give(.Played { id: link, reply: reply.clone(), ms }),
+        .Stops { ms } => w.give(.SoundStopped { id: w.stops.try_remove(0) ?? RequestId { run: 0, n: 0 }, ms }),
+        .CantStop { why } => w.give(.Failed { id: w.stops.try_remove(0) ?? RequestId { run: 0, n: 0 }, why: why.clone() }),
         .TimeUp => w.give(.TimeUp { id: timer }),
         .TimerBreaks { why } => w.give(.Failed { id: timer, why: why.clone() }),
         .Decide { decision } => w.give(.Decided { question: w.question, decision: decision.clone() }),
@@ -574,6 +882,29 @@ fn crashes() -> Vec<Crash> {
             events: [closed_event(3, .Unknown, "", REOPENED, FIFTY, false)],
             adds: ["{\"kind\":\"live_closed\",\"id\":7,\"live\":3,\"how\":\"unknown\",\"why\":\"$REOPENED\",\"tokens\":{\"input\":30,\"output\":20},\"exact\":false}"],
         },
+        Crash {
+            name: "a reply that was under way is interrupted where the log last heard of it, and its words are unknown",
+            log: [
+                OPENING, READY_LINE, BEGAN_LINE, r#"{"kind":"live_playing","id":6,"reply":5,"ms":5000}"#,
+            ],
+            events: [.LiveReplyInterrupted { live: 3, reply: "r", by: .Crash, ms: 5000, exact: false, approximate_text: .None }, closed_event(3, .Unknown, "", REOPENED, .None, false)],
+            adds: [
+                r#"{"kind":"live_interrupted","id":7,"reply":5,"by":"crash","ms":5000,"exact":false,"approximate_text":null}"#,
+                "{\"kind\":\"live_closed\",\"id\":8,\"live\":3,\"how\":\"unknown\",\"why\":\"$REOPENED\",\"tokens\":null,\"exact\":false}",
+            ],
+        },
+        Crash {
+            name: "a reply that was finished and not heard to its end is interrupted, and about its words the log knows",
+            log: [
+                OPENING, READY_LINE, BEGAN_LINE, r#"{"kind":"live_playing","id":6,"reply":5,"ms":5000}"#,
+                r#"{"kind":"live_finished","id":7,"reply":5,"how":"whole","ms":10000,"text":"One two"}"#,
+            ],
+            events: [.LiveReplyInterrupted { live: 3, reply: "r", by: .Crash, ms: 5000, exact: false, approximate_text: .Some("One") }, closed_event(3, .Unknown, "", REOPENED, .None, false)],
+            adds: [
+                r#"{"kind":"live_interrupted","id":8,"reply":5,"by":"crash","ms":5000,"exact":false,"approximate_text":"One"}"#,
+                "{\"kind\":\"live_closed\",\"id\":9,\"live\":3,\"how\":\"unknown\",\"why\":\"$REOPENED\",\"tokens\":null,\"exact\":false}",
+            ],
+        },
     ]
 }
 
@@ -625,6 +956,10 @@ test "live sessions, from every start of the log and with each answer failing" {
     }
 }
 
+const CLOSED_TOO_SOON: str = r#"{"kind":"live_closed","id":6,"live":3,"how":"stopped","tokens":null,"exact":false}"#
+const FINISHED_LINE: str = r#"{"kind":"live_finished","id":6,"reply":5,"how":"whole","ms":9,"text":""}"#
+const CUT_LINE: str = r#"{"kind":"live_interrupted","id":6,"reply":5,"by":"app","ms":5,"exact":true,"approximate_text":""}"#
+
 /// Entries that can't stand where they do, after the first two. The last one is refused.
 fn misplaced() -> Vec<Vec<str>> {
     [
@@ -633,7 +968,15 @@ fn misplaced() -> Vec<Vec<str>> {
         [OPENING, OPENING.replace("\"id\":3", "\"id\":4")],
         [OPENING, READY_LINE, READY_LINE.replace("\"id\":4", "\"id\":5")],
         [OPENING, READY_LINE.replace("\"live\":3", "\"live\":2")],
+        [OPENING, r#"{"kind":"live_said","id":4,"live":2,"text":"Hi"}"#],
         [OPENING, r#"{"kind":"live_closed","id":4,"live":3,"how":"refused","tokens":null,"exact":false}"#],
+        [OPENING, READY_LINE, BEGAN_LINE, CLOSED_TOO_SOON],
+        [OPENING, READY_LINE, BEGAN_LINE, r#"{"kind":"live_heard","id":6,"reply":5,"ms":0}"#],
+        [OPENING, READY_LINE, BEGAN_LINE, r#"{"kind":"live_playing","id":6,"reply":4,"ms":5}"#],
+        [OPENING, READY_LINE, BEGAN_LINE, r#"{"kind":"live_playing","id":6,"reply":5,"ms":5}"#, r#"{"kind":"live_playing","id":7,"reply":5,"ms":4}"#],
+        [OPENING, READY_LINE, BEGAN_LINE, FINISHED_LINE, FINISHED_LINE.replace("\"id\":6", "\"id\":7")],
+        [OPENING, READY_LINE, BEGAN_LINE, CUT_LINE, CUT_LINE.replace("\"id\":6", "\"id\":7")],
+        [OPENING, READY_LINE, BEGAN_LINE, CUT_LINE, r#"{"kind":"live_playing","id":7,"reply":5,"ms":9}"#],
         [LIVE_QUESTION, r#"{"kind":"live_opening","id":4,"question":3,"model":"live","voice":"v"}"#],
         [LIVE_QUESTION, r#"{"kind":"live_opening","id":4,"model":"live","voice":"v"}"#],
         [LIVE_QUESTION, LIVE_YES, ALLOWED_OPENING.replace("\"model\":\"live\"", "\"model\":\"dear\"")],
@@ -647,4 +990,210 @@ test "a live entry in the wrong place is refused" {
         w.play(.Give { input: .Open })
         std.test.assert_eq("$log", w.events, [.LogRefused { entry: log.len() + 2, why: "an entry of this kind can't be here" }])
     }
+}
+
+/// What an exploration of a live session has done so far, besides what the world shows.
+struct LiveRun {
+    /// How many of the service's messages came.
+    heard: u64 = 0,
+    /// So much of the reply with sound was played.
+    played: u64 = 0,
+    /// The actions that went beside the usual course, in order.
+    extras: Vec<u64> = [],
+    /// What happened since the core last had nothing to save. The log may still lack it.
+    since: Vec<u64> = [],
+}
+
+/// Checks what every log must say. `settled` once no session is open and nothing is to be saved. If a save has
+/// failed, the end of the session can count a report that the log lacks.
+fn check_live_log(store: Vec<str>, label: str, settled: bool, failed: bool) needs { std.test.Asserts } {
+    for at in 0..store.len() {
+        let line = store[at]
+        if is_kind(line, "live_reply") {
+            let key = "\"reply\":${at + 1},"
+            let about: Vec<str> = [other.clone() for other in store if other.contains(key)]
+            let ends = [other.clone() for other in about if is_kind(other, "live_heard") || is_kind(other, "live_interrupted")]
+            let finished = [other.clone() for other in about if is_kind(other, "live_finished")]
+            std.test.assert_eq("$label: entry ${at + 1} was heard or interrupted once", ends.len() == 1 || ends.is_empty() && !settled, true)
+            std.test.assert_eq("$label: entry ${at + 1} was finished once at most", finished.len() <= 1, true)
+            for end in ends {
+                let heard = std.num.parse_u64(number_after(end, "\"ms\":")) ?? 99999
+                // The reply "r" has 6000 ms of sound, and the other has none.
+                std.test.assert_eq("$label: no more was heard than there was", heard <= if line.contains("\"name\":\"r\"") { 6000 } else { 0 }, true)
+                if is_kind(end, "live_heard") { std.test.assert_eq("$label: what was heard was finished before", finished.len(), 1) }
+            }
+        }
+        if is_kind(line, "live_closed") {
+            let before = store.slice(0, at)
+            let live = number_after(line, "\"live\":")
+            let replies = [other.len() for other in before if is_kind(other, "live_reply") && number_after(other, "\"live\":") == live].len()
+            let reports = [other.len() for other in before if is_kind(other, "live_usage") && number_after(other, "\"live\":") == live && !other.contains("\"tokens\":null")].len()
+            if line.contains("\"exact\":true") && !failed {
+                std.test.assert_eq("$label: the use is known only if each reply has its report", reports, replies)
+            }
+            if replies > 0 {
+                std.test.assert_eq("$label: replies never use nothing", line.contains("\"tokens\":{\"input\":0"), false)
+            }
+        }
+    }
+    if settled {
+        let opens = [line.len() for line in store if is_kind(line, "live_opening")].len()
+        std.test.assert_eq("$label: each session has one end", [line.len() for line in store if is_kind(line, "live_closed")].len(), opens)
+    }
+}
+
+/// Lines of the log that tell of replies, and the events that do.
+fn reply_lines(store: Vec<str>) -> u64 {
+    let count = 0u64
+    for line in store {
+        for kind in ["live_reply", "live_finished", "live_playing", "live_heard", "live_interrupted"] { if is_kind(line, kind) { count = count + 1 } }
+    }
+    count
+}
+
+fn reply_events(events: Vec<Event>) -> u64 {
+    let count = 0u64
+    for event in events {
+        match event {
+            .LiveReplyBegan { .. } | .LiveReplyFinished { .. } | .LiveReplyPlaying { .. } | .LiveReplyHeard { .. } | .LiveReplyInterrupted { .. } => { count = count + 1 }
+            _ => {}
+        }
+    }
+    count
+}
+
+/// Replays a schedule on a fresh core, as `explore_schedule` does, from a session that is ready.
+/// 0 answers a request, and 1 fails a save. 2 crashes, and 3 crashes after writing a save.
+/// 4 is the service's next message, and 5 is the end of the reply "r" without a report of its usage.
+/// 6 plays most of the sound of "r" and 7 all of it. 8 is a person who begins to talk, and 9 is "stop now".
+/// 10 answers the oldest request to stop the sound, and 11 says that the host can't.
+/// 12 stops the session. 13 loses the connection. 14 is a damaged message.
+/// 1, 2, 3, 5, 8, 9, 11, 13, 14, and 12 before the service has said all, are extras: each comes once, and a run
+/// has at most `most`. With `two`, a second reply without sound begins after the first. At most three happenings
+/// wait for the store. "Model checking" in `docs/design.md` says what this leaves out.
+fn explore_live(trace: Vec<u64>, two: bool, most: u64, mut seen: Set<str>) -> u64 needs { std.test.Asserts } {
+    let label = "live schedule ${std.json.encode(trace)}"
+    let w = LiveWorld.new(1, false, 1000, [FORMAT, BRIEF], [])
+    for step in [LiveStep.Give { input: .Open }, OPEN_SESSION, READY] { w.play(step) }
+    w.held = true
+    let script: Vec<LiveStep> = [BEGUN, words("r", "i", "One two"), sound("r", "i", 6000), OVER]
+    if two { script.append_move([began("s"), reply_done("s", "completed", "")]) }
+    let run = LiveRun {}
+    let crashed = false
+    let failed = false
+    for action in trace {
+        let early = action == 12 && run.heard < script.len()
+        if early || !(action == 0 || action == 4 || action == 6 || action == 7 || action == 10 || action == 12) { run.extras.push(action) }
+        if action != 0 { run.since.push(action) }
+        let did = w.does.len()
+        let waits = w.asked.is_some()
+        match action {
+            0 => w.answer(),
+            1 => {
+                w.fail_after = .Some(0)
+                w.answer()
+                failed = true
+            }
+            2 | 3 => {
+                if action == 3 {
+                    let .Some(.Ask { request: .Save { line, .. }, .. }) = w.asked else { assert false; return 0 }
+                    w.store.push(line)
+                }
+                w = LiveWorld.new(2, false, 1000, w.store.clone(), [])
+                w.held = true
+                w.play(.Give { input: .Open })
+                crashed = true
+            }
+            4 => {
+                w.play(script[run.heard])
+                run.heard = run.heard + 1
+            }
+            5 => {
+                w.play(.Hears { message: r#"{"type":"response.done","response":{"id":"r","status":"completed"}}"# })
+                run.heard = run.heard + 1
+            }
+            6 | 7 => {
+                run.played = if action == 6 { 5000 } else { 6000 }
+                w.play(.Plays { reply: "r", ms: run.played })
+            }
+            8 | 9 => {
+                w.play(if action == 8 { PERSON } else { INTERRUPT })
+                // The host is told at once, also while a save is under way.
+                let silent = run.heard == 0 || run.played == 6000 && run.heard >= 4
+                let told = [i for i in did..w.does.len() if w.does[i].starts_with("stop ")].len()
+                if !silent && [one.len() for one in w.does if one == "stop r"].is_empty() {
+                    std.test.assert_eq("$label: the sound stops at once", told > 0, true)
+                }
+            }
+            10 => w.play(.Stops { ms: std.num.min(run.played + 500, 6000) }),
+            11 => w.play(.CantStop { why: "no device" }),
+            12 => w.play(STOP),
+            13 => w.play(.HangsUp { code: 1006, reason: "" }),
+            _ => w.play(.Hears { message: "{" }),
+        }
+        if action == 12 { std.test.assert_eq("$label: the connection closes at once", w.linked, false) }
+        if action != 0 && action != 1 && action != 3 && action != 2 { std.test.assert_eq("$label: a save under way goes on", waits && w.asked.is_none(), false) }
+        if w.asked.is_none() { run.since = [] }
+    }
+    if !failed && !crashed { std.test.assert_eq("$label: saved before told", reply_events(w.events) <= reply_lines(w.store), true) }
+    // After a crash or a lost connection, only the log and what is asked can matter.
+    let heard = if w.linked { "${run.heard} ${run.played} ${run.since}" } else { "${run.since}" }
+    let extras = run.extras.clone()
+    extras.sort()
+    if !seen.insert("$heard $extras ${w.stops} ${w.asked} ${w.linked}\n${w.does}\n${std.text.join(w.store, "\n")}") { return 0 }
+    check_live_log(w.store, label, false, failed)
+    let choices: Vec<u64> = []
+    if w.asked.is_some() { choices.push(0) }
+    // The store is at most three happenings behind.
+    let behind = run.since.len() >= 3
+    if w.linked && !behind {
+        if run.heard < script.len() { choices.push(4) } else { choices.push(12) }
+        // There is sound after the third message.
+        if run.heard >= 3 && run.played < 5000 { choices.push(6) }
+        if run.heard >= 3 && run.played < 6000 { choices.push(7) }
+        if !w.stops.is_empty() { choices.push(10) }
+    }
+    if choices.is_empty() {
+        // An end that could not be saved comes before the next session.
+        w.held = false
+        for step in [OPEN_SESSION, READY, STOP] { w.play(step) }
+        check_live_log(w.store, label, true, failed)
+        w.finish(label)
+        return 1
+    }
+    if run.extras.len() < most {
+        if w.asked is .Some(.Ask { request: .Save { .. }, .. }) {
+            choices.push(1)
+            if !crashed { choices.push(3) }
+        }
+        if !crashed { choices.push(2) }
+        if w.linked && !behind {
+            if run.heard == 3 { choices.push(5) }
+            choices.append_move([8, 9, 13, 14])
+            if !w.stops.is_empty() { choices.push(11) }
+            if run.heard < script.len() { choices.push(12) }
+        }
+    }
+    assert trace.len() < 60
+    let count = 0u64
+    for choice in choices {
+        if run.extras.contains(choice) { continue }
+        let next = trace.clone()
+        next.push(choice)
+        count = count + explore_live(next, two, most, mut seen)
+    }
+    count
+}
+
+// Two explorations, so that each has its own time limit and they can run side by side.
+@timeout(ms: 90000)
+test "all small orders of a live session with one reply, its playback, its saves and a crash" {
+    let count = explore_live([], false, 3, mut Set<str>.new())
+    std.test.assert_eq("enough complete schedules explored", count >= 5000, true)
+}
+
+@timeout(ms: 90000)
+test "all small orders of a live session in which a second reply begins while the first plays" {
+    let count = explore_live([], true, 2, mut Set<str>.new())
+    std.test.assert_eq("enough complete schedules explored", count >= 9000, true)
 }
