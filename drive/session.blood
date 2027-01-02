@@ -71,8 +71,8 @@ pub fn Session.step(mut s: Session, line: str) -> Done {
     if word == "open" {
         s.give(.Open, ".Give { input: .Open }", mut done)
     } else if word == "start" {
-        let row = ".Give { input: .Start { instructions: ${quoted(rest)} } }"
-        s.give(.Start { instructions: rest.clone() }, row, mut done)
+        let row = ".Give { input: .Start { instructions: ${quoted(rest)}, functions: [] } }"
+        s.give(.Start { instructions: rest.clone(), functions: [] }, row, mut done)
     } else if word == "say" {
         s.give(.Message { text: rest.clone() }, ".Give { input: .Message { text: ${quoted(rest)} } }", mut done)
     } else if word == "reply" {
@@ -311,7 +311,8 @@ fn shown_request(request: brainshard.Request) -> str {
 fn shown_event(event: brainshard.Event) -> str {
     match event {
         .NeedsInstructions => ".NeedsInstructions".clone(),
-        .Opened { items } => {
+        // No step declares a function, so the log never holds one.
+        .Opened { items, .. } => {
             let list: Vec<str> = []
             for item in items {
                 let kind = match item.kind {
@@ -321,7 +322,7 @@ fn shown_event(event: brainshard.Event) -> str {
                 }
                 list.push("Item { entry: ${item.entry}, kind: $kind, bytes: ${item.bytes} }")
             }
-            ".Opened { items: [${std.text.join(list, ", ")}] }"
+            ".Opened { items: [${std.text.join(list, ", ")}], functions: [] }"
         }
         .MessageSaved { entry } => ".MessageSaved { entry: $entry }",
         .MessageFailed { why } => ".MessageFailed { why: ${quoted(why)} }",
@@ -335,6 +336,7 @@ fn shown_event(event: brainshard.Event) -> str {
             ".TurnEnded { turn: $turn, how: $ending, why: ${quoted(why)} }"
         }
         .StartFailed { why } => ".StartFailed { why: ${quoted(why)} }",
+        .FunctionRefused { name, why } => ".FunctionRefused { name: ${quoted(name)}, why: ${quoted(why)} }",
         .OpenFailed { why } => ".OpenFailed { why: ${quoted(why)} }",
         .LogRefused { entry, why } => ".LogRefused { entry: $entry, why: ${quoted(why)} }",
         .Refused { why } => {

@@ -1,6 +1,6 @@
 # Design of the core
 
-This is how the core of Brainshard is meant to work. So far the core can begin a conversation, take plain turns with a model over OpenAI's Responses API, and rebuild from its log; it has no functions or policy yet, and no host sends its requests to a real service. What surrounds it is in [around-the-core.md](around-the-core.md): the *kit*, which is the ready-made parts, and the *bindings*, which make both feel natural in each language.
+This is how the core of Brainshard is meant to work. So far the core can begin a conversation, take plain turns with a model over OpenAI's Responses API, and rebuild from its log. A conversation can declare functions, but the model is not offered them yet, and nothing runs them. There is no policy yet, and no host sends its requests to a real service. What surrounds it is in [around-the-core.md](around-the-core.md): the *kit*, which is the ready-made parts, and the *bindings*, which make both feel natural in each language.
 
 A statement with no mark is settled, and can still be reopened with a reason. **Proposed** marks what has been suggested but not agreed. "Open" at the end lists what nobody has decided.
 
@@ -52,7 +52,7 @@ The core has no clock, file, network or thread. The *host* (the kit, or the app 
 ```
 
 - **Requests carry an id,** and the answer names it. A late answer to a request that was cancelled, or made before a restart, is ignored. The id is the number of the run and a count within it. The host gives each new core a run number that no earlier core for that log had, because the core has no source of random numbers.
-- **Opening is the same for a new log and an old one.** The core asks for the log a page at a time, until a page comes back empty. If the log holds no instructions, the core asks the app for them and saves them. If it does, the log's own are used and the app is not asked.
+- **Opening is the same for a new log and an old one.** The core asks for the log a page at a time, until a page comes back empty. If the log holds no instructions, the core asks the app for them and for the functions, and saves both. If it does, the log's own are used and the app is not asked.
 - **One save at a time, for now.** A message that comes while the core waits for an answer is refused as "busy", and the app keeps it in its own queue.
 - **"Failed" after a save means that the entry is not in the log.** The core gives the same number to the next entry. A host that can't tell whether the entry was written makes a new core and opens the log again.
 - **There are no callbacks into the app.** A new question for the app is one more kind of request through the same door.
@@ -168,6 +168,32 @@ A function has a name, a description, a JSON Schema for its input, an optional t
 - **Effects,** as a list or as a small function of the arguments. The core knows no effect names; it carries them, remembers them and shows them to the policy.
 - **Safe to repeat.** The default is no. A function whose result is unknown is run again by the core only if it is marked safe.
 
+**Declaring, as built.** The app gives the functions together with the instructions, when a conversation begins. Each has a name, a description, a schema, and whether it is safe to repeat. A timeout and effects are not built yet.
+
+- **The list stays as it is** for the whole conversation. Changing it later is not built yet.
+- **The log is the only source after that.** The list is saved in the same entry as the instructions, so a crash can't keep one and lose the other. Each time the log is opened, the core tells the app which functions it holds. The app is not asked for them again.
+- **The model is not offered them yet.** Requests leave them out, and a reply that asks for a function still ends the turn as failed.
+- **A list with a function that can't be declared is refused whole.** The core names the first such function and says why. Nothing is saved, and the app can give the instructions and functions again. A log that holds such a function is refused like any other damaged entry.
+- **A name** is 1 to 64 ASCII letters, digits, `_` and `-`, and is used once in a conversation.
+- **The schema is kept as it was given,** except that line breaks become spaces, because an entry is one line.
+
+**Which schemas the core takes.** A schema that needs a check the core does not make is refused when it is declared, so nobody relies on a check that never happens. These JSON Schema keywords are the ones it checks arguments against, once functions run:
+
+| Keyword | Takes |
+|---|---|
+| `type` | One of `null`, `boolean`, `object`, `array`, `number`, `integer` and `string`, or a list of them. The input as a whole has to be exactly `"object"` |
+| `enum` | A list that is not empty, of strings, numbers, `true`, `false` and `null` |
+| `properties` | A schema for each name |
+| `required` | A list of names |
+| `additionalProperties` | `true` or `false`, not a schema |
+| `items` | One schema for every element |
+
+`$comment`, `title`, `description`, `default` and `examples` are allowed and ask for no check of the input. They still have to be valid: the first three are strings, and `examples` is a list. The core does not fill in a `default`.
+
+`$schema` may say which version of JSON Schema is meant, only at the top of the schema. The core takes 2020-12, 2019-09, draft 7 and draft 6, because the keywords above mean the same in all four. Any other version is refused, as its keywords could mean something else. A schema without `$schema` is read the same way.
+
+Any other keyword is refused, such as `anyOf`, `$ref`, `pattern`, `format` or `minimum`. So are a schema that is `true` or `false`, a keyword or property that is there twice, and a schema nested more than 64 levels deep.
+
 **Proposed,** for short scripts written by the model, which the kit runs:
 
 - **A function can say which of its inputs must be visible before a script runs.** The policy can check the others while the script runs.
@@ -201,7 +227,7 @@ Each line is one flat JSON object with its `kind` and its `id`. The ids count up
 | Kind | Holds |
 |---|---|
 | `format` | `version`. Always entry 1 |
-| `instructions` | `text`. Always entry 2 for now |
+| `instructions` | `text`; `functions`, unless there are none: a list of `name`, `description`, `schema` and `safe_to_repeat`. Always entry 2 for now |
 | `message` | `text`: something the app gave the model to read. It begins a turn, which is named by this entry's id |
 | `model_call` | `turn`, `model`. The request is about to be sent |
 | `reply` | `call`: the `model_call` it answers; `model`; `output`: the service's own items, private reasoning included |
@@ -216,14 +242,20 @@ Each line is one flat JSON object with its `kind` and its `id`. The ids count up
 {"kind":"turn_ended","id":6,"turn":3,"how":"done"}
 ```
 
-A log that stops after entry 1 is valid: the core asks for the instructions again. A line that the core can't read, of a kind it doesn't know, or out of place is refused with its number. Nothing is skipped, because the core can't know what it would lose. A store drops a last line that was cut off by a crash, since it never said that the line was safe.
+With a function, entry 2 looks like this:
+
+```json
+{"kind":"instructions","id":2,"text":"Be brief.","functions":[{"name":"look","description":"Looks.","schema":{"type":"object"},"safe_to_repeat":false}]}
+```
+
+A log that stops after entry 1 is valid: the core asks for the instructions and functions again. A line that the core can't read, of a kind it doesn't know, or out of place is refused with its number. Nothing is skipped, because the core can't know what it would lose. A store drops a last line that was cut off by a crash, since it never said that the line was safe.
 
 These kinds are still to come. They were listed before the format was chosen. The names may change.
 
 | For | Entries |
 |---|---|
 | A plain turn | its usage |
-| Functions | the list of functions, and each change to it; a call the model made, with its arguments; the policy's question and its answer, which can come much later; a call about to run; its result, or "unknown" |
+| Functions | each change to the list of functions; a call the model made, with its arguments; the policy's question and its answer, which can come much later; a call about to run; its result, or "unknown" |
 | Live conversations | session about to open, ready, lost and closed; what a person said; a reply that began, was finished, was heard up to a point, or was interrupted and by what; a text or result handed to the service; a gap; a usage report; a request the service refused |
 | Jobs and single calls | the intent, with our own name for it; the service's id, and when the result must be collected by; a new link; a request to cancel; how it ended; its cost |
 | The view | a swap; a rewind to an entry; an entry marked temporary |
@@ -325,6 +357,29 @@ For scale, at about four characters a token, a million tokens of conversation is
 | Telling a new OpenAI live session an old conversation, as text | None set | 100 entries: 1,274 tokens, and 3.2 s from connecting to the end of the first answer. 1,000 entries (52,000 characters): 8,087 tokens, and 4.7 s. One run each |
 | How often that session then used the history rightly, in two conversations told five times each | None set | As plain text 6 of 10, or 4 if naming the person's first request in place of the app's earlier one counts as wrong; as text with an opening 10 of 10, as items of their own kind 10 of 10 |
 | The longest a live conversation holds up the program it is in | None set | One call into the core took at most 0.16 ms in Python, 3.5 ms in Node and 5.0 ms in Chrome |
+
+**Real core, first native figures.** On Linux x86-64 with Blood 0.0.30, two consecutive runs gave:
+
+| Figure | First | Second |
+|---|---:|---:|
+| Build a request, total including host page copies | 21.88 ms | 23.26 ms |
+| Longest core step while building it | 0.31 ms | 0.32 ms |
+| Restore 30,000 entries including host page copies | 15.80 ms | 17.17 ms |
+| Retained allocations beyond the host's log | 0.39 MiB | 0.39 MiB |
+| Native static archive with measurement export and runtime | 1,611 KiB | 1,611 KiB |
+| Cold test build, excluding test execution | 1,183 ms | 1,138 ms |
+| Test lines / product lines | 862 / 769 | 862 / 769 |
+
+Run `python3 measure/measure.py` from the repository root on Linux with glibc, Python 3, Blood and its native build tools. It builds an optimized synthetic host and archive, then compiles and runs the core tests in a fresh compiler database. The request comes from 30,000 synthetic log entries, including about 3.8 MB of message text; the host serves 64 lines per restore page and all requested entries per fetch. The total includes host copies, while the longest step times calls into the core, not the host. Retained memory is the change in glibc allocated and mapped heap after opening, with the host's log already in memory; it is an approximation, not peak request memory, and may include allocator or host overhead. The archive includes Blood's runtime and an export that roots `Core.step`, not just the core's code, and is not a distributable API. The test figure is Blood's profiled wall time minus its test-run phase: it includes compiler startup and setup, with object and verdict caches disabled. Counts include all lines, including comments and blank lines, in the core's Blood test and product files. These figures vary by machine and block nothing.
+
+To run the command on each merge in a separate workflow change, append these lines to the `check` job's `steps` in `.github/workflows/check.yml`:
+
+```yaml
+      - name: Measure core (informational)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        run: python3 measure/measure.py
+```
 
 The row about a game comes from [the game experiment](https://github.com/brainshards/brainshard/issues/7), with made-up models. That core kept its whole log in memory, which cost about 0.67 KB a decision. It also paused once for about 8 ms, probably while the list was being moved to grow.
 

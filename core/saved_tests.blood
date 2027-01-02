@@ -8,7 +8,7 @@ fn saved_cases() -> Vec<Case> {
             name: "one plain turn, saved by hand",
             steps: [
                 .Give { input: .Open },
-                .Give { input: .Start { instructions: "Be brief." } },
+                .Give { input: .Start { instructions: "Be brief.", functions: [] } },
                 .Give { input: .Message { text: "Hello" } },
             ],
             replies: [
@@ -16,7 +16,7 @@ fn saved_cases() -> Vec<Case> {
             ],
             events: [
                 .NeedsInstructions,
-                .Opened { items: [Item { entry: 2, kind: .Instructions, bytes: 49 }] },
+                .Opened { items: [Item { entry: 2, kind: .Instructions, bytes: 49 }], functions: [] },
                 .MessageSaved { entry: 3 },
                 .Text { text: "Hi" },
                 .TurnEnded { turn: 3, how: .Done, why: "" },

@@ -21,8 +21,9 @@ pub struct Model {
 pub enum Input {
     /// Read the log, which may be empty. Always the first input.
     Open,
-    /// The instructions of a new conversation: the answer to `Event.NeedsInstructions`.
-    Start { instructions: str },
+    /// The instructions of a new conversation and its functions, which then stay as they are: the answer
+    /// to `Event.NeedsInstructions`.
+    Start { instructions: str, functions: Vec<Function> },
     /// Something for the model to read. It begins a turn, which ends with `Event.TurnEnded`.
     Message { text: str },
     /// Answers `Request.Read` with the next lines, as many as the host likes, where none means the
@@ -59,10 +60,11 @@ pub enum Request {
 pub enum Event {
     /// The log has no instructions yet. Nothing else can be done before `Input.Start`.
     NeedsInstructions,
-    /// The log was read. `items` is what it holds for the model. If it ends inside a turn, the core
+    /// The log was read. `items` is what it holds for the model, and `functions` is what the
+    /// conversation declared. The model is not offered them yet. If the log ends inside a turn, the core
     /// finishes that turn first, and `TurnEnded` follows. Text from before the restart is not told
     /// again.
-    Opened { items: Vec<Item> },
+    Opened { items: Vec<Item>, functions: Vec<Function> },
     /// A message is in the log.
     MessageSaved { entry: u64 },
     /// A message could not be saved, and is not in the log.
@@ -73,6 +75,8 @@ pub enum Event {
     TurnEnded { turn: u64, how: Ending, why: str },
     /// The instructions could not be saved. `Input.Start` can be given again.
     StartFailed { why: str },
+    /// This function can't be declared, and nothing was saved. `Input.Start` can be given again.
+    FunctionRefused { name: str, why: str },
     /// The log could not be read. `Input.Open` can be given again.
     OpenFailed { why: str },
     /// Entry `entry` of the log is damaged, or was written by another version.
@@ -120,8 +124,8 @@ priv enum State {
 
 /// What follows a save.
 priv enum Next {
-    SaveInstructions { text: str },
-    Open,
+    SaveInstructions { text: str, functions: Vec<Function> },
+    Open { functions: Vec<Function> },
     BeginTurn,
     Send { body: str },
     EndTurn,
@@ -143,20 +147,21 @@ pub struct Core {
     /// The reply of the turn still open. The model is sent it only once the turn has ended as done.
     priv reply: Option<Item>,
     priv items: Vec<Item>,
+    priv functions: Vec<Function>,
     priv state: State,
 }
 
 /// `run` must differ from that of every earlier core for the same log whose answers could still
 /// arrive. A counter will do. The core has no source of random numbers to choose one itself.
 pub fn Core.new(run: u64, move model: Model) -> Core {
-    Core { run, model, requests: 0, entries: 0, turn: 0, call: 0, reply: .None, items: [], state: .Closed }
+    Core { run, model, requests: 0, entries: 0, turn: 0, call: 0, reply: .None, items: [], functions: [], state: .Closed }
 }
 
 /// Takes one input and returns what the host must do and what it may want to know, in order.
 pub fn Core.step(mut c: Core, move input: Input) -> Vec<Output> {
     match move input {
         .Open => c.open(),
-        .Start { instructions } => c.start(move instructions),
+        .Start { instructions, functions } => c.start(move instructions, move functions),
         .Message { text } => c.message(move text),
         .Lines { id, lines } => c.lines_read(id, lines),
         .Saved { id } => c.saved(id),
@@ -181,18 +186,27 @@ priv fn Core.open(mut c: Core) -> Vec<Output> {
     c.call = 0
     c.reply = .None
     c.items.clear()
+    c.functions.clear()
     c.read_on()
 }
 
-priv fn Core.start(mut c: Core, move instructions: str) -> Vec<Output> {
+priv fn Core.start(mut c: Core, move instructions: str, move functions: Vec<Function>) -> Vec<Output> {
     if c.state is .Ready { return tell(.Refused { why: .AlreadyOpen }) }
     if c.refusal() is .Some(why) && why != .NeedsInstructions { return tell(.Refused { why }) }
-    if c.entries > 0 { return c.save_instructions(move instructions) }
-    c.save(.Format { id: 1, version: FORMAT_VERSION }, .SaveInstructions { text: move instructions })
+    if bad_function(functions) is .Some(bad) {
+        return tell(.FunctionRefused { name: bad.name.clone(), why: bad.why.clone() })
+    }
+    let declared = on_one_line(move functions)
+    if c.entries > 0 { return c.save_instructions(move instructions, move declared) }
+    c.save(
+        .Format { id: 1, version: FORMAT_VERSION },
+        .SaveInstructions { text: move instructions, functions: move declared },
+    )
 }
 
-priv fn Core.save_instructions(mut c: Core, move text: str) -> Vec<Output> {
-    c.save(.Instructions { id: c.entries + 1, text }, .Open)
+priv fn Core.save_instructions(mut c: Core, move text: str, move functions: Vec<Function>) -> Vec<Output> {
+    let entry: Entry = .Instructions { id: c.entries + 1, text, functions: functions.clone() }
+    c.save(move entry, .Open { functions })
 }
 
 priv fn Core.message(mut c: Core, move text: str) -> Vec<Output> {
@@ -213,12 +227,20 @@ priv fn Core.lines_read(mut c: Core, id: RequestId, lines: Vec<str>) -> Vec<Outp
     }
     for line in lines {
         let entry = c.entries + 1
-        let why = match read_entry(line, entry) {
+        let why = match move read_entry(line, entry) {
             .Ok(found) => {
-                if c.add(mark_of(found), line.len()) { continue }
-                "an entry of this kind can't be here"
+                if !c.add(mark_of(found), line.len()) {
+                    "an entry of this kind can't be here"
+                } else {
+                    let .Instructions { functions, .. } = move found else { continue }
+                    let .Some(bad) = bad_function(functions) else {
+                        c.functions = functions
+                        continue
+                    }
+                    "the function ${bad.name} can't be used: ${bad.why}"
+                }
             }
-            .Err(bad) => bad.why.clone(),
+            .Err(bad) => bad.why,
         }
         c.state = .Closed
         return tell(.LogRefused { entry, why })
@@ -273,8 +295,11 @@ priv fn Core.saved(mut c: Core, id: RequestId) -> Vec<Output> {
     let turn = c.turn
     c.add(mark, bytes)
     match move then {
-        .SaveInstructions { text } => c.save_instructions(move text),
-        .Open => c.opened(),
+        .SaveInstructions { text, functions } => c.save_instructions(move text, move functions),
+        .Open { functions } => {
+            c.functions = functions
+            c.opened()
+        }
         .BeginTurn => {
             let outputs = tell(.MessageSaved { entry: c.entries })
             outputs.append_move(c.ask_model())
@@ -310,7 +335,7 @@ priv fn Core.failed(mut c: Core, id: RequestId, move why: str) -> Vec<Output> {
 priv fn Core.save_failed(mut c: Core, move then: Next, move why: str) -> Vec<Output> {
     let turn = c.turn
     match move then {
-        .SaveInstructions { .. } | .Open => {
+        .SaveInstructions { .. } | .Open { .. } => {
             c.state = .Blank
             tell(.StartFailed { why })
         }
@@ -432,7 +457,7 @@ priv fn Core.read_on(mut c: Core) -> Vec<Output> {
 
 priv fn Core.opened(mut c: Core) -> Vec<Output> {
     c.state = .Ready
-    let outputs = tell(.Opened { items: c.items.clone() })
+    let outputs = tell(.Opened { items: c.items.clone(), functions: c.functions.clone() })
     if c.turn != 0 { outputs.append_move(c.finish_turn()) }
     outputs
 }

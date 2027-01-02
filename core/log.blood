@@ -19,7 +19,9 @@ pub enum Ending {
 @std.Json(tag: "kind", rename_all: "snake_case")
 priv enum Entry {
     Format { id: u64, version: u64 },
-    Instructions { id: u64, text: str },
+    /// What the conversation begins with. One entry holds both, so a crash can't keep the one and lose the
+    /// other.
+    Instructions { id: u64, text: str, @std.Json(omit_empty) functions: Vec<Function> },
     Message { id: u64, text: str },
     /// A request to `model` is about to be sent. `turn` is the message that began the turn.
     ModelCall { id: u64, turn: u64, model: str },

@@ -36,7 +36,7 @@ fn cases() -> Vec<Case> {
                 "> open",
                 "request 2.1: read the log from entry 1",
                 "request 2.2: read the log from entry 5",
-                "event: .Opened { items: [Item { entry: 2, kind: .Instructions, bytes: 49 }, Item { entry: 3, kind: .Message, bytes: 40 }] }",
+                "event: .Opened { items: [Item { entry: 2, kind: .Instructions, bytes: 49 }, Item { entry: 3, kind: .Message, bytes: 40 }], functions: [] }",
                 "request 2.3: save entry 5: {\"kind\":\"turn_ended\",\"id\":5,\"turn\":3,\"how\":\"unknown\",\"why\":\"the log was opened again before the reply was saved\"}",
                 "event: .TurnEnded { turn: 3, how: .Unknown, why: \"the log was opened again before the reply was saved\" }",
             ],
