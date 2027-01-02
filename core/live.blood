@@ -7,6 +7,8 @@ priv struct Live {
     stage: LiveStage = .None,
     model: str = "",
     voice: str = "",
+    /// How a service that starts empty is told what happened, or none if the session can't go on that way.
+    history: Option<History> = .None,
     /// The `live_opening`, or the `live_question` before that, or 0.
     entry: u64 = 0,
     limit: Limit = Limit {},
@@ -47,6 +49,16 @@ priv struct Live {
     unsure: Vec<Owed> = [],
     /// What the service takes the session up again for, as the log has it, or empty.
     handle: str = "",
+    /// The entries that say what was said, heard, called and returned so far, in the order in which that is told.
+    past: Vec<Owed> = [],
+    /// The service on this connection started empty, and was not sent all of the history.
+    telling: bool = false,
+    /// What of the history is still to be read.
+    untold: Vec<Owed> = [],
+    /// The history read so far, if it is told as one text.
+    story: str = "",
+    /// The `live_resuming` of the last connection that started empty, or 0. That service has not made the calls before.
+    empty_since: u64 = 0,
     /// The log says that the service has taken the settings at least once.
     begun: bool = false,
     /// The connection was lost, and not all that is owed was sent since.
@@ -61,7 +73,8 @@ priv struct Live {
     end: Option<End> = .None,
 }
 
-/// An entry that the service has to be sent. `first` if it is a result that was never handed over.
+/// An entry that the service has to be sent, or that the history is told from. `first` if it is a result that was
+/// never handed over.
 @derive(Copy)
 priv struct Owed { entry: u64, first: bool, bytes: u64 }
 
@@ -103,6 +116,8 @@ priv struct LiveReply {
     hush: Option<Hush> = .None,
     /// Who the log says interrupted it.
     by: Option<Interrupter> = .None,
+    /// Its `live_finished`.
+    words: Option<Owed> = .None,
 }
 
 /// One item of a reply. Once the reply was cut, `heard` is how many of its bytes were played, and `told` is how
@@ -139,6 +154,9 @@ priv const NEWS: str = "news_"
 
 /// The names of our messages with the result of a function begin with this.
 priv const RESULT: str = "result_"
+
+/// The names of our messages with the history begin with this.
+priv const HISTORY: str = "history_"
 
 priv struct End { how: LiveEnd, code: str = "", why: str }
 
@@ -183,8 +201,11 @@ fn Live.owes(l: Live, entry: u64, first: bool) -> bool {
     false
 }
 
-/// Whether the service can take the session up again.
-fn Live.can_resume(l: Live) -> bool { l.begun && !l.handle.is_empty() }
+/// Whether the session can go on over a new connection.
+fn Live.can_resume(l: Live) -> bool { l.begun && (!l.handle.is_empty() || l.history.is_some()) }
+
+/// Whether a new connection would start empty.
+priv fn Live.starts_empty(l: Live) -> bool { l.handle.is_empty() }
 
 /// Whether this reply of a log that is read can be the one that goes on with reply `after`.
 fn Live.goes_on(l: Live, reply: u64, after: u64) -> bool {
@@ -192,8 +213,9 @@ fn Live.goes_on(l: Live, reply: u64, after: u64) -> bool {
 }
 
 /// The log says that the session goes on over a new connection. What may be lost is owed again, in the order of the
-/// log. Nothing more comes of the replies before this, except that the service may go on with the last.
-fn Live.resume(mut l: Live, replay: bool) {
+/// log. Nothing more comes of the replies before this, except that the service may go on with the last. One that
+/// starts empty can't, and is told the history from the beginning: all but what is owed, which follows.
+fn Live.resume(mut l: Live, entry: u64, replay: bool) {
     l.unhanded.append_move(move std.mem.replace(mut l.unsure, []))
     l.unhanded.sort_by({ (a: Owed, b: Owed) -> Ordering => a.entry.cmp(b.entry) })
     for reply in l.replies {
@@ -204,6 +226,14 @@ fn Live.resume(mut l: Live, replay: bool) {
     l.replies.clear()
     l.before = 0
     if replay { l.ready = false }
+    l.telling = l.starts_empty()
+    l.untold = []
+    l.story = ""
+    if !l.telling { return }
+    l.empty_since = entry
+    l.cut_off = 0
+    l.stopped = .None
+    for told in l.past { if !l.owes(told.entry, true) && !l.owes(told.entry, false) { l.untold.push(told) } }
 }
 
 fn Live.log_stopped(mut l: Live, entry: u64, by: Interrupter) {
@@ -260,8 +290,12 @@ fn Core.live_on(mut c: Core) -> Vec<Output> {
         if c.live.limit.seconds.is_some() && c.live.timer.is_none() { return c.ask_time() }
         return c.fetch_settings()
     }
+    if c.live.end.is_none() && c.live.telling && c.live.ready {
+        if !c.live.untold.is_empty() { return c.fetch_page(c.live.untold) }
+        return c.history_told()
+    }
     if c.live.end.is_none() && c.live.away && c.live.told {
-        if !c.live.unhanded.is_empty() { return c.fetch_owed() }
+        if !c.live.unhanded.is_empty() { return c.fetch_page(c.live.unhanded) }
         // All of it was sent, so one reply can answer it all. The session goes on as if nothing had happened.
         let outputs: Vec<Output> = if c.live.ask is .Owed { open: false } && c.live.reply.is_none() { c.send_ask() } else { [] }
         c.live.away = false
@@ -288,7 +322,7 @@ fn Core.live_on(mut c: Core) -> Vec<Output> {
     }
     match c.live.stage {
         .New if c.policy => c.save(
-            .LiveQuestion { id: c.entries + 1, model: c.live.model.clone(), voice: c.live.voice.clone() }, .LiveGoOn,
+            .LiveQuestion { id: c.entries + 1, model: c.live.model.clone(), voice: c.live.voice.clone(), history: c.live.history }, .LiveGoOn,
         ),
         .New | .Allowed => c.fetch_settings(),
         .Asked => {
@@ -393,7 +427,9 @@ fn Core.live_fetched(mut c: Core, lines: Vec<str>) -> Vec<Output> {
         return c.save(.LiveResuming { id: c.entries + 1, live: c.live.entry }, .LiveReconnect { first })
     }
     let question: Option<u64> = if c.live.stage is .Allowed { .Some(c.live.entry) } else { .None }
-    let entry: Entry = .LiveOpening { id: c.entries + 1, question, model: c.live.model.clone(), voice: c.live.voice.clone(), at: c.live.opened }
+    let entry: Entry = .LiveOpening {
+        id: c.entries + 1, question, model: c.live.model.clone(), voice: c.live.voice.clone(), at: c.live.opened, history: c.live.history,
+    }
     c.save(move entry, .LiveConnect { first })
 }
 
@@ -418,17 +454,17 @@ fn Core.reconnect(mut c: Core, move first: str) -> Vec<Output> {
     if c.live.end.is_some() { return c.live_on() }
     let id = c.next_request()
     c.live.link = .Some(id)
-    let outputs: Vec<Output> = [
-        .Tell { event: .LiveResuming { live: c.live.entry } },
-        .Ask { id, request: .Reconnect { model: c.live.model.clone(), handle: c.live.handle.clone(), first } },
-    ]
+    let model = c.live.model.clone()
+    let request: Request = if c.live.telling { .Connect { model, first } } else { .Reconnect { model, handle: c.live.handle.clone(), first } }
+    let outputs: Vec<Output> = [.Tell { event: .LiveResuming { live: c.live.entry } }, .Ask { id, request }]
     outputs.append_move(c.live_on())
     outputs
 }
 
 /// Notes what the service will take the session up again for. While the log is behind, only the last is saved.
+/// One that comes before all of the history was sent might stand for a part of it, so it is not used.
 fn Core.keep_handle(mut c: Core, move handle: str) -> Vec<Output> {
-    if handle.is_empty() { return [] }
+    if handle.is_empty() || c.live.telling { return [] }
     for at in 0..c.live.facts.len() {
         if c.live.facts[at] is .LiveResumable { .. } {
             let _ = c.live.facts.try_remove(at)
@@ -439,11 +475,11 @@ fn Core.keep_handle(mut c: Core, move handle: str) -> Vec<Output> {
     if c.state is .Talking { c.live_on() } else { [] }
 }
 
-/// Asks for the next page of what the service has to be sent, now that the session goes on.
-priv fn Core.fetch_owed(mut c: Core) -> Vec<Output> {
+/// Asks for the next page of these entries, now that the session goes on.
+priv fn Core.fetch_page(mut c: Core, list: Vec<Owed>) -> Vec<Output> {
     let entries: Vec<u64> = []
     let bytes = 0u64
-    for owed in c.live.unhanded {
+    for owed in list {
         if !entries.is_empty() && bytes + owed.bytes > PAGE_BYTES { break }
         bytes = bytes + owed.bytes
         entries.push(owed.entry)
@@ -451,6 +487,82 @@ priv fn Core.fetch_owed(mut c: Core) -> Vec<Output> {
     let request = c.next_request()
     c.state = .LiveResending { request, entries: entries.clone() }
     [.Ask { id: request, request: .Fetch { entries } }]
+}
+
+/// Tells a service that started empty what these lines of the history hold. As one text it has to wait for the rest.
+fn Core.tell_history(mut c: Core, lines: Vec<str>) -> Vec<Output> {
+    let .LiveResending { entries, .. } = move std.mem.replace(mut c.state, .Talking) else { return [] }
+    if lines.len() != entries.len() { return c.end_live(.Failed, "", "the store returned ${lines.len()} of ${entries.len()} entries") }
+    let .Some(on) = c.live.link else { return [] }
+    let outputs: Vec<Output> = []
+    for at in 0..entries.len() {
+        let entry = entries[at]
+        let told = match move read_entry(lines[at], entry) {
+            .Ok(found) => told_of(found),
+            .Err(bad) => {
+                outputs.append_move(c.end_live(.Failed, "", "entry $entry can't be read: ${bad.why}"))
+                return outputs
+            }
+        }
+        let .Some(told) = move told else {
+            outputs.append_move(c.end_live(.Failed, "", "entry $entry holds nothing of the history"))
+            return outputs
+        }
+        let _ = c.live.untold.try_remove(0)
+        for one in told {
+            if c.live.history == .Some(.Text) {
+                c.live.story.push("\n")
+                c.live.story.push(told_line(one))
+                continue
+            }
+            let id = c.next_request()
+            outputs.push(.Ask { id, request: .SendLive { on, message: told_message("$HISTORY${id.run}_${id.n}", one) } })
+        }
+    }
+    outputs.append_move(c.live_on())
+    outputs
+}
+
+/// All of the history was read. Once it is sent, the session is ready for the app.
+priv fn Core.history_told(mut c: Core) -> Vec<Output> {
+    let outputs: Vec<Output> = []
+    let story = move std.mem.replace(mut c.live.story, "")
+    if !story.is_empty() && c.live.link is .Some(on) {
+        let id = c.next_request()
+        outputs.push(.Ask { id, request: .SendLive { on, message: news_message("$HISTORY${id.run}_${id.n}", "$STORY_OPENING$story") } })
+    }
+    c.live.telling = false
+    c.live.facts.push(.LiveReady { live: c.live.entry })
+    outputs.append_move(c.live_on())
+    outputs
+}
+
+/// What the history has of this entry, or none if it is of another kind. Of a reply that is only what was heard.
+priv fn told_of(entry: Entry) -> Option<Vec<Told>> {
+    match entry {
+        .LiveSaid { text, .. } => .Some([.Person { text: text.clone() }]),
+        .LiveNews { text, .. } => .Some([.News { text: text.clone() }]),
+        .LiveFinished { text, .. } => .Some(if text.is_empty() { [] } else { [.Reply { text: text.clone(), cut: false }] }),
+        // Nobody knows the words, or nothing was heard.
+        .LiveInterrupted { approximate_text: .None, .. } => .Some([]),
+        .LiveInterrupted { approximate_text: .Some(text), .. } => .Some(if text.is_empty() { [] } else { [.Reply { text: text.clone(), cut: true }] }),
+        .LiveCalls { calls, .. } => {
+            let told: Vec<Told> = []
+            for call in calls { told.push(.Call { call_id: call.call_id.clone(), name: call.name.clone(), arguments: call.arguments.clone() }) }
+            .Some(told)
+        }
+        .FunctionResult { call_id, output, .. } => .Some([.Result { call_id: call_id.clone(), output: output.clone() }]),
+        _ => .None,
+    }
+}
+
+/// The message with the result of a call that entry `reply` holds. A service that was told of the call in a text does
+/// not know its id, so the result goes as a line of that text would.
+priv fn Core.result_for(c: Core, name: str, reply: u64, call_id: str, output: str) -> str {
+    if c.live.history == .Some(.Text) && reply < c.live.empty_since {
+        return news_message(name, told_line(.Result { call_id: call_id.clone(), output: output.clone() }))
+    }
+    result_message(name, call_id, output)
 }
 
 /// Sends what these lines hold. The log notes it after that. A reply is asked for once all that is owed was sent.
@@ -468,8 +580,8 @@ fn Core.send_again(mut c: Core, lines: Vec<str>) -> Vec<Output> {
                 c.live.facts.push(.LiveSent { live, entry })
                 news_message("$NEWS${id.run}_${id.n}", text)
             }
-            .Ok(.FunctionResult { call_id, output, .. }) => {
-                let message = result_message("$RESULT${id.run}_${id.n}", call_id, output)
+            .Ok(.FunctionResult { reply, call_id, output, .. }) => {
+                let message = c.result_for("$RESULT${id.run}_${id.n}", reply, call_id, output)
                 c.live.facts.push(if c.live.owes(entry, true) { .LiveHandedOver { live, call_id, result: entry } } else { .LiveSent { live, entry } })
                 message
             }
@@ -527,7 +639,8 @@ fn Core.hear(mut c: Core, move heard: LiveHeard) -> Vec<Output> {
     match move heard {
         .Ready => if !c.live.ready {
             c.live.ready = true
-            c.live.facts.push(.LiveReady { live })
+            // One that starts empty is told the history first.
+            if !c.live.telling { c.live.facts.push(.LiveReady { live }) }
         },
         .ReplyBegan { reply } => {
             // The end of the reply before this one never came, and its usage with it.
@@ -585,7 +698,7 @@ fn Core.hear(mut c: Core, move heard: LiveHeard) -> Vec<Output> {
         // Telling the service what was heard is only our best effort.
         .Refused { request: .Some(named), .. } if named.starts_with(SHORTEN) => {}
         // The reply that was asked for with the news or the result is a request of its own.
-        .Refused { code, request: .Some(named), why, .. } if named.starts_with(NEWS) || named.starts_with(RESULT) => c.live.facts.push(.LiveRefused { live, code, why }),
+        .Refused { code, request: .Some(named), why, .. } if named.starts_with(NEWS) || named.starts_with(RESULT) || named.starts_with(HISTORY) => c.live.facts.push(.LiveRefused { live, code, why }),
         // We have asked again since, so nothing is left to do for the earlier request.
         .Refused { what: .Busy, request: .Some(named), .. } if named.starts_with(REPLY_ASK) && named != c.live.asked => {}
         .Refused { what, code, request, why } => {
@@ -692,9 +805,9 @@ fn Core.give_news(mut c: Core, move text: str) -> Vec<Output> {
     outputs
 }
 
-/// Hands a result, which is entry `result`, to the service, unless the session is over. The log notes it after
-/// that, and a reply is asked for.
-fn Core.hand_over(mut c: Core, result: u64, move call_id: str, output: str) -> Vec<Output> {
+/// Hands a result, which is entry `result`, of a call in entry `reply` to the service, unless the session is over. The
+/// log notes it after that, and a reply is asked for.
+fn Core.hand_over(mut c: Core, result: u64, reply: u64, move call_id: str, output: str) -> Vec<Output> {
     if c.live.end.is_some() { return [] }
     if c.live.away {
         c.owe_ask()
@@ -702,7 +815,7 @@ fn Core.hand_over(mut c: Core, result: u64, move call_id: str, output: str) -> V
     }
     let .Some(on) = c.live.link else { return [] }
     let id = c.next_request()
-    let message = result_message("$RESULT${id.run}_${id.n}", call_id, output)
+    let message = c.result_for("$RESULT${id.run}_${id.n}", reply, call_id, output)
     let outputs: Vec<Output> = [.Ask { id, request: .SendLive { on, message } }]
     c.live.facts.push(.LiveHandedOver { live: c.live.entry, call_id, result })
     outputs.append_move(c.ask_after())
@@ -735,8 +848,8 @@ priv fn Core.send_ask(mut c: Core) -> Vec<Output> {
 }
 
 fn Core.stop_live(mut c: Core) -> Vec<Output> {
-    if c.waiting is .Some(.Live { model, voice, .. }) {
-        c.waiting = .Some(.Live { model: model.clone(), voice: voice.clone(), stopped: true })
+    if c.waiting is .Some(.Live { model, voice, history, .. }) {
+        c.waiting = .Some(.Live { model: model.clone(), voice: voice.clone(), history, stopped: true })
         return []
     }
     // A session that is told as closed can still lack its end in the log.
@@ -745,8 +858,8 @@ fn Core.stop_live(mut c: Core) -> Vec<Output> {
 }
 
 /// The connection ended by itself. What was under way on a session that had begun is unknown. The session goes on over
-/// another one if the service can take it up again. Before a new connection is ready, the host may give up instead:
-/// then the connection was not `closed`, and that ends the session.
+/// another one if the service can take it up again, or can be told the history. Before a new connection is ready, the
+/// host may give up instead: then the connection was not `closed`, and that ends the session.
 fn Core.lose_link(mut c: Core, move code: str, move why: str, closed: bool) -> Vec<Output> {
     c.live.link = .None
     if c.live.ready { c.live.exact = false }
@@ -874,9 +987,15 @@ fn Live.log_reply(mut l: Live, entry: u64, move name: str, replay: bool) {
     if l.find(name) is .Some(at) { l.replies[at].entry = entry }
 }
 
-fn Live.log_finished(mut l: Live, entry: u64, ms: u64, move text: str, replay: bool) {
+/// The `live_finished` of this reply, if the log has it.
+fn Live.words_of(l: Live, entry: u64) -> Option<Owed> {
+    if l.at_entry(entry) is .Some(at) { l.replies[at].words } else { .None }
+}
+
+fn Live.log_finished(mut l: Live, entry: u64, words: Owed, ms: u64, move text: str, replay: bool) {
     let .Some(at) = l.at_entry(entry) else { return }
     l.replies[at].logged.finished = true
+    l.replies[at].words = .Some(words)
     if replay {
         l.replies[at].seen.finished = true
         // How the reply was divided does not matter any more.
@@ -1100,7 +1219,7 @@ priv fn Core.cancel(mut c: Core, name: str) -> Vec<Output> {
 fn Core.interrupt(mut c: Core) -> Vec<Output> {
     if !c.takes_requests() { return tell(.Refused { why: .NoLive }) }
     // The service may go on with a reply that the lost connection cut off.
-    if c.live.away && c.live.reply.is_none() { c.live.stopped = .Some(.App) }
+    if c.live.away && c.live.reply.is_none() && !c.live.starts_empty() { c.live.stopped = .Some(.App) }
     // A reply that waits for this one to end is not wanted either, nor one that the service has yet to begin.
     c.live.unwanted = true
     if c.live.ask is .Owed { open } { c.live.ask = if open { .Sent { begun: c.live.reply.is_some() } } else { .None } }

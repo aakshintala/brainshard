@@ -192,6 +192,32 @@ fn readable() -> Vec<Readable> {
             input: message(r#"{"type":"error","error":{"message":"No.","event_id":"ours"}}"#),
             means: .Refused { what: .Other, code: "", request: .Some("ours"), why: "No." },
         },
+        // What the service says to the items that tell it the history. They are ours, so nothing in them is new.
+        Readable {
+            input: message(r#"{"type":"conversation.item.added","event_id":"event_1","previous_item_id":null,"item":{"id":"item_1","type":"message","status":"completed","role":"user","content":[{"type":"input_text","text":"Hi"}]}}"#),
+            means: .Nothing,
+        },
+        Readable {
+            input: message(r#"{"type":"conversation.item.done","event_id":"event_2","previous_item_id":"item_1","item":{"id":"item_2","type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":"One two"}]}}"#),
+            means: .Nothing,
+        },
+        Readable {
+            input: message(r#"{"type":"conversation.item.added","event_id":"event_3","previous_item_id":"item_2","item":{"id":"item_3","type":"function_call","status":"completed","name":"look","call_id":"a","arguments":"{\"at\":\"Rome\"}"}}"#),
+            means: .Nothing,
+        },
+        Readable {
+            input: message(r#"{"type":"conversation.item.done","event_id":"event_4","previous_item_id":"item_3","item":{"id":"item_4","type":"function_call_output","status":"completed","call_id":"a","output":"Sunny"}}"#),
+            means: .Nothing,
+        },
+        Readable {
+            input: message(r#"{"type":"error","event_id":"event_5","error":{"type":"invalid_request_error","code":"invalid_value","message":"No.","param":"item.content","event_id":"history_1_7"}}"#),
+            means: .Refused { what: .Other, code: "invalid_value", request: .Some("history_1_7"), why: "No." },
+        },
+        // A name that can't be read is no name.
+        Readable {
+            input: message(r#"{"type":"error","error":{"message":"No.","event_id":["history_1_7"]}}"#),
+            means: .Refused { what: .Other, code: "", request: .None, why: "No." },
+        },
         // A reason goes into the log, so it must stay short.
         Readable {
             input: .Closed { code: 4000, reason: "é".repeat(5000) },
@@ -223,6 +249,8 @@ fn unreadable() -> Vec<str> {
         r#"{"type":"response.output_audio_transcript.delta","response_id":"r","item_id":"i","delta":7}"#,
         r#"{"type":"conversation.item.truncated","item_id":"i","audio_end_ms":18446744073709551615}"#,
         r#"{"type":"error","error":{"message":7}}"#,
+        // An answer to an item of the history that was cut short.
+        r#"{"type":"conversation.item.added","item":{"type":"message","role":"assistant","content":[{"type":"output_text","te"#,
         "é".repeat(5000),
     ]
 }
