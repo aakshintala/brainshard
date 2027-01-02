@@ -61,3 +61,8 @@ test "what a session's steps print" {
         std.test.assert_eq("${case.name}: problem", last.problem, case.problem)
     }
 }
+
+test "a case goes above the marker line, not into a saved text that holds the marker's words" {
+    let saved = "            name: \"say x$MARKER\",\n"
+    std.test.assert_eq("the file", add_row("$saved$MARKER\n", "the row\n"), .Some("${saved}the row\n$MARKER\n"))
+}

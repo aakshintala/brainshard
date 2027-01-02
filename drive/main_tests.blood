@@ -42,12 +42,12 @@ test "a turn from a file and from standard input, saved as a case that the harne
 
         // A control character reaches the terminal neither in the echo nor in the error.
         std.sys.Stdio.Capture.clear_stdout()
-        std.sys.write_text("steps.txt", "say \x1b]0;x\x07\u{9b}")?
+        std.sys.write_text("steps.txt", "say \x1b]0;x\x07\u{9b}\nsay a\tb\n\tlog\t\nlog\r\n")?
         std.test.assert_eq("a bad step", main()?, 1u8)
         std.test.assert_eq(
             "control characters",
             std.sys.Stdio.Capture.stdout_text()?,
-            "> say ?]0;x??\nerror: line 1, `say ?]0;x??`: the line holds a control character\n",
+            "> say ?]0;x??\nerror: line 1, `say ?]0;x??`: the line holds a control character\n> say a?b\nerror: line 2, `say a?b`: the line holds a control character\n> ?log?\nerror: line 3, `?log?`: the line holds a control character\n> log\n",
         )
     }
 }

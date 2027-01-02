@@ -522,7 +522,7 @@ blood run drive.main -- drive/turn.txt
 blood run drive.main < drive/turn.txt
 ```
 
-Each line is one step. A blank line, or one that starts with `#`, does nothing. The program prints the step, then each request and event that it leads to.
+Each line is one step. A blank line, or one that starts with `#`, does nothing. A step can't hold a control character, a tab included; a line may end with CR LF. The program prints the step, then each request and event that it leads to.
 
 | Step | What it does |
 | --- | --- |

@@ -57,7 +57,9 @@ fn Input.feed(mut input: Input, bytes: [u8]) needs { std.sys.Fs, std.sys.Stdio }
 
 /// Runs one line and prints what came of it. False when the step was bad.
 fn run(mut session: Session, line: u64, text: str) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
-    let done = session.step(text.trim())
+    // The CR of a CR LF line ending is not part of the step.
+    let step = if text.ends_with("\r") { text[0..text.len() - 1].clone() } else { text.clone() }
+    let done = session.step(step)
     for out in done.out { print("$out\n")? }
     let problem = done.problem.clone()
     if done.row is .Some(row) {
@@ -71,7 +73,7 @@ fn run(mut session: Session, line: u64, text: str) -> bool needs { std.sys.Fs, s
         }
     }
     if problem.is_empty() { return true }
-    print("error: line $line, `${shown(text.trim())}`: $problem\n")?
+    print("error: line $line, `${shown(step).trim()}`: $problem\n")?
     false
 }
 
