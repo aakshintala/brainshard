@@ -358,12 +358,12 @@ fn function_cases() -> Vec<Case> {
     let deepest = "{\"type\":\"object\",\"default\":${"[".repeat(63)}${"]".repeat(63)}}"
     let functions: Vec<Function> = [
         look(FULL_SCHEMA),
-        Function { name: "Send_mail-2", description: "Says \"hi\".\nOnce.", schema: r#"{ "type": "object" }"#, safe_to_repeat: true },
+        Function { name: "Send_mail-2", description: "Says \"hi\".\nOnce.", schema: r#"{ "type": "object", "$schema": "http://json-schema.org/draft-07/schema#" }"#, safe_to_repeat: true },
         Function { name: "n".repeat(64), description: "", schema: deepest.clone() },
     ]
-    let brief = "{\"kind\":\"instructions\",\"id\":2,\"text\":\"Be brief.\",\"functions\":[{\"name\":\"look\",\"description\":\"Looks.\",\"schema\":$FULL_SCHEMA,\"safe_to_repeat\":false},{\"name\":\"Send_mail-2\",\"description\":\"Says \\\"hi\\\".\\nOnce.\",\"schema\":{ \"type\": \"object\" },\"safe_to_repeat\":true},{\"name\":\"${"n".repeat(64)}\",\"description\":\"\",\"schema\":$deepest,\"safe_to_repeat\":false}]}"
+    let brief = "{\"kind\":\"instructions\",\"id\":2,\"text\":\"Be brief.\",\"functions\":[{\"name\":\"look\",\"description\":\"Looks.\",\"schema\":$FULL_SCHEMA,\"safe_to_repeat\":false},{\"name\":\"Send_mail-2\",\"description\":\"Says \\\"hi\\\".\\nOnce.\",\"schema\":{ \"type\": \"object\", \"$$schema\": \"http://json-schema.org/draft-07/schema#\" },\"safe_to_repeat\":true},{\"name\":\"${"n".repeat(64)}\",\"description\":\"\",\"schema\":$deepest,\"safe_to_repeat\":false}]}"
     let spread = functions.clone()
-    spread[1].schema = "\n{ \"type\":\r\"object\"\n}\n"
+    spread[1].schema = "\n{ \"type\":\r\"object\",\n\"$$schema\": \"http://json-schema.org/draft-07/schema#\"\n}\n"
     let log: Vec<str> = [FORMAT.clone(), brief]
     [
         Case {
@@ -433,6 +433,23 @@ fn bad_functions() -> Vec<BadDeclaration> {
         bad_schema(r#"{"type":"object","required":[1]}"#, "input: required has to be a list of names"),
         bad_schema(r#"{"type":"object","required":["a","a"]}"#, "input: required holds a name twice"),
         bad_schema(r#"{"type":"object","additionalProperties":{}}"#, "input: additionalProperties has to be true or false"),
+        bad_schema(r#"{"type":"object","$schema":42}"#, "input: $$schema has to be a string"),
+        bad_schema(
+            r#"{"type":"object","$schema":"https://example.com/mine"}"#,
+            "input: $$schema names a version of JSON Schema that the core does not know",
+        ),
+        bad_schema(
+            r#"{"type":"object","$schema":"http://json-schema.org/draft-04/schema#"}"#,
+            "input: $$schema names a version of JSON Schema that the core does not know",
+        ),
+        bad_schema(
+            r#"{"type":"object","properties":{"a":{"$schema":"https://json-schema.org/draft/2020-12/schema"}}}"#,
+            "input.a: $$schema can only stand at the top of the schema",
+        ),
+        bad_schema(r#"{"type":"object","$comment":1}"#, "input: $$comment has to be a string"),
+        bad_schema(r#"{"type":"object","title":null}"#, "input: title has to be a string"),
+        bad_schema(r#"{"type":"object","properties":{"a":{"description":[]}}}"#, "input.a: description has to be a string"),
+        bad_schema(r#"{"type":"object","examples":false}"#, "input: examples has to be a list"),
     ]
 }
 
@@ -623,6 +640,8 @@ fn damaged() -> Vec<Damaged> {
         Damaged { name: "no format", log: [r#"{"kind":"instructions","id":1,"text":"Be brief."}"#], entry: 1 },
         Damaged { name: "no instructions", log: [FORMAT, r#"{"kind":"message","id":2,"text":"Hello"}"#], entry: 2 },
         Damaged { name: "a function whose schema the core can't check", log: [FORMAT, r#"{"kind":"instructions","id":2,"text":"","functions":[{"name":"look","description":"","schema":{"type":"object","not":{}}}]}"#], entry: 2 },
+        Damaged { name: "a function whose schema is of an unknown version", log: [FORMAT, r#"{"kind":"instructions","id":2,"text":"","functions":[{"name":"look","description":"","schema":{"type":"object","$schema":"https://example.com/mine"}}]}"#], entry: 2 },
+        Damaged { name: "a function whose schema has a malformed note", log: [FORMAT, r#"{"kind":"instructions","id":2,"text":"","functions":[{"name":"look","description":"","schema":{"type":"object","examples":false}}]}"#], entry: 2 },
         Damaged { name: "a function with something nobody knows", log: [FORMAT, r#"{"kind":"instructions","id":2,"text":"","functions":[{"name":"look","description":"","schema":{"type":"object"},"dream":1}]}"#], entry: 2 },
         Damaged { name: "an entry twice", log: [FORMAT, BRIEF, HELLO, HELLO], entry: 4 },
         Damaged { name: "a kind nobody knows", log: [FORMAT, BRIEF, r#"{"kind":"dream","id":3}"#], entry: 3 },

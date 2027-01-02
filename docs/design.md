@@ -188,7 +188,11 @@ A function has a name, a description, a JSON Schema for its input, an optional t
 | `additionalProperties` | `true` or `false`, not a schema |
 | `items` | One schema for every element |
 
-`$schema`, `$comment`, `title`, `description`, `default` and `examples` are allowed and ask for no check. The core does not fill in a `default`. Any other keyword is refused, such as `anyOf`, `$ref`, `pattern`, `format` or `minimum`. So are a schema that is `true` or `false`, a keyword or property that is there twice, and a schema nested more than 64 levels deep.
+`$comment`, `title`, `description`, `default` and `examples` are allowed and ask for no check of the input. They still have to be valid: the first three are strings, and `examples` is a list. The core does not fill in a `default`.
+
+`$schema` may say which version of JSON Schema is meant, only at the top of the schema. The core takes 2020-12, 2019-09, draft 7 and draft 6, because the keywords above mean the same in all four. Any other version is refused, as its keywords could mean something else. A schema without `$schema` is read the same way.
+
+Any other keyword is refused, such as `anyOf`, `$ref`, `pattern`, `format` or `minimum`. So are a schema that is `true` or `false`, a keyword or property that is there twice, and a schema nested more than 64 levels deep.
 
 **Proposed,** for short scripts written by the model, which the kit runs:
 

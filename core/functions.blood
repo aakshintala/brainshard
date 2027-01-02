@@ -22,6 +22,9 @@ priv const MAX_NAME: u64 = 64
 /// than `std.json.MAX_DEPTH` could not be read back. It also bounds the recursion below.
 priv const MAX_SCHEMA_DEPTH: u64 = 64
 
+/// What a schema as a whole describes. Every value inside it has a longer name.
+priv const ROOT: str = "input"
+
 /// Names the function that can't be declared, and why.
 priv struct BadFunction { name: str, why: str }
 
@@ -67,10 +70,10 @@ priv fn schema_problem(schema: str) -> Option<str> {
         // Checks the whole text, also what is not looked at below.
         std.json.Doc.parse_bytes_with(bytes, .{ max_depth: MAX_SCHEMA_DEPTH, surrogates: .Reject })?
         let root = std.json.Cursor.new(bytes)
-        if find_schema_problem(root, "input")? is .Some(why) { return .Some(why) }
+        if find_schema_problem(root, ROOT)? is .Some(why) { return .Some(why) }
         let kind = root.get_field("type")?
         if kind is .Some(named) && named.kind()? == .Str && named.as_str()? == "object" { return .None }
-        .Some("input: the type has to be \"object\"")
+        .Some("$ROOT: the type has to be \"object\"")
     } catch {
         bad => .Some("the schema can't be read: expected ${bad.expected} at byte ${bad.at} of it")
     }
@@ -98,13 +101,33 @@ priv fn find_schema_problem(schema: std.json.Cursor, at: str) -> Option<str> fai
                 if find_schema_problem(field.value, "$at[]")? is .Some(why) { return .Some(why) }
                 .None
             }
-            // These say something about a value and ask for no check.
-            "$$schema" | "$$comment" | "title" | "description" | "default" | "examples" => .None,
+            "$$schema" => find_version_problem(field.value, at == ROOT)?,
+            // The rest say something about a value and ask for no check of it.
+            "$$comment" | "title" | "description" => if field.value.kind()? == .Str { .None } else { .Some("has to be a string") },
+            "examples" => if field.value.kind()? == .Array { .None } else { .Some("has to be a list") },
+            "default" => .None,
             _ => .Some("is not a keyword that the core checks"),
         }
         if problem is .Some(why) { return .Some("$at: ${excerpt(keyword)} $why") }
     }
     .None
+}
+
+/// The keywords that the core checks mean the same in each version taken here. In another one they could
+/// mean something else: to draft 4, `1.0` is not an integer.
+priv fn find_version_problem(value: std.json.Cursor, at_root: bool) -> Option<str> fails { std.json.Bad } {
+    if value.kind()? != .Str { return .Some("has to be a string") }
+    // JSON Schema allows it further down only next to `$id`, which the core refuses.
+    if !at_root { return .Some("can only stand at the top of the schema") }
+    match value.as_str()? {
+        "https://json-schema.org/draft/2020-12/schema"
+        | "https://json-schema.org/draft/2019-09/schema"
+        | "http://json-schema.org/draft-07/schema#"
+        | "http://json-schema.org/draft-07/schema"
+        | "http://json-schema.org/draft-06/schema#"
+        | "http://json-schema.org/draft-06/schema" => .None,
+        _ => .Some("names a version of JSON Schema that the core does not know"),
+    }
 }
 
 priv fn find_type_problem(value: std.json.Cursor) -> Option<str> fails { std.json.Bad } {
