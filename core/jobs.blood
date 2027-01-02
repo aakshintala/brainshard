@@ -1,5 +1,6 @@
 /// OpenAI's video service, which makes a video as a job: writes the requests that start a job, look at it and collect
-/// what it made, and reads what the service says of it. `Single` decides what follows from that.
+/// what it made, and reads what the service says of it. A service of the same shape can offer more, as `JobRules` says: to
+/// find a job by our name, to take a name or a key once, and to cancel. `Single` decides what follows from that.
 namespace brainshard
 
 priv const VIDEOS_PATH: str = "/v1/videos"
@@ -7,12 +8,37 @@ priv const VIDEOS_PATH: str = "/v1/videos"
 /// Longer than any id of the service. An id goes into a path and into the log.
 priv const MAX_JOB_ID: u64 = 200
 
+/// What a service promises about its jobs, beyond starting, looking and collecting. OpenAI promises none of it. The app
+/// answers for it: a promise that the service doesn't keep can pay for a job twice.
+@derive(Copy, Eq, Show, std.Json)
+pub struct JobRules {
+    /// A job can be looked up by the name of its call.
+    pub finds: bool = false,
+    /// It refuses to start a job whose name was used before.
+    pub refuses_used_names: bool = false,
+    /// For so long after a start, another start with the same name is the same job, and is paid for once.
+    @std.Json(omit_empty)
+    pub same_key_seconds: Option<u64> = .None,
+    /// It can be asked to cancel a job, and that never deletes a result.
+    pub cancels: bool = false,
+}
+
+/// What a lookup by name says.
+priv enum JobFound {
+    Job { id: str },
+    /// The service knows no job of this name now.
+    Nothing,
+    /// The answer can't be used. Asking again is safe.
+    Unclear { why: str },
+}
+
 /// What the service says of a job.
 priv enum JobNews {
     Working { progress: Option<u64> },
     /// It can be collected, until `by` if the service named a time.
     Made { by: Option<u64> },
     Failed { why: str },
+    Cancelled,
     /// The answer can't be used. Asking again is safe.
     Unclear { why: str },
 }
@@ -22,11 +48,20 @@ fn job_request(call: SingleCall) -> Request {
     w.begin_object()
     w.field_str("model", call.model)
     w.field_str("prompt", call.text)
+    // OpenAI's service has no such field, so it goes only to one that does something with it.
+    if call.jobs is .Some(rules) && (rules.finds || rules.same_key_seconds.is_some()) { w.field_str("name", call.name) }
     w.end_object()
     .SendMedia { path: VIDEOS_PATH.clone(), body: .Json { body: w.finish() }, keep: .Nothing }
 }
 
 fn job_path(job: str) -> str { "$VIDEOS_PATH/$job" }
+
+/// The name is one that `is_job_id` takes, so it needs no escapes.
+fn job_find_path(name: str) -> str { "$VIDEOS_PATH?name=$name" }
+
+fn job_cancel(job: str) -> Request {
+    .SendMedia { path: "$VIDEOS_PATH/$job/cancel", body: .Json { body: "{}" }, keep: .Nothing }
+}
 
 /// The video has no link of its own: this address holds for as long as the service keeps the video.
 fn job_content_path(job: str) -> str { "$VIDEOS_PATH/$job/content" }
@@ -48,6 +83,22 @@ fn started_job(data: [u8]) -> Option<str> {
     if is_job_id(id) { .Some(id) } else { .None }
 }
 
+/// Anything odd is unclear and not "nothing", since a job can be started again after nothing was found.
+fn found_job(data: [u8], name: str) -> JobFound {
+    try {
+        std.json.Doc.parse_bytes(data)?
+        let jobs = std.json.Cursor.new(data).field("data")?
+        let found: JobFound = .Nothing
+        while jobs.next_elem()? is .Some(job) {
+            if job.field("name")?.as_str()? != name { return .Unclear { why: "the service answered about another name" } }
+            let id = job.field("id")?.as_str()?
+            if !is_job_id(id) { return .Unclear { why: "the service gave no id of a job that can be used" } }
+            if found is .Nothing { found = .Job { id } }
+        }
+        found
+    } catch { bad => .Unclear { why: cannot_read(bad, data) } }
+}
+
 fn job_news(data: [u8], job: str) -> JobNews {
     try {
         std.json.Doc.parse_bytes(data)?
@@ -60,12 +111,15 @@ fn job_news(data: [u8], job: str) -> JobNews {
             let said = try { error_text(all.field("error")?)? } catch { _ => "it gave no reason" }
             return .Failed { why: "the service failed: $said" }
         }
+        if status == "cancelled" || status == "canceled" { return .Cancelled }
         .Unclear { why: "the service gave a status that is not known here: ${excerpt(status)}" }
     } catch {
-        bad => .Unclear {
-            why: "the service sent what can't be read: expected ${bad.expected} at byte ${bad.at} of ${excerpt(std.text.from_utf8_lossy(data))}",
-        }
+        bad => .Unclear { why: cannot_read(bad, data) },
     }
+}
+
+priv fn cannot_read(bad: std.json.Bad, data: [u8]) -> str {
+    "the service sent what can't be read: expected ${bad.expected} at byte ${bad.at} of ${excerpt(std.text.from_utf8_lossy(data))}"
 }
 
 /// The job that a message of the service's webhook says is over. None if it says nothing like that.

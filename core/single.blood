@@ -15,6 +15,10 @@ pub struct SingleCall {
     /// What to make. Without it, the model answers `text` with text.
     @std.Json(omit_empty)
     pub makes: Option<MediaCall> = .None,
+    /// What the service promises about jobs, for a call that is one. Without it, a start whose reply is lost is never
+    /// looked up or sent again, and a job that was sent can't be stopped.
+    @std.Json(omit_empty)
+    pub jobs: Option<JobRules> = .None,
     /// What the app thinks that the call will cost. It stands until somebody gives a figure.
     @std.Json(omit_empty)
     pub estimate: Option<Figures> = .None,
@@ -58,7 +62,8 @@ pub enum SingleEnding {
     Done,
     /// The service reported a failure, the policy said no, or the request could not be sent.
     Failed,
-    /// The app gave it up. If it had been sent, it can still cost money.
+    /// The app gave it up. If it had been sent, it can still cost money. A job that was sent ends like this only when
+    /// the service says that it cancelled the job.
     Cancelled,
     /// The service made the reply, and it can't be used or can no longer be had. Or it no longer has the job.
     Lost,
@@ -76,6 +81,7 @@ pub enum SingleInput {
     Lines { id: RequestId, lines: Vec<str> },
     Saved { id: RequestId },
     Decided { question: u64, decision: Decision },
+    TimeIs { id: RequestId, seconds: u64 },
     TimeUp { id: RequestId },
     Status { id: RequestId, status: u64 },
     Bytes { id: RequestId, bytes: Vec<u8> },
@@ -86,8 +92,8 @@ pub enum SingleInput {
     /// The same, but the host could not store it.
     NotStored { id: RequestId, why: str },
     Failed { id: RequestId, why: str },
-    /// Give the call up. If it has been sent, the host should then close the connection. A job that was sent can't be
-    /// given up.
+    /// Give the call up. If it has been sent, the host should then close the connection. For a job that was sent this is
+    /// only a request, and the connection stays: see `SingleEvent.GivenUp`.
     Cancel,
     /// Look at the job now, or try again what failed when it was last looked at. The host decides how often.
     Check,
@@ -120,6 +126,12 @@ pub enum SingleEvent {
     /// The service has made the result, and the log says so. It is collected now. The service keeps it until `by`, in
     /// seconds since 1970, if it named a time.
     Ready { by: Option<u64> },
+    /// The app gave up a job that was sent. If that is `saved`, the job is never started again, also after a restart, and
+    /// the service is asked to cancel it once it has said that the job still runs. Otherwise `why` says what went wrong, and
+    /// nothing was asked: `SingleInput.Cancel` can be given again. The call goes on until the service says how it ended.
+    GivenUp { saved: bool, why: str },
+    /// What came of asking the service to cancel. The call is not over yet, and can still be done and cost money.
+    CancelAnswered { how: CancelAnswer, why: str },
     /// The model said this. It is not in the log before the call has ended as done.
     Text { text: str },
     /// The call is over. `text` is the whole reply if it is done, and otherwise `why` says what happened. `media` is
@@ -138,6 +150,17 @@ pub enum SingleEvent {
 }
 
 @derive(Copy, Eq, Show)
+pub enum CancelAnswer {
+    /// The service took the request. Whether it stops the job is still to be seen.
+    Accepted,
+    Refused,
+    /// The result was made before the service was asked, so it was not asked. It is collected.
+    TooLate,
+    /// This service can't be asked, so the job goes on.
+    Unsupported,
+}
+
+@derive(Copy, Eq, Show)
 pub enum SingleRefusal {
     NotOpen,
     AlreadyOpen,
@@ -153,10 +176,12 @@ pub enum SingleRefusal {
     NoSound,
     /// The service takes no instructions for an image, a transcript or a video.
     NoInstructions,
-    /// It is too late to cancel: the call is over.
+    /// The name of a job that `JobRules` is given for can have only letters, digits, `_` and `-`, and 200 of them.
+    BadName,
+    /// It is too late: the call is over, or the result of the job is made.
     TooLate,
-    /// The job was sent, and nothing here can stop it.
-    JobStarted,
+    /// The job was given up before.
+    GivenUpBefore,
     /// The call is no job, or the job was not sent yet.
     NoJob,
     /// The message is about another job.
@@ -169,8 +194,8 @@ pub enum SingleRefusal {
     NoFigures,
 }
 
-/// The requests are those of `Core`: `Read`, `Save`, `AskPolicy`, `Timer`, `Send`, `SendMedia` and `Get`,
-/// and no others.
+/// The requests are those of `Core`: `Read`, `Save`, `AskPolicy`, `Timer`, `Clock`, `Send`, `SendMedia` and
+/// `Get`, and no others.
 @derive(Eq, Show)
 pub enum SingleOutput {
     Ask { id: RequestId, request: Request },
@@ -191,8 +216,12 @@ priv enum SingleEntry {
         id: u64, question: u64, how: Ruling, @std.Json(omit_empty) tokens: Option<u64>,
         @std.Json(omit_empty) seconds: Option<u64>, @std.Json(omit_empty) why: str,
     },
-    /// The request is about to be sent.
-    SingleSending { id: u64, call: u64 },
+    /// The request is about to be sent. `at` is the time just before, if a key has to be checked against it.
+    SingleSending { id: u64, call: u64, @std.Json(omit_empty) at: Option<u64> },
+    /// Nobody knows what became of the start, and it is about to be sent again under this safeguard.
+    SingleRestart { id: u64, call: u64, by: Safeguard },
+    /// The app gave up the job that was sent. It is never started again.
+    SingleCancel { id: u64, call: u64 },
     /// The service runs the call as `job`. Nothing has been asked about it yet.
     SingleJob { id: u64, call: u64, job: str },
     /// The service has made the result, which is about to be collected.
@@ -203,6 +232,31 @@ priv enum SingleEntry {
     },
     /// The last one counts.
     SingleCost { id: u64, call: u64, basis: Basis, @std.Json(omit_empty) figures: Option<Figures> },
+}
+
+/// Why a second start can't make a second job.
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+priv enum Safeguard {
+    /// The service refuses a name that was used before.
+    Name,
+    /// The service takes the same key for the same job.
+    Key,
+}
+
+/// How far giving up a job that was sent has come.
+@derive(Copy, Eq)
+priv enum GivingUp {
+    No,
+    /// It is to be saved as soon as no other save is under way.
+    Wanted,
+    Saving { request: RequestId },
+    /// It could not be saved. The job is still not started again here.
+    Unsaved,
+    /// The log has it. The service is asked once it says that the job still runs.
+    Saved,
+    /// The service has answered, or is not going to be asked.
+    Answered,
 }
 
 /// Where the log has the call.
@@ -216,8 +270,11 @@ priv enum SingleState {
     Saving { request: RequestId, entry: SingleEntry },
     /// There is no request once the policy has said that the answer comes later.
     Asking { request: Option<RequestId> },
+    /// The time is asked for, just before a start.
+    Timing { request: RequestId },
     Receiving { request: RequestId, timer: Option<RequestId>, reply: Incoming },
-    /// The job runs at the service, and nothing is asked until the host says so.
+    /// The job runs at the service, or its start was lost, and nothing is asked until the host says so. Or only
+    /// `single_cancel` is being saved.
     Waiting,
     /// The call has ended, and nothing is being saved.
     Over,
@@ -225,7 +282,7 @@ priv enum SingleState {
 
 /// What the request about a job is for.
 @derive(Copy, Eq)
-priv enum JobStep { Start, Check, Collect }
+priv enum JobStep { Start, Find, Check, Cancel, Collect }
 
 priv enum SingleGate {
     Unasked,
@@ -249,6 +306,20 @@ pub struct Single {
     priv cancelled: bool = false,
     /// The request was sent, or may have been.
     priv sent: bool = false,
+    /// When it was first about to be sent, if the log says so.
+    priv sent_at: Option<u64> = .None,
+    /// The latest time that the host gave.
+    priv latest: u64 = 0,
+    /// The log has a `single_restart`.
+    priv restarted: bool = false,
+    /// It had one when it was opened. The clock may have been read after that, and the log doesn't say what it showed. So
+    /// nobody can tell whether it has gone back since, and the key is not trusted again.
+    priv clock_lost: bool = false,
+    /// Why nobody knows what became of the start.
+    priv lost: str = "",
+    priv giving_up: GivingUp = .No,
+    /// The log has `single_cancel`.
+    priv cancel_saved: bool = false,
     priv end: Option<SingleEnd> = .None,
     /// What the service calls the job, or "" before that is known.
     priv job: str = "",
@@ -308,6 +379,7 @@ pub fn Single.step(mut c: Single, move input: SingleInput) -> Vec<SingleOutput> 
                 }
             }
         }
+        .TimeIs { id, seconds } => if c.state is .Timing { request } && request == id { c.time_told(seconds) } else { [] },
         .TimeUp { id } => if c.times(id) {
             c.finish(.Unknown, "the reply was not over when the policy's time limit ran out")
         } else {
@@ -358,6 +430,10 @@ priv fn Single.make(mut c: Single, move call: SingleCall) -> Vec<SingleOutput> {
 /// Why this call can't be made, before anything is saved.
 priv fn SingleCall.problem(call: SingleCall) -> Option<SingleRefusal> {
     if call.name.is_empty() { return .Some(.NoName) }
+    if call.jobs.is_some() {
+        if !(call.makes is .Some(.Video { .. })) { return .Some(.NoJob) }
+        if !is_job_id(call.name) { return .Some(.BadName) }
+    }
     let .Some(makes) = call.makes else { return .None }
     makes.problem(call.instructions)
 }
@@ -371,6 +447,10 @@ priv fn Single.made_type(c: Single) -> Option<str> {
 /// Whether the service runs the call as a job.
 priv fn Single.is_job(c: Single) -> bool { c.call is .Some(SingleCall { makes: .Some(.Video { .. }), .. }) }
 
+priv fn Single.rules(c: Single) -> JobRules {
+    if c.call is .Some(SingleCall { jobs: .Some(rules), .. }) { rules } else { JobRules {} }
+}
+
 priv fn Single.save_call(mut c: Single) -> Vec<SingleOutput> {
     let .Some(call) = c.call else { return [] }
     let entry: SingleEntry = .SingleCall { id: c.entries + 1, call: call.clone() }
@@ -378,17 +458,61 @@ priv fn Single.save_call(mut c: Single) -> Vec<SingleOutput> {
 }
 
 priv fn Single.cancel(mut c: Single) -> Vec<SingleOutput> {
-    if c.is_job() && c.sent && c.end.is_none() && !(c.state is .Reading { .. } || c.state is .Closed) { return refuse(.JobStarted) }
+    if c.is_job() && c.sent && c.end.is_none() && !(c.state is .Reading { .. } || c.state is .Closed) { return c.give_up() }
     match c.state {
         .Closed | .Reading { .. } => { return refuse(.NotOpen) }
         .Blank => { return refuse(.NoCall) }
         .Receiving { .. } => { return c.finish(.Cancelled, "the app cancelled the call") }
         .Over => { return refuse(.TooLate) }
-        .Saving { .. } | .Asking { .. } | .Waiting => {}
+        .Saving { .. } | .Asking { .. } | .Timing { .. } | .Waiting => {}
     }
     if c.end.is_some() { return refuse(.TooLate) }
     c.cancelled = true
-    if c.state is .Asking { .. } { c.go_on() } else { [] }
+    if c.state is .Asking { .. } || c.state is .Timing { .. } { c.go_on() } else { [] }
+}
+
+/// Gives up a job that was sent. That is saved at once, also while a reply is still to come, so that a restart knows it.
+priv fn Single.give_up(mut c: Single) -> Vec<SingleOutput> {
+    // Some services delete a finished job when they are asked to cancel it, and the result may have been paid for.
+    if c.made || c.ready { return refuse(.TooLate) }
+    if !(c.giving_up is .No || c.giving_up is .Unsaved) { return refuse(.GivenUpBefore) }
+    c.giving_up = .Wanted
+    if c.state is .Saving { .. } { [] } else { c.save_cancel() }
+}
+
+/// The only save that can go on beside a request. `go_on` starts nothing until it is over.
+priv fn Single.save_cancel(mut c: Single) -> Vec<SingleOutput> {
+    let request = c.next_request()
+    c.giving_up = .Saving { request }
+    let entry: SingleEntry = .SingleCancel { id: c.entries + 1, call: CALL_ENTRY }
+    [.Ask { id: request, request: .Save { entry: c.entries + 1, line: std.json.encode(entry) } }]
+}
+
+/// The save of `single_cancel` is over. `failure` says why it failed, or is "".
+priv fn Single.give_up_heard(mut c: Single, failure: str) -> Vec<SingleOutput> {
+    let outputs: Vec<SingleOutput> = []
+    if failure.is_empty() {
+        c.add(.SingleCancel { id: c.entries + 1, call: CALL_ENTRY })
+        outputs.append_move(c.tell_given_up())
+        c.again = true
+    } else {
+        c.giving_up = .Unsaved
+        outputs.push(.Tell { event: .GivenUp { saved: false, why: "it could not be saved: $failure" } })
+    }
+    if c.state is .Waiting { outputs.append_move(c.go_on()) }
+    outputs
+}
+
+priv fn Single.tell_given_up(mut c: Single) -> Vec<SingleOutput> {
+    let outputs = told(.GivenUp { saved: true, why: "" })
+    if c.made {
+        c.giving_up = .Answered
+        outputs.push(.Tell { event: .CancelAnswered { how: .TooLate, why: "" } })
+    } else if !c.rules().cancels {
+        c.giving_up = .Answered
+        outputs.push(.Tell { event: .CancelAnswered { how: .Unsupported, why: "" } })
+    }
+    outputs
 }
 
 priv fn Single.cost_known(mut c: Single, move figures: Figures) -> Vec<SingleOutput> {
@@ -424,9 +548,11 @@ priv fn Single.lines_read(mut c: Single, lines: Vec<str>) -> Vec<SingleOutput> {
             c.state = .Blank
             return told(.NeedsCall)
         }
+        c.clock_lost = c.restarted
         let outputs = told(.Opened { name: call.name.clone() })
         if c.end.is_some() { outputs.append_move(c.tell_end(true)) }
         if c.cost is .Some(cost) { outputs.push(.Tell { event: .Cost { cost: cost.clone(), saved: true } }) }
+        if c.cancel_saved && c.end.is_none() { outputs.append_move(c.tell_given_up()) }
         if c.job_saved && c.end.is_none() {
             outputs.push(.Tell { event: .Started { job: c.job.clone(), saved: true } })
             if c.ready { outputs.push(.Tell { event: .Ready { by: c.by } }) }
@@ -434,7 +560,8 @@ priv fn Single.lines_read(mut c: Single, lines: Vec<str>) -> Vec<SingleOutput> {
             c.again = true
         } else if c.sent && c.end.is_none() {
             // It must not be paid for twice.
-            c.end = .Some(SingleEnd { how: .Unknown, why: "the log was opened again before the ending was saved" })
+            outputs.append_move(c.start_lost("the log was opened again before the ending was saved", true))
+            return outputs
         }
         outputs.append_move(c.go_on())
         return outputs
@@ -459,7 +586,7 @@ priv fn read_single(line: str, want: u64) -> Result<SingleEntry, BadLine> {
     let id = match entry {
         .Format { id, .. } | .SingleCall { id, .. } | .SingleQuestion { id, .. } | .PolicyAnswer { id, .. } => id,
         .SingleSending { id, .. } | .SingleEnded { id, .. } | .SingleCost { id, .. } => id,
-        .SingleJob { id, .. } | .SingleReady { id, .. } => id,
+        .SingleJob { id, .. } | .SingleReady { id, .. } | .SingleRestart { id, .. } | .SingleCancel { id, .. } => id,
     }
     if id != want { return .Err(BadLine { why: "the id is $id" }) }
     if entry is .Format { version, .. } && version != FORMAT_VERSION {
@@ -477,6 +604,11 @@ priv fn Single.add(mut c: Single, entry: SingleEntry) -> bool {
         .SingleQuestion { call, .. } => unsent && call == CALL_ENTRY && c.gate is .Unasked,
         .PolicyAnswer { question, .. } => unsent && c.gate is .Asked { question: open } && open == question,
         .SingleSending { call, .. } => unsent && call == CALL_ENTRY && (c.gate is .Unasked || c.gate is .Allowed { .. }),
+        .SingleRestart { call, by, .. } => {
+            call == CALL_ENTRY && c.is_job() && c.sent && c.end.is_none() && !c.job_saved && !c.cancel_saved && c.guard() == .Some(by)
+        }
+        // The call may have ended since the app gave it up, and the log lacks that.
+        .SingleCancel { call, .. } => call == CALL_ENTRY && c.is_job() && c.sent && !c.end_saved && !c.cancel_saved,
         .SingleJob { call, job, .. } => {
             call == CALL_ENTRY && c.is_job() && c.sent && c.end.is_none() && !c.job_saved && is_job_id(job)
         }
@@ -487,6 +619,7 @@ priv fn Single.add(mut c: Single, entry: SingleEntry) -> bool {
         .SingleEnded { call, how, media, .. } => {
             // A job is collected only after the log says that it can be, and lost only if it was there.
             let job_fits = !c.is_job() || (how != .Done || c.ready) && (how != .Lost || c.job_saved)
+                && (how != .Cancelled || c.never_sent() || c.cancel_saved && c.job_saved)
             let needs_sending = how == .Done || how == .Lost || how == .Unknown || !media.is_empty()
             let media_fits = if c.made_type().is_some() { how != .Done || !media.is_empty() } else { media.is_empty() }
             call == CALL_ENTRY && c.entries >= CALL_ENTRY && !c.end_saved && (c.sent || !needs_sending) && media_fits
@@ -495,7 +628,7 @@ priv fn Single.add(mut c: Single, entry: SingleEntry) -> bool {
         .SingleCost { call, basis, figures, .. } => {
             let some = figures is .Some(all) && all.any()
             // Only a cancel can take a saved `single_sending` back before anything is sent.
-            let unpaid = !c.sent || c.end is .Some(SingleEnd { how: .Cancelled, .. })
+            let unpaid = !c.sent || c.end is .Some(SingleEnd { how: .Cancelled, .. }) && c.never_sent()
             // What was never sent costs nothing, and no figure follows that.
             let free = c.cost is .Some(Cost { basis: .Nothing, .. })
             call == CALL_ENTRY && c.end_saved && !free && (if basis == .Nothing { unpaid } else { c.sent })
@@ -511,7 +644,15 @@ priv fn Single.add(mut c: Single, entry: SingleEntry) -> bool {
         .PolicyAnswer { how, tokens, seconds, why, .. } => {
             c.gate = if how == .Yes { .Allowed { limit: Limit { tokens, seconds } } } else { .Refused { why: why.clone() } }
         }
-        .SingleSending { .. } => { c.sent = true }
+        .SingleSending { at, .. } => {
+            c.sent = true
+            c.sent_at = at
+        }
+        .SingleRestart { .. } => { c.restarted = true }
+        .SingleCancel { .. } => {
+            c.cancel_saved = true
+            c.giving_up = .Saved
+        }
         .SingleJob { job, .. } => {
             c.job = job.clone()
             c.job_saved = true
@@ -532,8 +673,23 @@ priv fn Single.add(mut c: Single, entry: SingleEntry) -> bool {
     true
 }
 
+/// Whether the log leaves it open that nothing was sent after `single_sending`.
+priv fn Single.never_sent(c: Single) -> bool { !c.job_saved && !c.restarted && !c.cancel_saved }
+
+/// What makes it safe to send the start of a job again. A service that can find jobs is always asked first.
+priv fn Single.guard(c: Single) -> Option<Safeguard> {
+    let rules = c.rules()
+    if rules.finds { return if rules.refuses_used_names { .Some(.Name) } else { .None } }
+    if rules.same_key_seconds.is_some() && c.sent_at.is_some() && !c.clock_lost { .Some(.Key) } else { .None }
+}
+
 /// The next step from what the log says and from what it still lacks.
 priv fn Single.go_on(mut c: Single) -> Vec<SingleOutput> {
+    if c.giving_up is .Saving { .. } {
+        // That save has the next place in the log, and its end leads on from here.
+        c.state = .Waiting
+        return []
+    }
     let id = c.entries + 1
     if c.end.is_none() && c.sent { return c.job_on() }
     if c.end.is_none() {
@@ -554,8 +710,10 @@ priv fn Single.go_on(mut c: Single) -> Vec<SingleOutput> {
         } else if c.gate is .Allowed { limit: Limit { seconds: .Some(_), .. } } && c.is_job() {
             // A job goes on at the service after any time limit here.
             c.end = .Some(SingleEnd { how: .Failed, why: "the policy's limit on seconds can't be kept for a job" })
+        } else if c.rules().same_key_seconds.is_some() {
+            return c.ask_time()
         } else {
-            return c.save(.SingleSending { id, call: CALL_ENTRY })
+            return c.save(.SingleSending { id, call: CALL_ENTRY, at: .None })
         }
     }
     if !c.end_saved && c.end is .Some(end) {
@@ -588,6 +746,7 @@ priv fn Single.owed(c: Single) -> Option<Cost> {
 }
 
 priv fn Single.saved(mut c: Single, id: RequestId) -> Vec<SingleOutput> {
+    if c.giving_up is .Saving { request } && request == id { return c.give_up_heard("") }
     if !(c.state is .Saving { request, .. } && request == id) { return [] }
     let .Saving { entry, .. } = move std.mem.replace(mut c.state, .Over) else { return [] }
     c.add(entry)
@@ -599,10 +758,14 @@ priv fn Single.saved(mut c: Single, id: RequestId) -> Vec<SingleOutput> {
             if !c.cancelled { return c.send() }
             c.sent = false
         }
+        // It was given up during the save, so `go_on` saves that, and nothing is sent.
+        .SingleRestart { by, .. } => if c.giving_up is .No { return if by == .Key { c.ask_time() } else { c.send() } },
+        .SingleCancel { .. } => {}
         .SingleJob { job, .. } => {
             outputs.push(.Tell { event: .Started { job: job.clone(), saved: true } })
             for id in c.heard { if id == job { c.again = true } }
             c.heard = []
+            if !(c.giving_up is .No) { c.again = true }
             if !c.again { outputs.push(.Tell { event: .Waiting { progress: .None, why: "" } }) }
         }
         .SingleReady { by, .. } => {
@@ -619,7 +782,8 @@ priv fn Single.saved(mut c: Single, id: RequestId) -> Vec<SingleOutput> {
     outputs
 }
 
-/// The only place that sends the request. It follows the save of `single_sending`, which the log can hold once.
+/// The only place that sends the request. It follows the save of `single_sending`, which the log can hold once, or of
+/// `single_restart`, which needs a safeguard.
 priv fn Single.send(mut c: Single) -> Vec<SingleOutput> {
     let .Some(call) = c.call else { return [] }
     let limit = if c.gate is .Allowed { limit } { limit } else { Limit {} }
@@ -632,6 +796,7 @@ priv fn Single.send(mut c: Single) -> Vec<SingleOutput> {
         outputs.push(.Ask { id, request: .Timer { seconds } })
     }
     let request = c.next_request()
+    c.step = .Start
     c.state = .Receiving { request, timer, reply: Incoming.new(limit.tokens) }
     outputs.push(.Ask { id: request, request: sending })
     outputs
@@ -764,7 +929,13 @@ priv fn Single.answer(mut c: Single, how: Ruling, limit: Limit, move why: str) -
 
 priv fn Single.failed(mut c: Single, id: RequestId, move why: str) -> Vec<SingleOutput> {
     if c.times(id) { return c.finish(.Unknown, "the host could not keep the policy's time limit: $why") }
+    if c.giving_up is .Saving { request } && request == id { return c.give_up_heard(why) }
     if c.receives(id) { return c.cut_off(why) }
+    if c.state is .Timing { request } && request == id {
+        // Without the time, the key can't be used later.
+        if !c.sent { return c.save(.SingleSending { id: c.entries + 1, call: CALL_ENTRY, at: .None }) }
+        return c.wait(.None, "the host could not tell the time: $why")
+    }
     if c.state is .Asking { request } && request == .Some(id) {
         return c.answer(.No, Limit {}, "the policy could not answer: $why")
     }
@@ -797,12 +968,15 @@ priv fn Single.save_failed(mut c: Single, entry: SingleEntry, move why: str) -> 
             // Trying again at once could go on for ever, so the host says when.
             c.again = false
             c.state = .Waiting
-            return [
-                .Tell { event: .Started { job: job.clone(), saved: false } },
-                .Tell { event: .Waiting { progress: .None, why: "the job's id could not be saved: $why" } },
-            ]
+            let outputs = told(.Started { job: job.clone(), saved: false })
+            outputs.push(.Tell { event: .Waiting { progress: .None, why: "the job's id could not be saved: $why" } })
+            if c.giving_up is .Wanted { outputs.append_move(c.save_cancel()) }
+            return outputs
         }
         .SingleReady { .. } => { return c.wait(.None, "it could not be saved that the result is ready: $why") }
+        .SingleRestart { .. } => { return c.wait(.None, "it could not be saved that the job is started again: $why") }
+        // `give_up_heard` deals with this one.
+        .SingleCancel { .. } => { return [] }
         .SingleEnded { .. } => {
             // Opening the log says the same. It finds a job again, so the ending of that stands.
             if c.sent && !c.job_saved { c.end = .Some(SingleEnd { how: .Unknown, why: "the ending could not be saved: $why" }) }
@@ -853,15 +1027,65 @@ priv fn Single.notice(mut c: Single, message: str) -> Vec<SingleOutput> {
 /// The next step of a job that was started. What it learns is saved before the request that depends on it.
 priv fn Single.job_on(mut c: Single) -> Vec<SingleOutput> {
     let id = c.entries + 1
-    if !c.job_saved { return c.save(.SingleJob { id, call: CALL_ENTRY, job: c.job.clone() }) }
-    if !c.again {
-        c.state = .Waiting
-        return []
+    if c.job.is_empty() {
+        if c.giving_up is .Wanted { return c.keep_waiting(c.save_cancel()) }
+        return c.recover()
     }
+    if !c.job_saved { return c.save(.SingleJob { id, call: CALL_ENTRY, job: c.job.clone() }) }
+    if c.giving_up is .Wanted { return c.keep_waiting(c.save_cancel()) }
+    if !c.again { return c.keep_waiting([]) }
     c.again = false
     if !c.made { return c.get(.Check, job_path(c.job), .Nothing) }
     if !c.ready || c.by != c.by_saved { return c.save(.SingleReady { id, call: CALL_ENTRY, by: c.by }) }
     c.get(.Collect, job_content_path(c.job), .Body)
+}
+
+priv fn Single.keep_waiting(mut c: Single, move outputs: Vec<SingleOutput>) -> Vec<SingleOutput> {
+    c.state = .Waiting
+    outputs
+}
+
+/// The start was sent, and nobody knows what became of it. If anything can be done about that, it is done `now`, or when
+/// the host next asks. Otherwise the call ends.
+priv fn Single.start_lost(mut c: Single, move why: str, now: bool) -> Vec<SingleOutput> {
+    c.lost = why.clone()
+    if !c.rules().finds && (c.guard().is_none() || !(c.giving_up is .No)) { return c.finish(.Unknown, why) }
+    if !now { return c.wait(.None, why) }
+    c.again = true
+    c.go_on()
+}
+
+/// The next step for a start that was lost: a lookup where the service has one, and else the same start with the same key.
+priv fn Single.recover(mut c: Single) -> Vec<SingleOutput> {
+    if !c.again { return c.keep_waiting([]) }
+    c.again = false
+    let .Some(call) = c.call else { return [] }
+    if c.rules().finds { return c.get(.Find, job_find_path(call.name), .Nothing) }
+    c.start_again(c.lost.clone())
+}
+
+/// Saves that the job is started again, if something makes that safe and the app still wants it. Otherwise the call ends.
+priv fn Single.start_again(mut c: Single, move why: str) -> Vec<SingleOutput> {
+    if c.giving_up is .No && c.guard() is .Some(by) { return c.save(.SingleRestart { id: c.entries + 1, call: CALL_ENTRY, by }) }
+    c.finish(.Unknown, why)
+}
+
+priv fn Single.ask_time(mut c: Single) -> Vec<SingleOutput> {
+    let request = c.next_request()
+    c.state = .Timing { request }
+    [.Ask { id: request, request: .Clock }]
+}
+
+priv fn Single.time_told(mut c: Single, seconds: u64) -> Vec<SingleOutput> {
+    let latest = c.latest
+    c.latest = std.num.max(latest, seconds)
+    if !c.sent { return c.save(.SingleSending { id: c.entries + 1, call: CALL_ENTRY, at: .Some(seconds) }) }
+    // It was given up after the save of `single_restart`.
+    if !(c.giving_up is .No) { return c.go_on() }
+    let .Some(at) = c.sent_at else { return c.finish(.Unknown, c.lost.clone()) }
+    if seconds < at || seconds < latest { return c.finish(.Unknown, "the clock has gone back, so the key of the job can't be trusted") }
+    if seconds - at >= (c.rules().same_key_seconds ?? 0) { return c.finish(.Unknown, "the key of the job is no longer valid") }
+    c.send()
 }
 
 priv fn Single.get(mut c: Single, step: JobStep, move path: str, move keep: Keep) -> Vec<SingleOutput> {
@@ -890,18 +1114,53 @@ priv fn Single.job_heard(mut c: Single, broke: str) -> Vec<SingleOutput> {
     let passing = status == 408 || status == 429 || status >= 500
     match c.step {
         .Start => {
-            if refused { return c.finish(if passing && status != 429 { .Unknown } else { .Failed }, why) }
+            // A refusal of a second start says nothing about the first one.
+            if refused && !c.restarted && (!passing || status == 429) { return c.finish(.Failed, why) }
+            if refused { return c.start_lost(why, false) }
             if started_job(reply.data.view_of()) is .Some(job) {
                 c.job = job
                 return c.go_on()
             }
-            c.finish(.Unknown, if broke.is_empty() { "the service gave no id of a job that can be used" } else { why })
+            c.start_lost(if broke.is_empty() { "the service gave no id of a job that can be used" } else { why }, false)
+        }
+        .Find => {
+            if refused || !broke.is_empty() { return c.wait(.None, why) }
+            let name = if c.call is .Some(call) { call.name.clone() } else { "" }
+            match found_job(reply.data.view_of(), name) {
+                .Job { id } => {
+                    c.job = id
+                    c.again = true
+                    c.go_on()
+                }
+                .Nothing => c.start_again("the service has no job of this name, and the start may still be on its way"),
+                .Unclear { why: unclear } => c.wait(.None, unclear),
+            }
+        }
+        .Cancel => {
+            // Nobody knows whether it was taken, also if the connection was lost after a good status. The next look says
+            // whether it has to be asked again.
+            if passing || status == 0 || !broke.is_empty() { return c.wait(.None, "the service may not have been asked to cancel: $why") }
+            c.giving_up = .Answered
+            let outputs = told(.CancelAnswered {
+                how: if refused { .Refused } else { .Accepted }, why: if refused { why } else { "" },
+            })
+            c.again = true
+            outputs.append_move(c.go_on())
+            outputs
         }
         .Check => {
             if gone { return c.finish(.Lost, "the service no longer has the job: $why") }
             if refused || !broke.is_empty() { return c.wait(.None, why) }
             match job_news(reply.data.view_of(), c.job) {
-                .Working { progress } => c.wait(progress, ""),
+                .Working { progress } => {
+                    if !(c.giving_up is .Saved) { return c.wait(progress, "") }
+                    let request = c.next_request()
+                    c.step = .Cancel
+                    c.state = .Receiving { request, timer: .None, reply: Incoming.new(.None) }
+                    [.Ask { id: request, request: job_cancel(c.job) }]
+                }
+                // The log takes a job for cancelled only if it says that the app gave it up.
+                .Cancelled => c.finish(if c.cancel_saved { .Cancelled } else { .Failed }, "the service cancelled the job"),
                 .Unclear { why: unclear } => c.wait(.None, unclear),
                 .Failed { why: failure } => c.finish(.Failed, failure),
                 .Made { by } => {
@@ -909,7 +1168,13 @@ priv fn Single.job_heard(mut c: Single, broke: str) -> Vec<SingleOutput> {
                     // An answer without a time doesn't take back one that the service named before.
                     if by.is_some() { c.by = by }
                     c.again = true
-                    c.go_on()
+                    let outputs: Vec<SingleOutput> = []
+                    if c.giving_up is .Saved {
+                        c.giving_up = .Answered
+                        outputs.push(.Tell { event: .CancelAnswered { how: .TooLate, why: "" } })
+                    }
+                    outputs.append_move(c.go_on())
+                    outputs
                 }
             }
         }

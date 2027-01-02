@@ -27,11 +27,15 @@ struct SingleCase {
     store_fails: bool = false,
     /// What the service says each time that it is asked about a job. After these, the job is made and there.
     looks: Vec<Look> = [],
+    /// What the service answers when a job is started again. After these, it runs the job.
+    starts: Vec<Reply> = [],
+    /// What the clock says, in seconds. None when the host can't tell. After these, it is `SENT_AT`.
+    clocks: Vec<Option<u64>> = [],
     /// Each happens once, in order.
     acts: Vec<Act> = [],
     /// The body of the request, for a case that is about it. For media it is the whole request, as `shown_media` writes it.
     sent: str = "",
-    /// What was got from the service about a job.
+    /// What was asked of the service about a job, without its starts.
     gets: Vec<str> = [],
     events: Vec<SingleEvent>,
     /// The whole log at the end.
@@ -97,6 +101,8 @@ fn single_cases() -> Vec<SingleCase> {
     cases.append_move(refusal_cases())
     cases.append_move(media_cases())
     cases.append_move(job_cases())
+    cases.append_move(lost_start_cases())
+    cases.append_move(give_up_cases())
     for bad in bad_replies() { cases.push(bad_single(bad)) }
     cases
 }
@@ -730,11 +736,11 @@ fn job_cases() -> Vec<SingleCase> {
             gets: [LOOK.clone(), COLLECT.clone()],
             acts: [
                 gives("wait", .Told { message: "{" }), gives("wait", .Told { message: JOB_NOTICE.replace("completed", "deleted") }),
-                gives("wait", .Told { message: JOB_NOTICE.replace("video_1", "video_2") }), gives("wait", .Cancel),
+                gives("wait", .Told { message: JOB_NOTICE.replace("video_1", "video_2") }),
                 gives("wait", .Told { message: JOB_NOTICE }), gives("wait", .Check),
             ],
             events: join_events(job_done([
-                .Refused { why: .BadNotice }, .Refused { why: .BadNotice }, .Refused { why: .OtherJob }, .Refused { why: .JobStarted },
+                .Refused { why: .BadNotice }, .Refused { why: .BadNotice }, .Refused { why: .OtherJob },
             ]), [.Refused { why: .TooLate }]),
             ..whole.clone()
         },
@@ -789,6 +795,10 @@ fn job_cases() -> Vec<SingleCase> {
         },
         // The ends that are not a video.
         job_ends("a job fails", [looks(JOB_FAILED)], [LOOK.clone()], .Failed, "failed", "the service failed: Not that", false),
+        job_ends(
+            "the service cancels a job that the app did not give up", [looks(JOB_STOPPED)], [LOOK.clone()], .Failed, "failed",
+            "the service cancelled the job", false,
+        ),
         job_ends(
             "the service no longer has the job", [answers(404, JOB_GONE)], [LOOK.clone()], .Lost, "lost",
             "the service no longer has the job: the service answered 404: No such video", false,
@@ -906,6 +916,279 @@ fn job_cases() -> Vec<SingleCase> {
     ]
 }
 
+const JOB_STOPPED: str = r#"{"id":"video_1","object":"video","model":"sora-2","status":"cancelled","progress":40}"#
+
+/// Made up: no published service that is known here answers like this.
+const JOB_FOUND: str = r#"{"data":[{"id":"video_1","name":"sum-1"}]}"#
+const JOB_NOT_FOUND: str = r#"{"data":[]}"#
+
+const FINDS: JobRules = JobRules { finds: true }
+const FINDS_JSON: str = r#"{"finds":true,"refuses_used_names":false,"cancels":false}"#
+const NAMED: JobRules = JobRules { finds: true, refuses_used_names: true }
+const NAMED_JSON: str = r#"{"finds":true,"refuses_used_names":true,"cancels":false}"#
+const KEYED: JobRules = JobRules { same_key_seconds: .Some(600) }
+const KEYED_JSON: str = r#"{"finds":false,"refuses_used_names":false,"same_key_seconds":600,"cancels":false}"#
+const STOPS: JobRules = JobRules { cancels: true }
+const STOPS_JSON: str = r#"{"finds":false,"refuses_used_names":false,"cancels":true}"#
+
+const SENT_AT: u64 = 1000
+const SENDING_AT: str = r#"{"kind":"single_sending","id":3,"call":2,"at":1000}"#
+const FIND: str = "/v1/videos?name=sum-1, keep nothing"
+const JOB_STOP: str = "/v1/videos/video_1/cancel, keep nothing"
+const GIVEN_UP: SingleEvent = .GivenUp { saved: true, why: "" }
+const NO_MATCH: str = "the service has no job of this name, and the start may still be on its way"
+
+fn ruled(rules: JobRules) -> SingleCall { SingleCall { jobs: .Some(rules), ..VIDEO_CALL.clone() } }
+fn ruled_log(rules: str, sending: str, rest: Vec<str>) -> Vec<str> {
+    let call = VIDEO_JSON.replace("\"makes\":{\"kind\":\"video\"}", "\"makes\":{\"kind\":\"video\"},\"jobs\":$rules")
+    join([FORMAT.clone(), "{\"kind\":\"single_call\",\"id\":2,\"call\":$call}", sending.clone()], rest.clone())
+}
+fn again_line(id: u64, by: str) -> str { "{\"kind\":\"single_restart\",\"id\":$id,\"call\":2,\"by\":\"$by\"}" }
+fn cancel_line(id: u64) -> str { "{\"kind\":\"single_cancel\",\"id\":$id,\"call\":2}" }
+fn job_line(id: u64) -> str { JOB_LINE.replace("\"id\":4", "\"id\":$id") }
+
+/// The lines of a job that is made, collected and of unknown cost, from `id` on.
+fn made_lines(id: u64) -> Vec<str> {
+    [
+        JOB_READY_LINE.replace("\"id\":5", "\"id\":$id"), VIDEO_DONE.replace("\"id\":6", "\"id\":${id + 1}"),
+        cost_line(id + 2, "unknown", ""),
+    ]
+}
+fn over_lines(id: u64, how: str, why: str) -> Vec<str> { [ended_line(id, how, why), cost_line(id + 1, "unknown", "")] }
+fn video_made() -> Vec<SingleEvent> { [JOB_READY.clone(), stored(.Done, "", [VIDEO]), costs(.Unknown)] }
+fn cancel_heard(how: CancelAnswer, why: str) -> SingleEvent { .CancelAnswered { how, why: why.clone() } }
+
+/// The start of a job was lost: looked up, started again, or neither.
+fn lost_start_cases() -> Vec<SingleCase> {
+    let named = SingleCase {
+        name: "a lost start that is not found is sent again where a used name is refused", call: ruled(NAMED),
+        before: ruled_log(NAMED_JSON, SENDING, []), looks: [looks(JOB_NOT_FOUND)], starts: [Reply { body: JOB_QUEUED }], acts: [check()],
+        sent: r#"/v1/videos {"model":"sora-2","prompt":"A cat","name":"sum-1"}, keep nothing"#,
+        gets: [FIND.clone(), LOOK.clone(), COLLECT.clone()], events: opened(join_events([STARTED.clone(), waits("")], video_made())),
+        log: ruled_log(NAMED_JSON, SENDING, join([again_line(4, "name"), job_line(5)], made_lines(6))),
+    }
+    let keyed = SingleCase {
+        name: "a lost start is sent again in the last second of its key", call: ruled(KEYED), before: ruled_log(KEYED_JSON, SENDING_AT, []),
+        looks: [], clocks: [.Some(1599)], gets: [LOOK.clone(), COLLECT.clone()],
+        log: ruled_log(KEYED_JSON, SENDING_AT, join([again_line(4, "key"), job_line(5)], made_lines(6))), ..named.clone()
+    }
+    let too_old = "the key of the job is no longer valid"
+    let gone_back = "the clock has gone back, so the key of the job can't be trusted"
+    let found = opened(join_events([STARTED.clone()], video_made()))
+    [
+        named.clone(),
+        keyed.clone(),
+        SingleCase {
+            name: "a lost start is found by its name", call: ruled(FINDS), before: ruled_log(FINDS_JSON, SENDING, []), looks: [], starts: [],
+            acts: [], events: found, log: ruled_log(FINDS_JSON, SENDING, join([job_line(4)], made_lines(5))), ..named.clone()
+        },
+        SingleCase {
+            name: "a lost start that is not found is not sent again where a used name can be taken", call: ruled(FINDS),
+            before: ruled_log(FINDS_JSON, SENDING, []), starts: [], acts: [], gets: [FIND.clone()],
+            events: opened([ends(.Unknown, NO_MATCH), costs(.Unknown)]),
+            log: ruled_log(FINDS_JSON, SENDING, over_lines(4, "unknown", NO_MATCH)), ..named.clone()
+        },
+        SingleCase {
+            name: "lookups that can't be used lead to no start",
+            looks: [
+                answers(500, JOB_GONE), Look { reply: Reply { status: 0 } }, looks("{}"), looks(JOB_FOUND.replace("sum-1", "sum-2")),
+                looks(JOB_FOUND.replace("video_1", "../files")), looks(JOB_FOUND),
+            ],
+            starts: [], acts: [check(), check(), check(), check(), check()],
+            gets: [FIND.clone(), FIND.clone(), FIND.clone(), FIND.clone(), FIND.clone(), FIND.clone(), LOOK.clone(), COLLECT.clone()],
+            events: opened(join_events([
+                waits("the service answered 500: No such video"), waits("connection lost"),
+                waits("the service sent what can't be read: expected field at byte 1 of {}"), waits("the service answered about another name"),
+                waits("the service gave no id of a job that can be used"), STARTED.clone(),
+            ], video_made())),
+            log: ruled_log(NAMED_JSON, SENDING, join([job_line(4)], made_lines(5))), ..named.clone()
+        },
+        SingleCase {
+            name: "the second start is refused because the first one arrived", starts: [Reply { status: 409, body: JOB_GONE }],
+            gets: [FIND.clone(), FIND.clone(), LOOK.clone(), COLLECT.clone()],
+            events: opened(join_events([waits("the service answered 409: No such video"), STARTED.clone()], video_made())), ..named.clone()
+        },
+        SingleCase {
+            name: "it can't be saved at first that a job is started again", looks: [looks(JOB_NOT_FOUND), looks(JOB_NOT_FOUND)],
+            acts: [fails("save 4"), check(), check()], gets: [FIND.clone(), FIND.clone(), LOOK.clone(), COLLECT.clone()],
+            events: opened(join_events([
+                waits("it could not be saved that the job is started again: disk full"), STARTED.clone(), waits(""),
+            ], video_made())),
+            ..named.clone()
+        },
+        SingleCase {
+            name: "a key that has run out", clocks: [.Some(1600)], starts: [], acts: [], gets: [],
+            events: opened([ends(.Unknown, too_old), costs(.Unknown)]),
+            log: ruled_log(KEYED_JSON, SENDING_AT, join([again_line(4, "key")], over_lines(5, "unknown", too_old))), ..keyed.clone()
+        },
+        SingleCase {
+            name: "a clock that has gone back", clocks: [.Some(999)], starts: [], acts: [], gets: [],
+            events: opened([ends(.Unknown, gone_back), costs(.Unknown)]),
+            log: ruled_log(KEYED_JSON, SENDING_AT, join([again_line(4, "key")], over_lines(5, "unknown", gone_back))), ..keyed.clone()
+        },
+        SingleCase {
+            name: "the clock may have gone back since a second start before the crash",
+            before: ruled_log(KEYED_JSON, SENDING_AT, [again_line(4, "key")]), clocks: [], starts: [], acts: [], gets: [],
+            events: opened([ends(.Unknown, NEVER_SAVED), costs(.Unknown)]),
+            log: ruled_log(KEYED_JSON, SENDING_AT, join([again_line(4, "key")], over_lines(5, "unknown", NEVER_SAVED))), ..keyed.clone()
+        },
+        SingleCase {
+            name: "the time can't be told before the second start", clocks: [.None, .Some(1000)], acts: [check(), check()],
+            events: opened(join_events([waits("the host could not tell the time: no clock"), STARTED.clone(), waits("")], video_made())),
+            log: ruled_log(KEYED_JSON, SENDING_AT, join([again_line(4, "key"), again_line(5, "key"), job_line(6)], made_lines(7))),
+            ..keyed.clone()
+        },
+        SingleCase {
+            name: "the time can't be told before the first start, so its key is of no use", before: [], clocks: [.None],
+            reply: .Some(Reply { status: 0 }), starts: [], acts: [], gets: [],
+            events: made([ends(.Unknown, "connection lost"), costs(.Unknown)]),
+            log: ruled_log(KEYED_JSON, SENDING, over_lines(4, "unknown", "connection lost")), ..keyed.clone()
+        },
+        SingleCase {
+            name: "a start that is lost while the program runs is sent again when the host asks", before: [], clocks: [.Some(1000), .Some(1060)],
+            reply: .Some(Reply { status: 0 }), acts: [check(), check()],
+            events: made(join_events([waits("connection lost"), STARTED.clone(), waits("")], video_made())), ..keyed.clone()
+        },
+        SingleCase {
+            name: "a name that can't stand in a path", call: SingleCall { name: "sum 1", ..ruled(FINDS) },
+            events: [.NeedsCall, .Refused { why: .BadName }], log: [],
+        },
+        SingleCase {
+            name: "promises about jobs for a text call", call: SingleCall { jobs: .Some(FINDS), ..ONE_CALL.clone() },
+            events: [.NeedsCall, .Refused { why: .NoJob }], log: [],
+        },
+    ]
+}
+
+/// The app gives up a job that was sent.
+fn give_up_cases() -> Vec<SingleCase> {
+    let stopped = "the service cancelled the job"
+    let cancel = gives("wait", .Cancel)
+    let made_anyway = SingleCase {
+        name: "a cancel that is accepted, and the video is made and can cost money all the same", call: ruled(STOPS),
+        reply: .Some(Reply { body: JOB_QUEUED }), looks: [looks(JOB_WORKING), looks("{}"), looks(JOB_MADE)], acts: [cancel.clone()],
+        gets: [LOOK.clone(), JOB_STOP.clone(), LOOK.clone(), COLLECT.clone()],
+        events: made(join_events([STARTED.clone(), waits(""), GIVEN_UP.clone(), cancel_heard(.Accepted, "")], video_made())),
+        log: ruled_log(STOPS_JSON, SENDING, join([job_line(4), cancel_line(5)], made_lines(6))),
+    }
+    [
+        made_anyway.clone(),
+        SingleCase {
+            name: "a cancel that is accepted, and still charged",
+            looks: [looks(JOB_WORKING), looks("{}"), looks(JOB_WORKING), looks(JOB_STOPPED)],
+            acts: [cancel.clone(), cancel.clone(), check(), gives("wait", .CostKnown { figures: USD })],
+            gets: [LOOK.clone(), JOB_STOP.clone(), LOOK.clone(), LOOK.clone()],
+            events: made([
+                STARTED.clone(), waits(""), GIVEN_UP.clone(), cancel_heard(.Accepted, ""), .Waiting { progress: .Some(40), why: "" },
+                .Refused { why: .GivenUpBefore }, ends(.Cancelled, stopped), costs(.Unknown), figures(.Given, USD),
+            ]),
+            log: ruled_log(STOPS_JSON, SENDING, join([job_line(4), cancel_line(5)], join(over_lines(6, "cancelled", stopped), [cost_line(8, "given", USD_JSON)]))),
+            ..made_anyway.clone()
+        },
+        SingleCase {
+            name: "a cancel that is refused", looks: [looks(JOB_WORKING), answers(409, JOB_GONE), looks(JOB_MADE)],
+            events: made(join_events([
+                STARTED.clone(), waits(""), GIVEN_UP.clone(), cancel_heard(.Refused, "the service answered 409: No such video"),
+            ], video_made())),
+            ..made_anyway.clone()
+        },
+        SingleCase {
+            name: "a cancel that the service may not have heard is asked again after a look",
+            looks: [looks(JOB_WORKING), answers(503, JOB_GONE), looks(JOB_WORKING), looks("{}"), looks(JOB_MADE)], acts: [cancel.clone(), check()],
+            gets: [LOOK.clone(), JOB_STOP.clone(), LOOK.clone(), JOB_STOP.clone(), LOOK.clone(), COLLECT.clone()],
+            events: made(join_events([
+                STARTED.clone(), waits(""), GIVEN_UP.clone(),
+                waits("the service may not have been asked to cancel: the service answered 503: No such video"), cancel_heard(.Accepted, ""),
+            ], video_made())),
+            ..made_anyway.clone()
+        },
+        SingleCase {
+            name: "a cancel whose connection is lost after a good status is asked again after a look",
+            looks: [
+                looks(JOB_WORKING), Look { reply: Reply { body: "{}", breaks: true } }, looks(JOB_WORKING), looks("{}"), looks(JOB_STOPPED),
+            ],
+            acts: [cancel.clone(), check()], gets: [LOOK.clone(), JOB_STOP.clone(), LOOK.clone(), JOB_STOP.clone(), LOOK.clone()],
+            events: made([
+                STARTED.clone(), waits(""), GIVEN_UP.clone(), waits("the service may not have been asked to cancel: connection lost"),
+                cancel_heard(.Accepted, ""), ends(.Cancelled, stopped), costs(.Unknown),
+            ]),
+            log: ruled_log(STOPS_JSON, SENDING, join([job_line(4), cancel_line(5)], over_lines(6, "cancelled", stopped))), ..made_anyway.clone()
+        },
+        SingleCase {
+            name: "a cancel that comes too late, while the service says that the video is made", looks: [],
+            acts: [check(), gives("look", .Cancel)], gets: [LOOK.clone(), COLLECT.clone()],
+            events: made(join_events([STARTED.clone(), waits(""), GIVEN_UP.clone(), cancel_heard(.TooLate, "")], video_made())),
+            ..made_anyway.clone()
+        },
+        SingleCase {
+            name: "a cancel while the video is collected", before: ruled_log(STOPS_JSON, SENDING, [job_line(4), JOB_READY_LINE.clone()]),
+            reply: .None, looks: [], acts: [gives("look", .Cancel)], gets: [COLLECT.clone()],
+            events: opened([
+                STARTED.clone(), JOB_READY.clone(), .Refused { why: .TooLate }, stored(.Done, "", [VIDEO]), costs(.Unknown),
+            ]),
+            log: ruled_log(STOPS_JSON, SENDING, join([job_line(4)], made_lines(5))), ..made_anyway.clone()
+        },
+        SingleCase {
+            name: "a cancel that the service does not offer", call: VIDEO_CALL, looks: [], gets: [LOOK.clone(), COLLECT.clone()],
+            events: made(join_events([STARTED.clone(), waits(""), GIVEN_UP.clone(), cancel_heard(.Unsupported, "")], video_made())),
+            log: job_log(join([cancel_line(5)], made_lines(6))), ..made_anyway.clone()
+        },
+        SingleCase {
+            name: "a cancel while the job is being started", looks: [looks(JOB_WORKING), looks("{}"), looks(JOB_STOPPED)],
+            acts: [gives("send", .Cancel)], gets: [LOOK.clone(), JOB_STOP.clone(), LOOK.clone()],
+            events: made([GIVEN_UP.clone(), STARTED.clone(), cancel_heard(.Accepted, ""), ends(.Cancelled, stopped), costs(.Unknown)]),
+            log: ruled_log(STOPS_JSON, SENDING, join([cancel_line(4), job_line(5)], over_lines(6, "cancelled", stopped))), ..made_anyway.clone()
+        },
+        // Never started again.
+        SingleCase {
+            name: "a cancel while a start is lost whose key is still valid", call: ruled(KEYED), reply: .Some(Reply { status: 0 }), looks: [],
+            acts: [gives("send", .Cancel)], gets: [],
+            events: made([GIVEN_UP.clone(), cancel_heard(.Unsupported, ""), ends(.Unknown, "connection lost"), costs(.Unknown)]),
+            log: ruled_log(KEYED_JSON, SENDING_AT, join([cancel_line(4)], over_lines(5, "unknown", "connection lost"))), ..made_anyway.clone()
+        },
+        SingleCase {
+            name: "a cancel that can't be saved still stops another start", call: ruled(KEYED), reply: .Some(Reply { status: 0 }), looks: [],
+            acts: [cancel.clone(), fails("save 4"), check()], gets: [],
+            events: made([
+                waits("connection lost"), .GivenUp { saved: false, why: "it could not be saved: disk full" },
+                ends(.Unknown, "connection lost"), costs(.Unknown),
+            ]),
+            log: ruled_log(KEYED_JSON, SENDING_AT, over_lines(4, "unknown", "connection lost")), ..made_anyway.clone()
+        },
+        SingleCase {
+            name: "a cancel while it is saved that the job is started again", call: ruled(KEYED), before: ruled_log(KEYED_JSON, SENDING_AT, []),
+            reply: .None, looks: [], acts: [gives("save 4", .Cancel)], gets: [],
+            events: opened([GIVEN_UP.clone(), cancel_heard(.Unsupported, ""), ends(.Unknown, NEVER_SAVED), costs(.Unknown)]),
+            log: ruled_log(KEYED_JSON, SENDING_AT, join([again_line(4, "key"), cancel_line(5)], over_lines(6, "unknown", NEVER_SAVED))),
+            ..made_anyway.clone()
+        },
+        SingleCase {
+            name: "a lost start that was given up is looked up and not sent again", call: ruled(NAMED),
+            before: ruled_log(NAMED_JSON, SENDING, [cancel_line(4)]), reply: .None, looks: [looks(JOB_NOT_FOUND)], acts: [], gets: [FIND.clone()],
+            events: opened([GIVEN_UP.clone(), cancel_heard(.Unsupported, ""), ends(.Unknown, NO_MATCH), costs(.Unknown)]),
+            log: ruled_log(NAMED_JSON, SENDING, join([cancel_line(4)], over_lines(5, "unknown", NO_MATCH))), ..made_anyway.clone()
+        },
+        // The saves.
+        SingleCase {
+            name: "a cancel is saved although the job's id can't be at first", looks: [], acts: [gives("save 4", .Cancel), fails("save 4")],
+            gets: [LOOK.clone(), COLLECT.clone()],
+            events: made(join_events([
+                .Started { job: "video_1", saved: false }, waits("the job's id could not be saved: disk full"), GIVEN_UP.clone(), STARTED.clone(),
+                cancel_heard(.TooLate, ""),
+            ], video_made())),
+            log: ruled_log(STOPS_JSON, SENDING, join([cancel_line(4), job_line(5)], made_lines(6))), ..made_anyway.clone()
+        },
+        SingleCase {
+            name: "a cancel that can't be saved is not asked, and can be given again", acts: [cancel.clone(), fails("save 5"), cancel.clone()],
+            events: made(join_events([
+                STARTED.clone(), waits(""), .GivenUp { saved: false, why: "it could not be saved: disk full" }, GIVEN_UP.clone(),
+                cancel_heard(.Accepted, ""),
+            ], video_made())),
+            ..made_anyway.clone()
+        },
+    ]
+}
+
 fn join_events(start: Vec<SingleEvent>, rest: Vec<SingleEvent>) -> Vec<SingleEvent> {
     let all = start.clone()
     for event in rest { all.push(event.clone()) }
@@ -926,6 +1209,8 @@ struct SingleWorld {
     store_fails: bool,
     /// What the service says each time that it is asked about a job. After these, the job is made and there.
     looks: Vec<Look>,
+    starts: Vec<Reply> = [],
+    clocks: Vec<Option<u64>> = [],
     acts: Vec<Act>,
     /// The bodies that were sent.
     sent: Vec<str> = [],
@@ -947,7 +1232,8 @@ fn play_single(case: SingleCase, run: u64, page: u64, store: Vec<str>) -> Single
     let w = SingleWorld {
         single: if case.policy { Single.with_policy(run) } else { Single.new(run) }, run, page, policy: case.policy,
         call: case.call.clone(), store: store.clone(), decisions: case.decisions.clone(), reply: case.reply.clone(),
-        stores: case.stores.clone(), store_fails: case.store_fails, looks: case.looks.clone(), acts: case.acts.clone(),
+        stores: case.stores.clone(), store_fails: case.store_fails, looks: case.looks.clone(), starts: case.starts.clone(),
+        clocks: case.clocks.clone(), acts: case.acts.clone(),
     }
     w.give(.Open)
     loop {
@@ -991,7 +1277,7 @@ fn SingleWorld.give(mut w: SingleWorld, move input: SingleInput) needs { std.tes
 fn SingleWorld.ignores(mut w: SingleWorld, id: RequestId) needs { std.test.Asserts } {
     for input in [
         SingleInput.Saved { id }, .Failed { id, why: "late" }, .Lines { id, lines: [] }, .Status { id, status: 500 },
-        .Bytes { id, bytes: std.bytes.of_str(DELTA) }, .End { id }, .TimeUp { id },
+        .Bytes { id, bytes: std.bytes.of_str(DELTA) }, .End { id }, .TimeUp { id }, .TimeIs { id, seconds: 1 },
         .Stored { id, media: PICTURE }, .NotStored { id, why: "late" },
     ] {
         assert w.single.step(input.clone()).is_empty()
@@ -1046,6 +1332,12 @@ fn SingleWorld.answer(mut w: SingleWorld) needs { std.test.Asserts } {
             w.sent.push(body.clone())
             w.stream(id)
         }
+        .Clock => if (w.clocks.try_remove(0) ?? Option<u64>.Some(SENT_AT)) is .Some(seconds) {
+            w.give(.TimeIs { id, seconds })
+        } else {
+            w.give(.Failed { id, why: "no clock" })
+        },
+        .SendMedia { path, .. } if path.ends_with("/cancel") => w.look(id, path, .Nothing),
         .SendMedia { path, body, keep } => {
             w.sent.push(shown_media(path, body, keep))
             w.stream(id)
@@ -1059,6 +1351,12 @@ fn SingleWorld.answer(mut w: SingleWorld) needs { std.test.Asserts } {
 fn SingleWorld.stream(mut w: SingleWorld, id: RequestId) needs { std.test.Asserts } {
     // Save first: the last entry says that the request is about to be sent, and with a policy a yes is before it.
     let last = w.store.len() - 1
+    if is_kind(w.store[last], "single_restart") {
+        // A job that is known or was given up is never started again.
+        assert count(w.store, "single_job") == 0 && count(w.store, "single_cancel") == 0
+        w.hears(id, Look { reply: w.starts.try_remove(0) ?? Reply { body: JOB_QUEUED } }, "send")
+        return
+    }
     assert is_kind(w.store[last], "single_sending")
     let allowed = is_kind(w.store[last - 1], "policy_answer")
     assert allowed || !w.policy
@@ -1081,9 +1379,16 @@ fn SingleWorld.stream(mut w: SingleWorld, id: RequestId) needs { std.test.Assert
 fn SingleWorld.look(mut w: SingleWorld, id: RequestId, path: str, keep: Keep) needs { std.test.Asserts } {
     // Save first: the log has the id before the job is looked at, and that it is ready before it is collected.
     let collects = path.ends_with("/content")
-    assert count(w.store, "single_job") == 1 && (!collects || count(w.store, "single_ready") >= 1)
+    let finds = path.contains("?name=")
+    let cancels = path.ends_with("/cancel")
+    assert count(w.store, "single_sending") == 1 && count(w.store, "single_job") == (if finds { 0u64 } else { 1 })
+    assert (!collects || count(w.store, "single_ready") >= 1) && (!cancels || count(w.store, "single_cancel") == 1)
     w.gets.push("$path, keep ${if keep == .Body { "the body" } else { "nothing" }}")
-    let next = if w.looks.try_remove(0) is .Some(look) { look.clone() } else if collects { hands_over() } else { looks(JOB_MADE) }
+    let next = if w.looks.try_remove(0) is .Some(look) { look.clone() } else if collects {
+        hands_over()
+    } else {
+        looks(if finds { JOB_FOUND } else { JOB_MADE })
+    }
     w.hears(id, next, "look")
 }
 
@@ -1102,6 +1407,8 @@ fn SingleWorld.hears(mut w: SingleWorld, id: RequestId, look: Look, moment: str)
         at = end
     }
     let _ = w.act(moment)
+    // A cancel is saved beside the request. With a small page the store is faster than the service, else slower.
+    if w.page == 1 && w.asked.is_some() { w.answer() }
     if w.timer is .Some((timer, _)) {
         if reply.clock == .TimeUp { w.give(.TimeUp { id: timer }) }
         if reply.clock == .Breaks { w.give(.Failed { id: timer, why: "no clock" }) }
@@ -1133,15 +1440,21 @@ fn restart_single(case: SingleCase, n: u64, page: u64) needs { std.test.Asserts 
         name: label.clone(), call: case.call.clone(), policy: case.policy,
         reply: .Some(if is_job { Reply { body: JOB_QUEUED } } else { hi() }), events: [], log: [],
     }
+    let rules = case.call.jobs ?? JobRules {}
+    let lost = sending && !known && !ended
+    // The made-up service finds every job by its name, if it can. The clock says that a key is still valid,
+    // which is not enough once the log has a second start: a later time may have been read before the crash.
+    let resends = lost && !rules.finds && rules.same_key_seconds.is_some() && start[2].contains("\"at\":")
+        && count(start, "single_cancel") == 0 && count(start, "single_restart") == 0
     // A job that is started only now waits until somebody asks for it.
-    let first = if is_job && !sending && !ended && !refused { SingleCase { acts: [check()], ..again.clone() } } else { again.clone() }
+    let first = if is_job && (resends || !sending && !ended && !refused) { SingleCase { acts: [check()], ..again.clone() } } else { again.clone() }
     let w = play_single(first, 2, page, start)
     std.test.assert_eq("$label: the start stays", w.store.slice(0, n), start)
     let goes_on = !sending && !ended && !refused
-    std.test.assert_eq("$label: sent", w.sent.len(), if goes_on { 1u64 } else { 0 })
+    std.test.assert_eq("$label: sent", w.sent.len(), if goes_on || resends { 1u64 } else { 0 })
     std.test.assert_eq("$label: endings", count(w.store, "single_ended"), 1)
-    if known && !ended {
-        // A job that the log knows is found again, and never started again.
+    if known && !ended || lost && rules.finds || resends {
+        // A job that the log or the service knows is found again, and not started again.
         assert w.store[w.store.len() - 2].contains("\"how\":\"done\"")
     } else if sending && !ended {
         std.test.assert_eq("$label: the ending", w.store[n], ended_line(n + 1, "unknown", NEVER_SAVED))
@@ -1160,10 +1473,10 @@ test "single calls, straight through and from every start of the log" {
             let w = play_single(case, 1, page, case.before)
             std.test.assert_eq("${case.name}: events", w.events, case.events)
             std.test.assert_eq("${case.name}: log", w.store, case.log)
-            std.test.assert_eq("${case.name}: sent", w.sent.len(), if case.reply.is_some() { 1u64 } else { 0 })
-            if !case.sent.is_empty() { std.test.assert_eq("${case.name}: body", w.sent, [case.sent.clone()]) }
+            std.test.assert_eq("${case.name}: sent", w.sent.len(), (if case.reply.is_some() { 1u64 } else { 0 }) + case.starts.len())
+            if !case.sent.is_empty() { for body in w.sent { std.test.assert_eq("${case.name}: body", body, case.sent) } }
             std.test.assert_eq("${case.name}: got", w.gets, case.gets)
-            assert w.acts.is_empty() && w.decisions.is_empty() && w.looks.is_empty()
+            assert w.acts.is_empty() && w.decisions.is_empty() && w.looks.is_empty() && w.starts.is_empty() && w.clocks.is_empty()
             if case.log.is_empty() { continue }
             for n in 0..=case.log.len() { restart_single(case, n, page) }
         }
@@ -1206,6 +1519,18 @@ test "a damaged log of a single call is refused, and nothing is sent or written"
         ("ready again without a time", job_log([JOB_READY_LINE.clone()]), r#"{"kind":"single_ready","id":6,"call":2}"#),
         ("a job that is done and was not ready", job_log([]), VIDEO_DONE.replace("\"id\":6", "\"id\":5")),
         ("a job that is lost and had no id", sent_media(VIDEO_JSON, []), ended_line(4, "lost", "no")),
+        ("started again without a promise", sent_media(VIDEO_JSON, []), again_line(4, "name")),
+        ("started again by a key where only a name is safe", ruled_log(NAMED_JSON, SENDING, []), again_line(4, "key")),
+        ("started again by a key without a time", ruled_log(KEYED_JSON, SENDING, []), again_line(4, "key")),
+        ("started again though the job is known", ruled_log(NAMED_JSON, SENDING, [JOB_LINE.clone()]), again_line(5, "name")),
+        ("started again though it was given up", ruled_log(NAMED_JSON, SENDING, [cancel_line(4)]), again_line(5, "name")),
+        ("given up before it was sent", sent_media(VIDEO_JSON, []).slice(0, 2), cancel_line(3)),
+        ("a text call that is given up like a job", sent_lines([]), cancel_line(4)),
+        ("given up twice", job_log([cancel_line(5)]), cancel_line(6)),
+        ("given up after the ending", job_log([ended_line(5, "failed", "no")]), cancel_line(6)),
+        ("a job that is cancelled and was not given up", job_log([]), ended_line(5, "cancelled", "no")),
+        ("no cost for a job that was cancelled", job_log([cancel_line(5), ended_line(6, "cancelled", "no")]), cost_line(7, "nothing", "")),
+        ("promises about a call that is no job", [FORMAT.clone()], r#"{"kind":"single_call","id":2,"call":{"name":"sum-1","model":"m","text":"Hello","jobs":{"finds":true,"refuses_used_names":false,"cancels":false}}}"#),
         ("a figure for what was not sent", free, cost_line(5, "given", USED_JSON)),
     ]
     for (name, start, bad) in rows {
@@ -1256,21 +1581,21 @@ test "no damage to a reply about media stops a single call" {
     }
 }
 
-/// What a job asks or tells first when the service sends this to its start, or else to the first look at it.
-fn damaged_job(start: Vec<u8>, look: Option<Vec<u8>>) -> SingleOutput needs { std.test.Asserts } {
+/// What a job asks or tells first when the service sends this to its start, or else, with a log, to the first question
+/// about it.
+fn damaged_job(log: Vec<str>, body: Vec<u8>) -> SingleOutput needs { std.test.Asserts } {
     let c = Single.new(1)
     c.step(.Open)
-    let log = if look.is_some() { job_log([]) } else { [] }
-    c.step(.Lines { id: RequestId { run: 1, n: 1 }, lines: log })
-    if look.is_none() {
+    c.step(.Lines { id: RequestId { run: 1, n: 1 }, lines: log.clone() })
+    if log.is_empty() {
         c.step(.Make { call: VIDEO_CALL })
         for n in 2..5u64 { c.step(.Saved { id: RequestId { run: 1, n } }) }
     } else {
         c.step(.Lines { id: RequestId { run: 1, n: 2 }, lines: [] })
     }
-    let id = RequestId { run: 1, n: if look.is_some() { 3u64 } else { 5 } }
+    let id = RequestId { run: 1, n: if log.is_empty() { 5u64 } else { 3 } }
     c.step(.Status { id, status: 200 })
-    c.step(.Bytes { id, bytes: if look is .Some(body) { body.clone() } else { start.clone() } })
+    c.step(.Bytes { id, bytes: body.clone() })
     let outputs = c.step(.End { id })
     std.test.assert_eq("one thing follows", outputs.len(), 1)
     outputs[0].clone()
@@ -1283,25 +1608,43 @@ test "no damage to a message about a job stops it or starts it again" {
     let look = std.bytes.of_str(JOB_MADE)
     let id_end = r#"{"id":"video_1""#.len()
     for at in 0..start.len() {
-        let .Ask { request: .Save { line, .. }, .. } = damaged_job(start.slice(0, at), .None) else { assert false; return }
+        let .Ask { request: .Save { line, .. }, .. } = damaged_job([], start.slice(0, at)) else { assert false; return }
         std.test.assert_eq("the start, cut at $at", line.contains("\"job\":\"video_1\""), at >= id_end)
         assert is_kind(line, if at >= id_end { "single_job" } else { "single_ended" })
         for wrong in [0xFFu8, '"', '}', '/', '-'] {
             let broken = start.clone()
             broken[at] = wrong
-            let .Ask { request: .Save { line: saved, .. }, .. } = damaged_job(broken, .None) else { assert false; return }
+            let .Ask { request: .Save { line: saved, .. }, .. } = damaged_job([], broken) else { assert false; return }
             assert is_kind(saved, "single_job") || saved.contains("\"how\":\"unknown\"")
         }
     }
     for at in 0..look.len() {
-        assert damaged_job([], .Some(look.slice(0, at))) is .Tell { event: .Waiting { .. } }
+        assert damaged_job(job_log([]), look.slice(0, at)) is .Tell { event: .Waiting { .. } }
         for wrong in [0xFFu8, '"', '}', '9', '-'] {
             let broken = look.clone()
             broken[at] = wrong
-            let next = damaged_job([], .Some(broken))
+            let next = damaged_job(job_log([]), broken)
             let waits = next is .Tell { event: .Waiting { .. } }
             // With another byte than the first the message may still be whole.
             assert waits || (wrong != 0xFF && next is .Ask { request: .Save { .. }, .. })
+        }
+    }
+    // Only a whole answer that lists no job leads to another start.
+    let lost = ruled_log(NAMED_JSON, SENDING, [])
+    for (body, kind) in [(JOB_NOT_FOUND, "single_restart"), (JOB_FOUND, "single_job")] {
+        let found = std.bytes.of_str(body)
+        let .Ask { request: .Save { line, .. }, .. } = damaged_job(lost, found) else { assert false; return }
+        assert is_kind(line, kind)
+        for at in 0..found.len() {
+            assert damaged_job(lost, found.slice(0, at)) is .Tell { event: .Waiting { .. } }
+            for wrong in [0xFFu8, '"', '}', '9', '-'] {
+                if found[at] == wrong { continue }
+                let broken = found.clone()
+                broken[at] = wrong
+                let next = damaged_job(lost, broken)
+                let waits = next is .Tell { event: .Waiting { .. } }
+                assert waits || (wrong != 0xFF && next is .Ask { request: .Save { line: saved, .. }, .. } && is_kind(saved, "single_job"))
+            }
         }
     }
     for at in 0..JOB_NOTICE.len() { assert notice_job(JOB_NOTICE[0..at]).is_none() }
@@ -1619,7 +1962,8 @@ fn SingleRun.check(mut r: SingleRun, failed: bool) needs { std.test.Asserts } {
             }
             .Made { .. } | .Opened { .. } => std.test.assert_eq("$label: the call is saved", r.logged("single_call"), true),
             .MakeFailed { .. } | .OpenFailed { .. } => std.test.assert_eq("$label: something failed", failed, true),
-            .LogRefused { .. } | .Refused { .. } | .Started { .. } | .Waiting { .. } | .Ready { .. } => std.test.assert_eq("$label: $event", true, false),
+            .LogRefused { .. } | .Refused { .. } | .Started { .. } | .Waiting { .. } | .Ready { .. } | .GivenUp { .. }
+            | .CancelAnswered { .. } => std.test.assert_eq("$label: $event", true, false),
             .NeedsCall | .Text { .. } => {}
         }
     }

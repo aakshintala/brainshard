@@ -136,24 +136,24 @@ Each is a first-class interface. Work that takes minutes runs as a job: the core
 
 ### Single calls, as built
 
-`Single` makes one call to one of OpenAI's services, without functions: text from text, an image, speech, or a transcript ("Media in single calls, as built"), or a video, which is a job ("Jobs in single calls, as built"). Other services are still to come. It is a state machine of its own, with the same numbered requests as the core (`Read`, `Save`, `AskPolicy`, `Timer` and `Send`) and two more, `SendMedia` and `Get`, and **each call has a log of its own.** A conversation's log can't hold one yet.
+`Single` makes one call to one of OpenAI's services, without functions: text from text, an image, speech, or a transcript ("Media in single calls, as built"), or a video, which is a job ("Jobs in single calls, as built"). Other services are still to come. It is a state machine of its own, with the same numbered requests as the core (`Read`, `Save`, `AskPolicy`, `Timer`, `Clock` and `Send`) and two more, `SendMedia` and `Get`, and **each call has a log of its own.** A conversation's log can't hold one yet.
 
 1. The app opens the log. If it is empty, the app makes the call: a name, a model, the text, what to make if that is not text, and if it likes instructions and an estimate of the cost. The core saves that as `single_call`, the intent.
 2. With a policy, the core saves `single_question`, asks, and saves the `policy_answer`. The policy can say yes, with limits as for any model call, or no, or that it answers later. A policy that can't be asked counts as a no.
-3. The core saves `single_sending` and then sends the request. A log holds that entry once at most, and nothing else leads to a request, so a call is sent once at most.
+3. The core saves `single_sending` and then sends the request. A log holds that entry once at most, and nothing else leads to a request, so a call is sent once at most. A job whose start was lost is the one exception ("Jobs in single calls, as built").
 4. It saves how the call ended, and after that what is known of the cost.
 
 | Ending | When |
 |---|---|
 | `done` | The text is in the log, or the ids of the image or sound that the host stored |
 | `failed` | The service refused, failed or stopped early; the policy said no; or a save failed before the request was sent |
-| `cancelled` | The app gave the call up, before it was sent or while the reply came. In the second case the host closes the connection, and the call can still cost money |
+| `cancelled` | The app gave the call up, before it was sent or while the reply came. In the second case the host closes the connection, and the call can still cost money. A job that was sent ends like this only when the service says that it cancelled it |
 | `lost` | The service said that the reply was complete, and it can't be used: a part is missing or unknown, or it calls a function. For media, also: the host could not store it, or it is not what was asked for |
 | `unknown` | The request was sent, and then the connection was lost, the time ran out, a message before the end could not be read, or the program stopped |
 
 **The cost says where it comes from.** It is `given` if the service reported tokens or the host handed in a figure: tokens, a price or both. Otherwise it is the app's estimate, `estimated`, or else `unknown`. It is `nothing` only if nothing was sent. The host can hand in a figure at any time after the request was sent, also after a restart. Each gets a new entry, and the last one counts. A figure that the new one lacks is kept from the given one before. Prices are whole billionths of a unit of a currency, and the core turns no tokens into money.
 
-**After a restart,** a call without a `single_sending` goes on where it was: an open question is asked again, a yes keeps its limits, and a no stands. With a `single_sending` and no ending, the call ends as unknown and is not sent again, unless the log has the id of its job. A cost that is missing is added. If the program stops just after the app cancelled during the save of `single_sending`, the log can't show that nothing was sent, and the cost reads unknown.
+**After a restart,** a call without a `single_sending` goes on where it was: an open question is asked again, a yes keeps its limits, and a no stands. With a `single_sending` and no ending, the call ends as unknown and is not sent again. A job can go on instead ("Jobs in single calls, as built"). A cost that is missing is added. If the program stops just after the app cancelled during the save of `single_sending`, the log can't show that nothing was sent, and the cost reads unknown.
 
 **If a save fails,** nothing that waits on it is sent, and the app is told an ending or a cost that is marked as not saved:
 
@@ -190,15 +190,17 @@ The ids come in an input of their own, and not inside the service's JSON, so tha
 
 ### Jobs in single calls, as built
 
-A video takes minutes, so the service runs it as a job. The call starts the job once, waits without running, and collects the video. Looking a job up by our name, cancelling one that was sent, and jobs for other kinds of media are still to come.
+A video takes minutes, so the service runs it as a job. The call starts the job once, waits without running, and collects the video. If the service allows it, a start that was lost is looked up or sent again, and a job that was sent is cancelled. Jobs for other kinds of media are still to come.
 
 | Step | Request | The reply |
 |---|---|---|
-| Start | `SendMedia` to `/v1/videos`, JSON: `model` and the text as `prompt` | JSON with the job's `id` |
-| Look | `Get` `/v1/videos/ID` | JSON: `id`, `status` (`queued`, `in_progress`, `completed` or `failed`), `progress`, `expires_at`, `error` |
+| Start | `SendMedia` to `/v1/videos`, JSON: `model`, the text as `prompt`, and the call's `name` if the service looks jobs up by it or takes it as a key | JSON with the job's `id` |
+| Look up | `Get` `/v1/videos?name=NAME` | JSON: `data`, a list of jobs with `id` and `name` |
+| Look | `Get` `/v1/videos/ID` | JSON: `id`, `status` (`queued`, `in_progress`, `completed`, `failed` or `cancelled`), `progress`, `expires_at`, `error` |
+| Cancel | `SendMedia` to `/v1/videos/ID/cancel`, JSON: `{}` | Only its status counts |
 | Collect | `Get` `/v1/videos/ID/content`, and the host stores the whole body | The video itself |
 
-`Get` starts nothing, so it can be asked again. Only the start is sent at most once. These messages, and the one from the webhook below, follow OpenAI's published description of its API, and no recording backs them.
+`Get` starts nothing, so it can be asked again. The host sends each request at most once and never resends one by itself. These messages, and the one from the webhook below, follow OpenAI's published description of its API, and no recording backs them. That does not hold for `name`, the lookup, the cancel and the status `cancelled`: we found no description of them for this service. They have the shape that a service with such promises could have, and are used only if the app says that the service makes them.
 
 1. The start is like any single call: `single_call`, the policy's questions, `single_sending`, and then the request.
 2. The core saves the service's id as `single_job` before it does anything else with the job. The app is told `Started`.
@@ -212,23 +214,71 @@ A video takes minutes, so the service runs it as a job. The call starts the job 
 |---|---|---|---|
 | A usable answer | The job runs | It waits, collects, or ends as `failed` | `done`, or `lost` if it is empty or no video |
 | 404 or 410 | `failed` | `lost` | It looks at the job once more and collects again. The second time: `lost` |
-| 408, or 500 and above | `unknown` | It waits | It waits |
+| 408, or 500 and above | The start is lost | It waits | It waits |
 | 429 | `failed` | It waits | It waits |
 | Another refusal | `failed` | It waits | It looks once more and collects again. The second time it waits |
-| An answer that can't be used, or a lost connection | `unknown`, unless the id came first | It waits | It waits |
+| An answer that can't be used, or a lost connection | The start is lost, unless the id came first | It waits | It waits |
 
 - **Waiting is never an end.** `Waiting` says what went wrong, and the next `Check` tries the same again. The core does not try again by itself, except for the one look in the table.
 - **The id counts even if the rest of the reply is damaged or cut off,** because the job then runs and costs money. An id with anything but letters, digits, `_` and `-`, or with more than 200 of them, is not used, since it becomes part of a path.
 - **No link is logged.** This service gives none: the address of the video follows from the job's id. If it refuses to hand the video over, a fresh look at the job takes the place of asking for a new link.
-- **Once it was sent, a job can't be cancelled yet.** `Cancel` is refused, and the job goes on. Before that it works as for any single call.
+- **A job that was sent can be given up, but not stopped here.** See "Cancelling a job that was sent" below. Before it is sent, `Cancel` works as for any single call.
 - **A policy's limits can't be kept,** neither on tokens nor on seconds, because the job goes on at the service. The call then ends as failed before it is sent.
 - **The cost can come first.** A figure that the host hands in while the job runs is told at once as not saved, and is saved after the ending. This service reports none. A figure after the result works as for any single call.
 
-**After a restart,** a job whose id is in the log is told as `Started` again, and the core looks at it at once, or collects it if `single_ready` is there. A log with `single_sending` and no id ends as `unknown`, and the job is not started again: it may be running. A video that was stored just before the program stopped is collected again, so the host can have it twice.
+**What the service promises is part of the call.** The app gives it in `jobs`, a `JobRules`, and it is saved with the intent, so that a restart goes by the same promises. Each is off unless it is given. We found no promise of any of them by OpenAI. One that the service doesn't keep can pay for a job twice.
+
+| Promise | Meaning |
+|---|---|
+| `finds` | A job can be looked up by the call's name |
+| `refuses_used_names` | It refuses a start whose name was used before |
+| `same_key_seconds` | For so long after a start, another one with the same name is the same job |
+| `cancels` | It can be asked to cancel a job, and that never deletes a result |
+
+Only a video takes `jobs`. The name then goes into a path, so it can hold only what an id can. Otherwise the call is refused before anything is saved.
+
+**A start is lost** if nobody here knows what became of it: see the table, or the log has `single_sending` and no id when it is opened. What follows depends on the promises:
+
+| The service | What the core does |
+|---|---|
+| `finds` | It looks the job up. If there is one, its id is saved, and the core goes on with it |
+| `finds`, and there is none | It starts the job again only with `refuses_used_names`. Otherwise the call ends as `unknown`, because the start may still be on its way. A key does not help here: the lookup comes first, and only the name settles what it leaves open |
+| `finds`, and the answer is a refusal, damaged, or about another name | It waits. That is not the same as finding nothing |
+| Only `same_key_seconds` | It starts the job again while the key is valid. Otherwise the call ends as `unknown` |
+| Neither | The call ends as `unknown` |
+
+- **When.** After a restart this happens at once. While the program runs, the core tells `Waiting`, and the next `Check` leads to it.
+- **A second start is saved first,** as `single_restart`, with the safeguard it relies on. It sends the same request as the first. Each further one needs its own entry and the same checks.
+- **The key is checked after that save, just before sending.** With `same_key_seconds` the core asks for the time before the first start and logs it in `single_sending`. It asks again before a second start, and sends only if less than `same_key_seconds` have passed since the first. It does not send if the clock reads earlier than before, or if the log has no time. The call then ends as `unknown`. If the host can't read the clock, the core waits, and the next `Check` tries again.
+- **After a restart, a key is used only if the log has no `single_restart` yet.** With one, the clock may have been read again before the crash, and the log doesn't say what it showed. If the clock went back since, nobody could tell, and the key may have run out. So the call ends as `unknown`, even if the crash came before the second start was sent. A start that is safe by its name has no such limit.
+- **A refusal of a second start says nothing about the first,** and may mean that the name is taken. So the core waits and then looks again, where a refusal of the first start ends the call as `failed`.
+
+**Cancelling a job that was sent** is a request. The call goes on until the service says how the job ended.
+
+1. The core saves `single_cancel`, also while another request is open, and then tells `GivenUp`. From then on the job is never started again, also not after a restart. If its start was lost, it can still be looked up.
+2. It looks at the job. If that still runs and the service `cancels`, it sends the cancel. It tells the outcome as `CancelAnswered`, and then looks once more.
+3. Only what the look says ends the call:
+
+| `CancelAnswered` | When | What follows |
+|---|---|---|
+| `Accepted` | The service took the request | The call ends as `cancelled` once the service gives that status. If the video was made after all, it is collected, and the call is `done` |
+| `Refused` | It refused | The job goes on, and is collected |
+| `TooLate` | The look says that the video is made, so nothing was asked | It is collected |
+| `Unsupported` | The service does not promise `cancels` | The job goes on, and is collected |
+
+- If the cancel is answered with 408, 429, or 500 and above, or the connection is lost before the reply is over, even after a good status, nobody knows whether it was heard. The core waits, looks again, and asks again only if the job still runs. The service's answer is not in the log, so a restart does the same.
+- **A cancelled job can cost money.** Its cost is a figure from the host, the estimate or `unknown`, and never `nothing`.
+- A `Cancel` after the video is made is refused as too late, and so is a second one, since the job was given up before.
+- A job that the service cancelled although the app did not ask ends as `failed`.
+- Deleting a video is not used as a cancel, since it could destroy one that was paid for.
+
+**After a restart,** a job whose id is in the log is told as `Started` again, and the core looks at it at once, or collects it if `single_ready` is there. A log with `single_sending` and no id is a lost start, as above. With a `single_cancel` the job is never started again, and the service is asked to cancel it if it still runs. A video that was stored just before the program stopped is collected again, so the host can have it twice.
 
 **If a save fails,** the job goes on at the service:
 
-- The id: the app is told `Started`, marked as not saved, and nothing is asked about the job. The next `Check` saves the id first. If the program stops before that, the call ends as unknown.
+- The id: the app is told `Started`, marked as not saved, and nothing is asked about the job. The next `Check` saves the id first. If the program stops before that, the start is lost.
+- A second start: nothing is sent, and the core waits. The next `Check`, or opening the log again, tries to recover the job again.
+- The cancel: the app is told `GivenUp`, marked as not saved, and the service is not asked. The app can give `Cancel` again. Until the program stops, the job is not started again all the same; after a restart it can be, since the log doesn't know of the cancel.
 - That it is ready, or a new time for that: nothing is collected. The next `Check` saves it first.
 - The ending: the app is told the real one, marked as not saved. Opening the log again looks for the job again.
 
@@ -610,13 +660,15 @@ Each line is one flat JSON object with its `kind` and its `id`. The ids count up
 | `live_handed` | `live`; `result`: the `function_result`. It was handed to the service, which does not mean that it was received. At most one for each result |
 | `live_refused` | `live`; `code`, unless it is empty; `why`. The service refused our request for a reply, news, the result of a function, or a piece of the history |
 | `live_closed` | Comes after the result of every function call of the session. `live`: the session, or the `live_question` if it ended before its opening; `how`: `stopped`, `limit`, `failed`, `lost` or `unknown`; `code` and `why`, unless they are empty; `tokens`: the sum of the session, or `null`; `exact`: whether that is all of it, as far as the core heard |
-| `single_call` | `call`: `name`, `model`, `text`; `makes`, if it is not text (`kind`: `image`, `speech` with a `voice`, `video`, or `transcript` with a `sound`, which is written like one of the `media` below); `instructions` and `estimate` (as `figures` below), each only if the app gave it. What the app wants from a single call. Always entry 2 of a log of its own, which holds only the `format`, this, a `policy_answer` and the kinds below |
+| `single_call` | `call`: `name`, `model`, `text`; `makes`, if it is not text (`kind`: `image`, `speech` with a `voice`, `video`, or `transcript` with a `sound`, which is written like one of the `media` below); `jobs`, only for a `video`: what the service promises (`finds`, `refuses_used_names`, `cancels`, and `same_key_seconds` if it has such a key); `instructions` and `estimate` (as `figures` below). The last three only if the app gave them. What the app wants from a single call. Always entry 2 of a log of its own, which holds only the `format`, this, a `policy_answer` and the kinds below |
 | `single_question` | `call`: the `single_call`, as in all kinds below. The policy is about to be asked about it. At most one |
-| `single_sending` | `call`. The request is about to be sent. At most one, and if there is a question, a yes comes first |
-| `single_job` | `call`; `job`: the service's id for it. The service runs the call as this job, and nothing has been asked about it yet. Only for a `video`, after `single_sending` and before the ending. At most one |
+| `single_sending` | `call`; `at`: the time just before, in seconds since 1970, only if `jobs` has `same_key_seconds` and the clock could be read. The request is about to be sent. At most one, and if there is a question, a yes comes first |
+| `single_restart` | `call`; `by`: `name` or `key`, the safeguard, which `jobs` must have. The start was lost, and the same one is about to be sent again. Needs a `single_sending`, and comes before any `single_job` and `single_cancel`. There can be several |
+| `single_cancel` | `call`. The app gave up a job that was sent, and it is never started again. Only for a `video`, after `single_sending` and before the ending; a `single_job` can come before or after it. At most one |
+| `single_job` | `call`; `job`: the service's id for it. The service runs the call as this job, and nothing has been asked about it yet. Only for a `video`, after `single_sending` and any `single_restart`, and before the ending. At most one |
 | `single_ready` | `call`; `by`, only if the service named a time: until when it keeps the result, in seconds since 1970. The result is made, and is about to be collected. Needs a `single_job`, and comes before the ending. Another one only for a `by` that is new or has changed; the last one counts |
-| `single_ended` | `call`; `how`: `done`, `failed`, `cancelled`, `lost` or `unknown`; `text`, if it is done and made text; `why`, if it is not done; `media`, whatever the ending, if the host stored any: a list of `id`, `media_type` and `bytes`. An image, speech or a video that is done needs `media`. A video that is done also needs a `single_ready`, and one that is lost a `single_job`. `done`, `lost`, `unknown` and any `media` need a `single_sending`. At most one |
-| `single_cost` | `call`; `basis`: `given`, `estimated`, `unknown` or `nothing`; `figures`, only for the first two: `tokens` (`input` and `output`), `price` (`billionths` and `currency`) or both. Comes after the ending. `nothing` needs a log without a `single_sending`, or an ending of `cancelled`, since a cancel can come while `single_sending` is saved. The last one counts, and none follows `nothing` |
+| `single_ended` | `call`; `how`: `done`, `failed`, `cancelled`, `lost` or `unknown`; `text`, if it is done and made text; `why`, if it is not done; `media`, whatever the ending, if the host stored any: a list of `id`, `media_type` and `bytes`. An image, speech or a video that is done needs `media`. A video that is done also needs a `single_ready`, and one that is lost a `single_job`. A video that was sent is `cancelled` only with a `single_cancel` and a `single_job`, or if nothing but the `single_sending` was there. `done`, `lost`, `unknown` and any `media` need a `single_sending`. At most one |
+| `single_cost` | `call`; `basis`: `given`, `estimated`, `unknown` or `nothing`; `figures`, only for the first two: `tokens` (`input` and `output`), `price` (`billionths` and `currency`) or both. Comes after the ending. `nothing` needs a log without a `single_sending`, or an ending of `cancelled`, since a cancel can come while `single_sending` is saved. In the second case there is no `single_restart`, `single_job` or `single_cancel`. The last one counts, and none follows `nothing` |
 
 ```json
 {"kind":"format","id":1,"version":1}
@@ -695,7 +747,7 @@ These kinds are still to come. They were listed before the format was chosen. Th
 |---|---|
 | A plain turn | the usage of a call that no policy was asked about |
 | Functions | each change to the list of functions |
-| Jobs, beyond those of a single call | our own name for it, to look it up by; a new link; a request to cancel; how it ended; its cost |
+| Jobs, beyond those of a single call | our own name for it, to look it up by; a new link; how it ended; its cost |
 | The view | a swap; a rewind to an entry; an entry marked temporary |
 | Any of them | a retry; a cache miss; a message from a service that could not be read, up to a cap |
 
@@ -765,11 +817,11 @@ Neither undoes what functions did. **Proposed:** a rewind stops what is still ru
 
 Each rule needs a test. The first four also need a property test over random orders of events, and a model check whose limits are written down.
 
-1. **Save first.** Nothing with an outside effect starts until the entry that leads to it is saved: functions, jobs, model calls and opening a live session. For model calls this adds one save to each call, and three more with a policy ("Model calls, as built"). A function call has one save for its run, and two more with a policy ("Function calls, as built"). A live session has one save before it opens, and two more with a policy ("Live sessions, as built"). It has one before each connection that goes on with it. A function call in it waits for one save more, that of the calls. Its other saves follow what has already happened, and nothing waits for them. A single call has two before it is sent, the intent and the sending, and two more with a policy ("Single calls, as built"). If it is a job, it has one more before the service is asked about it, and one before the result is collected ("Jobs in single calls, as built"). That cost has to be measured.
+1. **Save first.** Nothing with an outside effect starts until the entry that leads to it is saved: functions, jobs, model calls and opening a live session. For model calls this adds one save to each call, and three more with a policy ("Model calls, as built"). A function call has one save for its run, and two more with a policy ("Function calls, as built"). A live session has one save before it opens, and two more with a policy ("Live sessions, as built"). It has one before each connection that goes on with it. A function call in it waits for one save more, that of the calls. Its other saves follow what has already happened, and nothing waits for them. A single call has two before it is sent, the intent and the sending, and two more with a policy ("Single calls, as built"). If it is a job, it has one more before the service is asked about it, and one before the result is collected. It has one before each further start, and one before the service is asked to cancel it ("Jobs in single calls, as built"). That cost has to be measured.
 2. **Never repeat a function by surprise.** If a crash leaves a call without a result, its outcome is recorded as unknown and the model is told. The core runs it again only if it is marked safe to repeat and was not called in a live session, and saves that it does so first. That entry records the earlier run as unknown, and the result tells the model of it.
 3. **Every turn ends,** as done, cancelled, failed or unknown, even when the host cannot do what it was asked. A single call can also end as lost. If a save fails, the turn ends as failed: the app is told, and nothing that waits on that save starts. A single call ends as unknown instead if its request had already been sent. That ending is not in the log, because the store could not take it; with a policy it is saved before the next message, and a rebuild finds the turn still open and carries on under rules 2, 4 and 5.
 4. **Any start of the log is a valid state.** Rebuilding from the first *n* entries gives an agent that can carry on, for every *n*.
-5. **Never pay for a job twice when it can be avoided.** The intent is saved before a job starts, and its id as soon as it is known. After a restart the core checks on that job. If the id was never saved, the core looks the job up by an id of our own, where the provider allows that. Finding nothing proves little, because the start may still be on its way: the job starts again only if the provider refuses a name that was used before. If the core can't look the job up, it starts again only when the provider treats the same key as the same job and the key is still valid. The core checks that after the save, just before sending, and doesn't trust a key if the clock has gone back. Otherwise its outcome is unknown. A call that the app has cancelled is never started again. The host never resends a start by itself. So far only the careful half is built: a job whose id is in the log is checked on, and one without it ends as unknown and is never started again ("Jobs in single calls, as built").
+5. **Never pay for a job twice when it can be avoided.** The intent is saved before a job starts, and its id as soon as it is known. After a restart the core checks on that job. If the id was never saved, the core looks the job up by an id of our own, where the provider allows that. Finding nothing proves little, because the start may still be on its way: the job starts again only if the provider refuses a name that was used before. If the core can't look the job up, it starts again only when the provider treats the same key as the same job and the key is still valid. The core checks that after the save, just before sending, and doesn't trust a key if the clock has gone back, or if that can't be known after a restart. Otherwise its outcome is unknown. A call that the app has cancelled is never started again. The host never resends a start by itself. Built for a video in a single call; the app says which of these promises the service makes ("Jobs in single calls, as built").
 6. **Every function call gets exactly one result,** in the view and in the log, including calls that were refused, cancelled or cut off. When taking turns, the model is not asked again before that. A live model talks on, and its session is not logged as closed before that. If a save fails, the missing results are saved before the next message, or when the log is next opened.
 7. **A "no" is obeyed,** and so is a limit that came with a "yes".
 
@@ -914,7 +966,7 @@ Every line of test code has to pay for itself many times over.
   3. *The finished library,* in Python and in a web page: a few of the core's cases, to prove the wiring.
 - **The harness does the multiplying.** The core's harness runs each case straight through, then again from every start of its log, as if the program had been killed there, and checks the rules each time: nothing is sent before its `model_call` is saved, or twice for one; each request holds what the log up to it leads to; every turn ends once; no function starts before its `function_run` is saved, or twice unless it is safe to repeat; each call has one result; a log that the core wrote opens again; and late, repeated or older answers change nothing. What a restart should do follows from the last entry, so a case does not say it. A case with functions says what each one returns and in which order. After a restart a safe function may run again and results may come in another order, so those logs are compared without their `function_run` entries and numbers. A case about the policy says what the policy answers. It is restarted from every start of its log with each answer, for an app with and without a policy; the harness works out how the turn must end, and does not compare the rest of the log. It also checks that each question is saved before it is asked, that a model call or a function has its saved yes, that the question about a function call names the right earlier call, that the limits reach the service and the host, that each allowed call has its usage, and that each turn has its ending in the log before the next message. A new check in the harness covers every case already written.
 - **Live sessions have their own harness for the core,** in `core/live_tests.blood`, because their connection stays open while other requests come and go. A case says what happens and lists what the host did, the events and the log. The harness checks that the opening and a yes are saved before the connection is asked for, and that nothing is sent on a closed one. It starts again from every start of each case's log, with the saves and answers after that failing in turn, and another session must then open and close. With functions, it also checks that none starts before its run is saved, that no call runs twice, and that each call in the log has exactly one result at the end, with one `live_handed` at most. The same result may still be sent more than once: the harness allows that only after the session was ready again on a new connection, and the explorations of recovery check that no reply has begun since it was last sent. Cases about going on after a lost connection cover it while nothing happens, during replies and while functions run, with failed saves, refusals and damaged messages. They too start again from every start of their logs. A table of logs says exactly what opening each of them does. The orders of playback, interruptions, function calls, news, saves, lost connections, restarts and crashes are explored too ("Model checking").
-- **Single calls have their own harness for the core too,** in `core/single_tests.blood`, because their inputs and their log are their own. A case says what the policy and the service do, and what fails or comes in while which request waits. The harness checks that `single_sending` is the last entry when the request is sent, after a saved yes if there is a policy. It opens every start of each case's log again: the request may then be sent only if that start holds no `single_sending`, no ending and no "no", and the log must end with one ending and a cost. The damaged replies are those of the core's table. For media, each reply in JSON is also cut at every byte and gets wrong bytes at every place. One image case is a recorded request and reply. The other replies of the media services are written by hand, in the shape of OpenAI's published description. A case of a job also lists the answers to each look and each collecting, and what comes in while the job is waited for. A start of its log that holds the job's id must go on with that job and never send the start again. "Model checking" below says which orders of events and crashes are explored.
+- **Single calls have their own harness for the core too,** in `core/single_tests.blood`, because their inputs and their log are their own. A case says what the policy and the service do, and what fails or comes in while which request waits. The harness checks that `single_sending` is the last entry when the request is sent, after a saved yes if there is a policy. It opens every start of each case's log again: the request may then be sent only if that start holds no `single_sending`, no ending and no "no", and the log must end with one ending and a cost. The damaged replies are those of the core's table. For media, each reply in JSON is also cut at every byte and gets wrong bytes at every place. One image case is a recorded request and reply. The other replies of the media services are written by hand, in the shape of OpenAI's published description. A case of a job also lists the answers to each look and each collecting, and what comes in while the job is waited for. A start of its log that holds the job's id must go on with that job and never send the start again. For a start that was lost, a case also lists what the clock says and what each further start gets. The harness checks that every start is the same, and that a further one follows a `single_restart` in a log without the job's id or a `single_cancel`. Answers to a lookup are damaged like the others: only a whole one that lists no job leads to another start. "Model checking" below says which orders of events and crashes are explored.
 - **Tests of the core go only through its outer door:** inputs in, requests and events out. They never look inside. If the door changes, the harness is adapted and the cases stay as they are.
 - **A harness grows when a case needs it.** It is not designed in full beforehand. Cases saved from a session driven by hand are rows of the same table, in `core/saved_tests.blood`.
 - **The time to compile the tests is one of the figures measured on every merge.**
@@ -1083,7 +1135,7 @@ Run `blood test core/single_tests.blood` for single calls. Two explorations, one
 - The host gives a price, and later another, as soon as the log says that the request was sent.
 - After a failure to open the log or to save the call, the app tries again.
 
-Jobs are not explored yet; their orders are cases.
+Jobs are not explored yet, nor are lost starts and cancels of them; their orders are cases.
 
 The program can also crash at every one of these steps: between two pieces of a reply, after the ending, and after a save reached the store but before the answer. The log is then opened again, and the same goes on. The bounds, for one whole run with its restarts, are:
 
