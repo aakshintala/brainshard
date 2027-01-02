@@ -1,0 +1,82 @@
+/// Reads steps from a file, or from standard input, and hands them to a `Session`. Run it from the
+/// root of the workspace: `save` writes there.
+namespace drive
+
+const CASES: str = "core/saved_tests.blood"
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let args = std.os.args()
+    let input = Input {}
+    if args.len() > 0 {
+        let file = try { std.sys.Fs.read(args[0])? } catch {
+            _ => {
+                print("error: can't read ${args[0]}\n")?
+                return 1
+            }
+        }
+        input.feed(file)?
+    } else {
+        // Each line is run as soon as it is whole, so that a person or an agent can type them.
+        let chunk = std.bytes.Bytes.new()
+        while std.sys.Stdio.read_in(mut chunk)? > 0 {
+            input.feed(chunk.view_of())?
+            chunk.clear()
+        }
+    }
+    // The last line may have no newline.
+    if !input.waiting.is_empty() { input.feed(std.bytes.of_str("\n"))? }
+    if input.bad { 1 } else { 0 }
+}
+
+struct Input {
+    session: Session = Session.new(),
+    /// The line being read, and how many came before it.
+    waiting: std.bytes.Bytes = std.bytes.Bytes.new(),
+    line: u64 = 0,
+    bad: bool = false,
+}
+
+fn Input.feed(mut input: Input, bytes: [u8]) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    for b in bytes {
+        if b != '\n' {
+            input.waiting.push_byte(b)
+            continue
+        }
+        input.line = input.line + 1
+        let good = try { run(mut input.session, input.line, input.waiting.to_str()?)? } catch {
+            std.Malformed { .. } => {
+                print("error: line ${input.line}: the line is not UTF-8\n")?
+                false
+            }
+            _ => ?
+        }
+        if !good { input.bad = true }
+        input.waiting.clear()
+    }
+}
+
+/// Runs one line and prints what came of it. False when the step was bad.
+fn run(mut session: Session, line: u64, text: str) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    // The CR of a CR LF line ending is not part of the step.
+    let step = if text.ends_with("\r") { text[0..text.len() - 1].clone() } else { text.clone() }
+    let done = session.step(step)
+    for out in done.out { print("$out\n")? }
+    let problem = done.problem.clone()
+    if done.row is .Some(row) {
+        if !std.sys.Fs.exists(CASES)? {
+            problem = "$CASES is not here: run this from the root of the workspace"
+        } else if add_row(std.sys.Fs.read_text(CASES)?, row) is .Some(file) {
+            std.sys.write_text(CASES, file)?
+            print("saved to $CASES\n")?
+        } else {
+            problem = "$CASES has lost the line that new cases go above"
+        }
+    }
+    if problem.is_empty() { return true }
+    print("error: line $line, `${shown(step).trim()}`: $problem\n")?
+    false
+}
+
+fn print(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(std.bytes.of_str(text))?
+}

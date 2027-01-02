@@ -438,6 +438,7 @@ fn failure_cases() -> Vec<Case> {
 fn cases() -> Vec<Case> {
     let all = plain_cases()
     all.append_move(failure_cases())
+    all.append_move(saved_cases())
     for bad in bad_replies() { all.push(bad_reply_case(bad)) }
     all.append_move(function_cases())
     for bad in bad_functions() { all.push(bad_function_case(bad)) }
