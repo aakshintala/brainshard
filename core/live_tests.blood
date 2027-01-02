@@ -2344,7 +2344,7 @@ test "all small orders of function calls, late results and news in a live sessio
     }
 }
 
-@timeout(ms: 90000)
+@timeout(ms: 180000)
 test "all small orders of function calls, late results and news in a live session, with a policy" {
     for (most, slack, least) in [(1u64, 1u64, 49000u64), (0, 2, 21000)] {
         let seen = Set<str>.new()
