@@ -25,6 +25,13 @@ struct Reply {
     breaks: bool = false,
 }
 
+/// A reply that the model is sent as plain text, and not as the service gave it.
+struct Plain {
+    /// An id that only the reply holds.
+    holds: str,
+    item: str,
+}
+
 struct Case {
     name: str,
     model: Model = Model { name: "m" },
@@ -33,7 +40,9 @@ struct Case {
     steps: Vec<Step>,
     /// One for each request to the model.
     replies: Vec<Reply> = [],
-    /// Every request body, in order. None means that the case is not about them.
+    plain: Vec<Plain> = [],
+    /// Every request body, in order, for a case that is about them. The harness checks all bodies
+    /// against the log.
     sent: Option<Vec<str>> = .None,
     /// Every event, in order.
     events: Vec<Event>,
@@ -127,6 +136,32 @@ fn items_of(log: Vec<str>) -> Vec<Item> {
         items.push(Item { entry: i + 1, kind, bytes: log[i].len() })
     }
     items
+}
+
+/// What stands in a line of the log between `key` and its last `less` bytes.
+fn after(line: str, key: str, less: u64) -> str {
+    let at = line.find(key) ?? line.len()
+    line[at + key.len()..line.len() - less].trim()
+}
+
+/// The request that a log leads to: everything in it that counts, and nothing else.
+fn body_for(log: Vec<str>, model: Model, plain: Vec<Plain>) -> str {
+    let instructions = ""
+    let input: Vec<str> = []
+    for item in items_of(log) {
+        let line = log[item.entry - 1].clone()
+        match item.kind {
+            .Instructions => { instructions = after(line, "\"text\":", 1) }
+            .Message => input.push("{\"role\":\"user\",\"content\":${after(line, "\"text\":", 1)}}"),
+            .Reply => {
+                let sent = after(line, "\"output\":[", 2)
+                for other in plain { if line.contains(other.holds) { sent = other.item.clone() } }
+                input.push(sent)
+            }
+        }
+    }
+    let include = if model.reasons { "\"include\":[\"reasoning.encrypted_content\"]," } else { "" }
+    "{\"model\":\"${model.name}\",\"stream\":true,\"store\":false,$include\"instructions\":$instructions,\"input\":[${std.text.join(input, ",")}]}"
 }
 
 /// A saved conversation whose one turn goes wrong, and then a turn that goes well.
@@ -362,6 +397,10 @@ fn plain_cases() -> Vec<Case> {
             name: "private reasoning goes back to the model that made it, and to no other",
             model: Model { name: "m", reasons: true },
             before: reasoned.clone(),
+            plain: [
+                Plain { holds: "msg_2", item: r#"{"role":"assistant","content":"Two"}"# },
+                Plain { holds: "msg_3", item: r#"{"role":"assistant","content":"Three"}"# },
+            ],
             steps: [open(), say("Again")],
             replies: [hi()],
             sent: .Some([
@@ -492,6 +531,10 @@ struct World {
     store: Vec<str>,
     replies: Vec<Reply>,
     sent: Vec<str> = [],
+    /// What the log led to at each of those requests.
+    due: Vec<str> = [],
+    model: Model,
+    plain: Vec<Plain>,
     asked: Option<Output> = .None,
     held: bool = false,
     /// How many requests go well before one fails.
@@ -508,9 +551,9 @@ struct World {
 }
 
 /// A small page goes with the smallest pieces, so each reply is also cut at every byte.
-fn World.new(run: u64, page: u64, model: Model, move store: Vec<str>, move replies: Vec<Reply>) -> World {
+fn World.new(run: u64, page: u64, model: Model, plain: Vec<Plain>, move store: Vec<str>, move replies: Vec<Reply>) -> World {
     let piece = if page == 1 { 1u64 } else { 1000000 }
-    World { core: Core.new(run, model.clone()), run, page, piece, called: store.len(), store, replies }
+    World { core: Core.new(run, model.clone()), run, page, piece, model: model.clone(), plain: plain.clone(), called: store.len(), store, replies }
 }
 
 fn World.give(mut w: World, move input: Input) {
@@ -593,6 +636,7 @@ fn World.answer(mut w: World) {
             .Send { path, body } => {
                 assert path == "/v1/responses"
                 w.sent.push(body)
+                w.due.push(body_for(w.store, w.model, w.plain))
                 w.reply(id)
             }
         }
@@ -650,10 +694,12 @@ fn World.play(mut w: World, step: Step) {
     w.answer_all()
 }
 
-/// When the steps are over, every turn has ended and the service has played every reply.
+/// When the steps are over, every turn has ended, the service has played every reply, and each
+/// request held what the log led to.
 fn World.finish(w: World, label: str) needs { std.test.Asserts } {
     std.test.assert_eq("$label: a request is unanswered", w.asked.is_some(), false)
     std.test.assert_eq("$label: the turn left open", w.turn, 0)
+    std.test.assert_eq("$label: request bodies", w.sent, w.due)
     std.test.assert_eq("$label: replies left", w.replies.len(), 0)
 }
 
@@ -697,7 +743,7 @@ fn after_lost_reply(case: Case, n: u64) -> (Vec<Event>, Vec<str>) {
 /// the rest of the case, and must do and say what the case expects.
 fn resume(case: Case, n: u64, page: u64) needs { std.test.Asserts } {
     let label = "${case.name}, resumed after entry $n"
-    let w = World.new(1, page, case.model, case.before.clone(), case.replies.clone())
+    let w = World.new(1, page, case.model, case.plain, case.before.clone(), case.replies.clone())
     w.dies_at = .Some(n)
     let next = 0u64
     while !w.dead {
@@ -709,7 +755,7 @@ fn resume(case: Case, n: u64, page: u64) needs { std.test.Asserts } {
 
     let lost = is_kind(case.log[n - 1], "model_call")
     let replies = w.replies.slice(if lost { 1 } else { 0 }, w.replies.len())
-    let again = World.new(2, page, case.model, w.store.clone(), move replies)
+    let again = World.new(2, page, case.model, case.plain, w.store.clone(), move replies)
     again.held = true
     again.play(open())
     while again.asked is .Some(.Ask { request: .Read { .. }, .. }) { again.answer() }
@@ -779,7 +825,7 @@ fn restart(case: Case, n: u64, page: u64) needs { std.test.Asserts } {
     want.append_move(turn_events(entry))
     log.append_move(turn_lines(entry, "Again"))
 
-    let w = World.new(2, page, case.model, case.log.slice(0, n), move replies)
+    let w = World.new(2, page, case.model, case.plain, case.log.slice(0, n), move replies)
     w.play(open())
     if n < 2 { w.play(start()) }
     w.play(say("Again"))
@@ -791,7 +837,7 @@ fn restart(case: Case, n: u64, page: u64) needs { std.test.Asserts } {
 test "the core's cases, straight through and from every start of the log" {
     for case in cases() {
         for page in [1u64, 3] {
-            let w = World.new(1, page, case.model, case.before.clone(), case.replies.clone())
+            let w = World.new(1, page, case.model, case.plain, case.before.clone(), case.replies.clone())
             for step in case.steps { w.play(step) }
             std.test.assert_eq("${case.name}: events", w.events, case.events)
             std.test.assert_eq("${case.name}: log", w.store, case.log)
@@ -805,7 +851,7 @@ test "the core's cases, straight through and from every start of the log" {
 
 test "a damaged log is refused, and nothing is written to it" {
     for case in damaged() {
-        let w = World.new(1, 2, Model { name: "m" }, case.log.clone(), [])
+        let w = World.new(1, 2, Model { name: "m" }, [], case.log.clone(), [])
         for step in [open(), say("Hello")] { w.play(step) }
         std.test.assert_eq("${case.name}: events", w.events.len(), 2)
         let blamed = if w.events[0] is .LogRefused { entry, .. } { entry } else { 0 }

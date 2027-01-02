@@ -410,7 +410,7 @@ Every line of test code has to pay for itself many times over.
   1. *The core,* in a made-up world with its own clock, network, store and crashes. Most cases live here.
   2. *Each service connector:* recorded messages in, their meaning out, and damaged messages.
   3. *The finished library,* in Python and in a web page: a few of the core's cases, to prove the wiring.
-- **The harness does the multiplying.** The core's harness runs each case straight through, then again from every start of its log, as if the program had been killed there, and checks the rules each time: nothing is sent before its `model_call` is saved, or twice for one; every turn ends once; and answers from before the restart change nothing. What a restart should do follows from the last entry, so a case does not say it. A new check in the harness covers every case already written.
+- **The harness does the multiplying.** The core's harness runs each case straight through, then again from every start of its log, as if the program had been killed there, and checks the rules each time: nothing is sent before its `model_call` is saved, or twice for one; each request holds what the log up to it leads to; every turn ends once; and answers from before the restart change nothing. What a restart should do follows from the last entry, so a case does not say it. A new check in the harness covers every case already written.
 - **Tests of the core go only through its outer door:** inputs in, requests and events out. They never look inside. If the door changes, the harness is adapted and the cases stay as they are.
 - **A harness grows when a case needs it.** It is not designed in full beforehand.
 - **The time to compile the tests is one of the figures measured on every merge.**
