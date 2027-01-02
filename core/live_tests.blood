@@ -42,6 +42,7 @@ struct LiveCase {
 const OPEN_SESSION: LiveStep = .Give { input: .OpenLive { model: "live", voice: "v" } }
 const STOP: LiveStep = .Give { input: .StopLive }
 const ASK: LiveStep = .Give { input: .AskReply }
+const RAIN: LiveStep = .Give { input: .News { text: "Rain" } }
 const READY: LiveStep = .Hears { message: r#"{"type":"session.updated"}"# }
 const BEGUN: LiveStep = .Hears { message: r#"{"type":"response.created","response":{"id":"r"}}"# }
 /// A reply that used 30 and 20 tokens is over.
@@ -58,6 +59,7 @@ const SETTINGS: str = r#"{"type":"session.update","session":{"type":"realtime","
 const OPENING: str = r#"{"kind":"live_opening","id":3,"model":"live","voice":"v"}"#
 const READY_LINE: str = r#"{"kind":"live_ready","id":4,"live":3}"#
 const BEGAN_LINE: str = r#"{"kind":"live_reply","id":5,"live":3,"name":"r"}"#
+const RAIN_LINE: str = r#"{"kind":"live_news","id":5,"live":3,"text":"Rain"}"#
 const LIVE_QUESTION: str = r#"{"kind":"live_question","id":3,"model":"live","voice":"v"}"#
 const LIVE_YES: str = r#"{"kind":"policy_answer","id":4,"question":3,"how":"yes"}"#
 const LIVE_LIMITED: str = r#"{"kind":"policy_answer","id":4,"question":3,"how":"yes","tokens":80,"seconds":30}"#
@@ -393,6 +395,125 @@ fn live_cases() -> Vec<LiveCase> {
             ],
         },
         LiveCase {
+            name: "news is handed over at once and logged, and a reply is asked for",
+            steps: [OPEN_SESSION, RAIN, READY, .Give { input: .News { text: "It said \"rain\"." } }, BEGUN, OVER, STOP, RAIN],
+            does: ["connect", r#"news It said \"rain\"."#, "reply", "close"],
+            events: flat([
+                [.Refused { why: .NoLive }, .LiveReady { live: 3 }, .LiveNews { live: 3, text: "It said \"rain\"." }], silent_events(3, "r"),
+                [closed_event(3, .Stopped, "", "", FIFTY, true), .Refused { why: .NoLive }],
+            ]),
+            log: flat([
+                [OPENING, READY_LINE, r#"{"kind":"live_news","id":5,"live":3,"text":"It said \"rain\"."}"#], silent_lines(3, "r", 6),
+                [r#"{"kind":"live_closed","id":10,"live":3,"how":"stopped","tokens":{"input":30,"output":20},"exact":true}"#],
+            ]),
+        },
+        LiveCase {
+            name: "news during a reply is handed over while the store is behind, and the reply to it is asked for again after a refusal as busy",
+            // The service refuses the first request because of "x", which the core never heard begin.
+            steps: [OPEN_SESSION, READY, .Hold, BEGUN, RAIN, .GoOn, OVER, NAMED_BUSY, reply_done("x", "completed", ""), began("s"), reply_done("s", "completed", ""), STOP],
+            does: ["connect", "news Rain", "reply", "reply", "close"],
+            events: flat([
+                [.LiveReady { live: 3 }, .LiveReplyBegan { live: 3, reply: "r" }, .LiveNews { live: 3, text: "Rain" }], silent_events(3, "r").slice(1, 4),
+                [used_event(3)], silent_events(3, "s"), [closed_event(3, .Stopped, "", "", .Some(Tokens { input: 90, output: 60 }), true)],
+            ]),
+            log: flat([
+                [
+                    OPENING, READY_LINE, BEGAN_LINE, RAIN_LINE.replace("\"id\":5", "\"id\":6"), r#"{"kind":"live_finished","id":7,"reply":5,"how":"whole","ms":0,"text":""}"#,
+                    r#"{"kind":"live_heard","id":8,"reply":5,"ms":0}"#, USED_LINE.replace("\"id\":5", "\"id\":9"), USED_LINE.replace("\"id\":5", "\"id\":10"),
+                ],
+                silent_lines(3, "s", 11), [r#"{"kind":"live_closed","id":15,"live":3,"how":"stopped","tokens":{"input":90,"output":60},"exact":true}"#],
+            ]),
+        },
+        LiveCase {
+            name: "news gets a reply of its own when an earlier request is open, also if that is refused",
+            steps: [
+                OPEN_SESSION, READY, ASK, RAIN, BEGUN, OVER, RAIN, .Hears { message: r#"{"type":"error","error":{"code":"no","message":"Not now.","event_id":"ASKED"}}"# },
+                began("s"), reply_done("s", "completed", ""), STOP,
+            ],
+            does: ["connect", "reply", "news Rain", "reply", "news Rain", "reply", "close"],
+            events: flat([
+                [.LiveReady { live: 3 }, .LiveNews { live: 3, text: "Rain" }], silent_events(3, "r"),
+                [.LiveNews { live: 3, text: "Rain" }, .LiveRefused { live: 3, code: "no", why: "Not now." }], silent_events(3, "s"),
+                [closed_event(3, .Stopped, "", "", .Some(Tokens { input: 60, output: 40 }), true)],
+            ]),
+            log: flat([
+                [OPENING, READY_LINE, RAIN_LINE], silent_lines(3, "r", 6),
+                [RAIN_LINE.replace("\"id\":5", "\"id\":10"), r#"{"kind":"live_refused","id":11,"live":3,"code":"no","why":"Not now."}"#], silent_lines(3, "s", 12),
+                [r#"{"kind":"live_closed","id":16,"live":3,"how":"stopped","tokens":{"input":60,"output":40},"exact":true}"#],
+            ]),
+        },
+        LiveCase {
+            name: "news that the service refuses is logged as refused, and the session goes on",
+            steps: [OPEN_SESSION, READY, RAIN, .Hears { message: r#"{"type":"error","error":{"code":"long","message":"Too long.","event_id":"TOLD"}}"# }, BEGUN, OVER, STOP],
+            does: ["connect", "news Rain", "reply", "close"],
+            events: flat([
+                [.LiveReady { live: 3 }, .LiveNews { live: 3, text: "Rain" }, .LiveRefused { live: 3, code: "long", why: "Too long." }], silent_events(3, "r"),
+                [closed_event(3, .Stopped, "", "", FIFTY, true)],
+            ]),
+            log: flat([
+                [OPENING, READY_LINE, RAIN_LINE, r#"{"kind":"live_refused","id":6,"live":3,"code":"long","why":"Too long."}"#], silent_lines(3, "r", 7),
+                [r#"{"kind":"live_closed","id":11,"live":3,"how":"stopped","tokens":{"input":30,"output":20},"exact":true}"#],
+            ]),
+        },
+        LiveCase {
+            name: "news whose entry can't be saved is told and closes the session",
+            steps: [OPEN_SESSION, READY, .FailAfter { n: 0 }, RAIN, OPEN_SESSION, STOP],
+            does: ["connect", "news Rain", "reply", "close", "connect", "close"],
+            events: [
+                .LiveReady { live: 3 }, .LiveNews { live: 3, text: "Rain" }, closed_event(3, .Failed, "", "disk full", .None, false),
+                closed_event(6, .Stopped, "", "", ZERO, true),
+            ],
+            log: [
+                OPENING, READY_LINE, r#"{"kind":"live_closed","id":5,"live":3,"how":"failed","why":"disk full","tokens":null,"exact":false}"#,
+                OPENING.replace("\"id\":3", "\"id\":6"), r#"{"kind":"live_closed","id":7,"live":6,"how":"stopped","tokens":{"input":0,"output":0},"exact":true}"#,
+            ],
+        },
+        LiveCase {
+            name: "if the end of a reply is damaged, the reply to news is asked for after the next one",
+            steps: [OPEN_SESSION, READY, BEGUN, RAIN, .Hears { message: "{" }, began("s"), reply_done("s", "completed", ""), STOP],
+            does: ["connect", "news Rain", "reply", "close"],
+            events: flat([
+                [
+                    .LiveReady { live: 3 }, .LiveReplyBegan { live: 3, reply: "r" }, .LiveNews { live: 3, text: "Rain" },
+                    .LiveUnreadable { live: 3, why: "the service sent what can't be read: expected str at byte 1 of {" },
+                ],
+                silent_events(3, "s"),
+                [
+                    .LiveReplyInterrupted { live: 3, reply: "r", by: .App, ms: 0, exact: false, approximate_text: .Some("") },
+                    closed_event(3, .Stopped, "", "", FIFTY, false),
+                ],
+            ]),
+            log: flat([
+                [OPENING, READY_LINE, BEGAN_LINE, RAIN_LINE.replace("\"id\":5", "\"id\":6")], silent_lines(3, "s", 7),
+                [
+                    r#"{"kind":"live_interrupted","id":11,"reply":5,"by":"app","ms":0,"exact":false,"approximate_text":""}"#,
+                    r#"{"kind":"live_closed","id":12,"live":3,"how":"stopped","tokens":{"input":30,"output":20},"exact":false}"#,
+                ],
+            ]),
+        },
+        LiveCase {
+            name: "after the app says stop now, news still gets its reply, and what was asked for before that does not play",
+            // The last "stop now" drops the reply to the second news.
+            steps: [
+                OPEN_SESSION, READY, ASK, INTERRUPT, RAIN, BEGUN, .Stops { ms: 0 }, reply_done("r", "cancelled", "client_cancelled"),
+                RAIN, INTERRUPT, NAMED_BUSY, reply_done("x", "completed", ""), STOP,
+            ],
+            does: ["connect", "reply", "news Rain", "stop r", "cancel r", "reply", "news Rain", "close"],
+            events: [
+                .LiveReady { live: 3 }, .LiveNews { live: 3, text: "Rain" }, .LiveReplyBegan { live: 3, reply: "r" },
+                .LiveReplyInterrupted { live: 3, reply: "r", by: .App, ms: 0, exact: true, approximate_text: .Some("") },
+                .LiveReplyFinished { live: 3, reply: "r", how: .App, why: "", ms: 0, text: "" }, used_event(3),
+                .LiveNews { live: 3, text: "Rain" }, used_event(3), closed_event(3, .Stopped, "", "", .Some(Tokens { input: 60, output: 40 }), true),
+            ],
+            log: [
+                OPENING, READY_LINE, RAIN_LINE, BEGAN_LINE.replace("\"id\":5", "\"id\":6"),
+                r#"{"kind":"live_interrupted","id":7,"reply":6,"by":"app","ms":0,"exact":true,"approximate_text":""}"#,
+                r#"{"kind":"live_finished","id":8,"reply":6,"how":"app","ms":0,"text":""}"#, USED_LINE.replace("\"id\":5", "\"id\":9"),
+                RAIN_LINE.replace("\"id\":5", "\"id\":10"), USED_LINE.replace("\"id\":5", "\"id\":11"),
+                r#"{"kind":"live_closed","id":12,"live":3,"how":"stopped","tokens":{"input":60,"output":40},"exact":true}"#,
+            ],
+        },
+        LiveCase {
             name: "a question that can't be saved is not put to the policy",
             policy: true,
             steps: [.FailAfter { n: 0 }, OPEN_SESSION],
@@ -685,6 +806,8 @@ struct LiveWorld {
     stops: Vec<RequestId> = [],
     /// The name of the last request that has one.
     name: str = "",
+    /// The name of the last news.
+    news: str = "",
     does: Vec<str> = [],
     events: Vec<Event> = [],
 }
@@ -723,6 +846,16 @@ fn LiveWorld.give(mut w: LiveWorld, move input: Input) needs { std.test.Asserts 
                 let kind = quoted_after(message, "\"type\":\"")
                 if kind == "response.cancel" {
                     w.does.push("cancel ${quoted_after(message, "\"response_id\":\"")}")
+                    continue
+                }
+                if kind == "conversation.item.create" {
+                    w.news = quoted_after(message, "\"event_id\":\"")
+                    let end = "\"}]}}"
+                    let text = message.split("\"text\":\"")[1].replace(end, "")
+                    let item = "{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"$text$end"
+                    std.test.assert_eq("the news", message, "{\"type\":\"conversation.item.create\",\"event_id\":\"${w.news}\",\"item\":$item")
+                    assert !w.news.is_empty()
+                    w.does.push("news $text")
                     continue
                 }
                 w.name = quoted_after(message, "\"event_id\":\"")
@@ -799,7 +932,7 @@ fn LiveWorld.play(mut w: LiveWorld, step: LiveStep) needs { std.test.Asserts } {
     let timer = w.timer ?? RequestId { run: 0, n: 0 }
     match step {
         .Give { input } => w.give(input.clone()),
-        .Hears { message } => w.give(.Live { id: link, message: std.bytes.of_str(message.replace("ASKED", w.name)) }),
+        .Hears { message } => w.give(.Live { id: link, message: std.bytes.of_str(message.replace("ASKED", w.name).replace("TOLD", w.news)) }),
         .HangsUp { code, reason } => {
             w.linked = false
             w.give(.LiveClosed { id: link, code, reason: reason.clone() })
@@ -969,6 +1102,7 @@ fn misplaced() -> Vec<Vec<str>> {
         [OPENING, READY_LINE, READY_LINE.replace("\"id\":4", "\"id\":5")],
         [OPENING, READY_LINE.replace("\"live\":3", "\"live\":2")],
         [OPENING, r#"{"kind":"live_said","id":4,"live":2,"text":"Hi"}"#],
+        [OPENING, r#"{"kind":"live_news","id":4,"live":2,"text":"Rain"}"#],
         [OPENING, r#"{"kind":"live_closed","id":4,"live":3,"how":"refused","tokens":null,"exact":false}"#],
         [OPENING, READY_LINE, BEGAN_LINE, CLOSED_TOO_SOON],
         [OPENING, READY_LINE, BEGAN_LINE, r#"{"kind":"live_heard","id":6,"reply":5,"ms":0}"#],
@@ -1042,11 +1176,11 @@ fn check_live_log(store: Vec<str>, label: str, settled: bool, failed: bool) need
     }
 }
 
-/// Lines of the log that tell of replies, and the events that do.
+/// Lines of the log that tell of replies and news, and the events that do.
 fn reply_lines(store: Vec<str>) -> u64 {
     let count = 0u64
     for line in store {
-        for kind in ["live_reply", "live_finished", "live_playing", "live_heard", "live_interrupted"] { if is_kind(line, kind) { count = count + 1 } }
+        for kind in ["live_reply", "live_finished", "live_playing", "live_heard", "live_interrupted", "live_news"] { if is_kind(line, kind) { count = count + 1 } }
     }
     count
 }
@@ -1055,23 +1189,28 @@ fn reply_events(events: Vec<Event>) -> u64 {
     let count = 0u64
     for event in events {
         match event {
-            .LiveReplyBegan { .. } | .LiveReplyFinished { .. } | .LiveReplyPlaying { .. } | .LiveReplyHeard { .. } | .LiveReplyInterrupted { .. } => { count = count + 1 }
+            .LiveReplyBegan { .. } | .LiveReplyFinished { .. } | .LiveReplyPlaying { .. } | .LiveReplyHeard { .. } | .LiveReplyInterrupted { .. } | .LiveNews { .. } => { count = count + 1 }
             _ => {}
         }
     }
     count
 }
 
+/// Which runs an exploration follows.
+@derive(Copy)
+enum NewsRuns { Maybe, Without, With }
+
 /// Replays a schedule on a fresh core, as `explore_schedule` does, from a session that is ready.
 /// 0 answers a request, and 1 fails a save. 2 crashes, and 3 crashes after writing a save.
 /// 4 is the service's next message, and 5 is the end of the reply "r" without a report of its usage.
 /// 6 plays most of the sound of "r" and 7 all of it. 8 is a person who begins to talk, and 9 is "stop now".
 /// 10 answers the oldest request to stop the sound, and 11 says that the host can't.
-/// 12 stops the session. 13 loses the connection. 14 is a damaged message.
-/// 1, 2, 3, 5, 8, 9, 11, 13, 14, and 12 before the service has said all, are extras: each comes once, and a run
+/// 12 stops the session. 13 loses the connection. 14 is a damaged message. 15 is news.
+/// 1, 2, 3, 5, 8, 9, 11, 13, 14, 15, and 12 before the service has said all, are extras: each comes once, and a run
 /// has at most `most`. With `two`, a second reply without sound begins after the first. At most three happenings
-/// wait for the store. "Model checking" in `docs/design.md` says what this leaves out.
-fn explore_live(trace: Vec<u64>, two: bool, most: u64, mut seen: Set<str>) -> u64 needs { std.test.Asserts } {
+/// wait for the store. `news` keeps to runs without news, or to those that have it or still have room for it.
+/// "Model checking" in `docs/design.md` says what this leaves out.
+fn explore_live(trace: Vec<u64>, two: bool, news: NewsRuns, most: u64, mut seen: Set<str>) -> u64 needs { std.test.Asserts } {
     let label = "live schedule ${std.json.encode(trace)}"
     let w = LiveWorld.new(1, false, 1000, [FORMAT, BRIEF], [])
     for step in [LiveStep.Give { input: .Open }, OPEN_SESSION, READY] { w.play(step) }
@@ -1086,6 +1225,7 @@ fn explore_live(trace: Vec<u64>, two: bool, most: u64, mut seen: Set<str>) -> u6
         if early || !(action == 0 || action == 4 || action == 6 || action == 7 || action == 10 || action == 12) { run.extras.push(action) }
         if action != 0 { run.since.push(action) }
         let did = w.does.len()
+        let began_at = run.heard
         let waits = w.asked.is_some()
         match action {
             0 => w.answer(),
@@ -1129,17 +1269,28 @@ fn explore_live(trace: Vec<u64>, two: bool, most: u64, mut seen: Set<str>) -> u6
             11 => w.play(.CantStop { why: "no device" }),
             12 => w.play(STOP),
             13 => w.play(.HangsUp { code: 1006, reason: "" }),
-            _ => w.play(.Hears { message: "{" }),
+            14 => w.play(.Hears { message: "{" }),
+            _ => {
+                w.play(RAIN)
+                // It goes out at once, also while a save is under way, and the request waits only for a reply.
+                let speaks = run.heard > 0 && run.heard < 4 || run.heard == 5
+                let wanted: Vec<str> = if speaks { ["news Rain"].to_vec() } else { ["news Rain", "reply"].to_vec() }
+                std.test.assert_eq("$label: news goes out at once", w.does.slice(did, w.does.len()), wanted)
+            }
         }
         if action == 12 { std.test.assert_eq("$label: the connection closes at once", w.linked, false) }
         if action != 0 && action != 1 && action != 3 && action != 2 { std.test.assert_eq("$label: a save under way goes on", waits && w.asked.is_none(), false) }
+        if run.heard > began_at && (run.heard == 4 || run.heard == 6) && w.linked && run.extras.contains(15) && !run.extras.contains(9) {
+            std.test.assert_eq("$label: news that came during a reply gets its own", w.does.contains("reply"), true)
+        }
         if w.asked.is_none() { run.since = [] }
     }
     if !failed && !crashed { std.test.assert_eq("$label: saved before told", reply_events(w.events) <= reply_lines(w.store), true) }
     // After a crash or a lost connection, only the log and what is asked can matter.
     let heard = if w.linked { "${run.heard} ${run.played} ${run.since}" } else { "${run.since}" }
     let extras = run.extras.clone()
-    extras.sort()
+    // Whether "stop now" came before the news decides if a reply is still wanted.
+    if !(extras.contains(9) && extras.contains(15)) { extras.sort() }
     if !seen.insert("$heard $extras ${w.stops} ${w.asked} ${w.linked}\n${w.does}\n${std.text.join(w.store, "\n")}") { return 0 }
     check_live_log(w.store, label, false, failed)
     let choices: Vec<u64> = []
@@ -1158,10 +1309,18 @@ fn explore_live(trace: Vec<u64>, two: bool, most: u64, mut seen: Set<str>) -> u6
         w.held = false
         for step in [OPEN_SESSION, READY, STOP] { w.play(step) }
         check_live_log(w.store, label, true, failed)
+        if !failed && !crashed {
+            let news = [line.len() for line in w.store if is_kind(line, "live_news")].len()
+            std.test.assert_eq("$label: the log has the news", news, if run.extras.contains(15) { 1 } else { 0 })
+        }
         w.finish(label)
         return 1
     }
-    if run.extras.len() < most {
+    let can_tell = w.linked && !behind && !(news is .Without)
+    // The last place is kept for the news.
+    let kept = news is .With && !run.extras.contains(15) && run.extras.len() + 1 == most
+    if kept && can_tell { choices.push(15) }
+    if run.extras.len() < most && !kept {
         if w.asked is .Some(.Ask { request: .Save { .. }, .. }) {
             choices.push(1)
             if !crashed { choices.push(3) }
@@ -1170,6 +1329,7 @@ fn explore_live(trace: Vec<u64>, two: bool, most: u64, mut seen: Set<str>) -> u6
         if w.linked && !behind {
             if run.heard == 3 { choices.push(5) }
             choices.append_move([8, 9, 13, 14])
+            if can_tell { choices.push(15) }
             if !w.stops.is_empty() { choices.push(11) }
             if run.heard < script.len() { choices.push(12) }
         }
@@ -1180,20 +1340,26 @@ fn explore_live(trace: Vec<u64>, two: bool, most: u64, mut seen: Set<str>) -> u6
         if run.extras.contains(choice) { continue }
         let next = trace.clone()
         next.push(choice)
-        count = count + explore_live(next, two, most, mut seen)
+        count = count + explore_live(next, two, news, most, mut seen)
     }
     count
 }
 
-// Two explorations, so that each has its own time limit and they can run side by side.
+// Three explorations, so that each has its own time limit and they can run side by side.
 @timeout(ms: 90000)
 test "all small orders of a live session with one reply, its playback, its saves and a crash" {
-    let count = explore_live([], false, 3, mut Set<str>.new())
+    let count = explore_live([], false, .Maybe, 3, mut Set<str>.new())
     std.test.assert_eq("enough complete schedules explored", count >= 5000, true)
 }
 
 @timeout(ms: 90000)
 test "all small orders of a live session in which a second reply begins while the first plays" {
-    let count = explore_live([], true, 2, mut Set<str>.new())
+    let count = explore_live([], true, .Without, 2, mut Set<str>.new())
     std.test.assert_eq("enough complete schedules explored", count >= 9000, true)
+}
+
+@timeout(ms: 90000)
+test "all small orders of a live session with two replies, news and one thing more" {
+    let count = explore_live([], true, .With, 2, mut Set<str>.new())
+    std.test.assert_eq("enough complete schedules explored", count >= 7000, true)
 }

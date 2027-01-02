@@ -63,7 +63,9 @@ priv enum Entry {
     },
     /// A person said this, as the service wrote it down. That can come after the reply that answers it.
     LiveSaid { id: u64, live: u64, text: str },
-    /// The service refused our request for a reply. The session goes on.
+    /// This news was handed to the service, which does not mean that it was received.
+    LiveNews { id: u64, live: u64, text: str },
+    /// The service refused our request for a reply, or news. The session goes on.
     LiveRefused { id: u64, live: u64, @std.Json(omit_empty) code: str, why: str },
     /// The service began to speak in session `live`. The entries about this reply name this one. `name` is the
     /// service's own id.
@@ -179,6 +181,7 @@ priv enum Mark {
     LiveReady { live: u64 },
     LiveUsage { live: u64, tokens: Option<Tokens> },
     LiveSaid { live: u64 },
+    LiveNews { live: u64 },
     LiveRefused { live: u64 },
     LiveReply { live: u64, name: str },
     LiveFinished { reply: u64, ms: u64, text: str },
@@ -203,7 +206,7 @@ priv fn read_entry(line: str, want: u64) -> Result<Entry, BadLine> {
         .LiveQuestion { id, .. } | .LiveOpening { id, .. } | .LiveReady { id, .. } => id,
         .LiveUsage { id, .. } | .LiveSaid { id, .. } | .LiveRefused { id, .. } | .LiveClosed { id, .. } => id,
         .LiveReply { id, .. } | .LiveFinished { id, .. } | .LivePlaying { id, .. } => id,
-        .LiveHeard { id, .. } | .LiveInterrupted { id, .. } => id,
+        .LiveHeard { id, .. } | .LiveInterrupted { id, .. } | .LiveNews { id, .. } => id,
     }
     if id != want { return .Err(BadLine { why: "the id is $id" }) }
     if entry is .Format { version, .. } && version != FORMAT_VERSION {
@@ -241,6 +244,7 @@ priv fn mark_of(entry: Entry) -> Mark {
         .LiveReady { live, .. } => .LiveReady { live },
         .LiveUsage { live, tokens, .. } => .LiveUsage { live, tokens },
         .LiveSaid { live, .. } => .LiveSaid { live },
+        .LiveNews { live, .. } => .LiveNews { live },
         .LiveRefused { live, .. } => .LiveRefused { live },
         .LiveReply { live, name, .. } => .LiveReply { live, name: name.clone() },
         .LiveFinished { reply, ms, text, .. } => .LiveFinished { reply, ms, text: text.clone() },
