@@ -2152,3 +2152,604 @@ test "all small schedules and crashes of a single call" { explore_single_calls(f
 
 @timeout(ms: 180000)
 test "all small schedules and crashes of a single call with a policy" { explore_single_calls(true, 1) }
+
+/// A choice at one moment of an exploration of a job.
+@derive(Copy, Eq, Show)
+enum JobMove {
+    /// The store answers.
+    Answer,
+    /// The store or the clock can't do what it was asked.
+    Fail,
+    Crash,
+    /// The store has written the entry, and the program dies before it hears that.
+    CrashWritten,
+    /// The service or the clock answers, and says what is true. A job that still runs is made by then.
+    Good,
+    /// The connection is lost. A start may still be on its way.
+    Lose,
+    /// The service answers with an error, and has done nothing.
+    Refuse,
+    /// The job still runs.
+    Working,
+    JobFails,
+    /// The service has stopped the job, as it was asked.
+    Stopped,
+    /// The service no longer has the result.
+    Gone,
+    NotStored,
+    /// The clock shows less than it did before.
+    Back,
+    /// A start that was on its way reaches the service.
+    Arrive,
+    /// So much time passes that a key is no longer valid.
+    Later,
+    Check,
+    /// The webhook says that the job is made.
+    Notice,
+    Cancel,
+}
+
+/// What is true of the job at the service, whatever the core knows.
+@derive(Copy, Eq, Show)
+enum JobTruth { Running, Made, Failed, Stopped, Gone }
+
+/// One schedule of a job as it is replayed, with the service that it talks to. A crash leaves the service as it is.
+struct JobRun {
+    w: SingleWorld,
+    rules: JobRules,
+    label: str,
+    /// The request to the service or the clock. A cancel can be saved beside it, and is then in `w.asked`.
+    open: Option<(RequestId, Request)> = .None,
+    /// When each start was sent that has not reached the service, and may never do so.
+    flying: Vec<u64> = [],
+    /// The start that is open has reached it.
+    arrived: bool = false,
+    /// How many jobs the service runs and is paid for.
+    jobs: u64 = 0,
+    /// How many of them nothing could avoid: a start that was sent while the key was valid came after it had run out.
+    late: u64 = 0,
+    /// When the start reached the service that made the last job. A key is valid from then on.
+    first: u64 = 0,
+    /// When the first start was sent. That can be a `single_restart`, if the program died before it sent the first.
+    began: u64 = 0,
+    truth: JobTruth = .Running,
+    /// The service may have been asked to stop the job.
+    stops: bool = false,
+    now: u64 = SENT_AT,
+    /// What the clock showed last.
+    shown: u64 = 0,
+    /// How long the log was at the last start.
+    started_at: u64 = 0,
+    fails: u64 = 0,
+    crashes: u64 = 0,
+    cancels: u64 = 0,
+    works: u64 = 0,
+    /// Checks and notices that come before anything waits for them.
+    early: u64 = 0,
+    // A restart forgets the rest.
+    /// All that this core was given since it opened the log. With the log, that decides what it does next.
+    since: str = "",
+    /// How many second starts the log had when it was opened.
+    restarts: u64 = 0,
+    heard: u64 = 0,
+    /// The app has given the job up, whether or not that was saved.
+    given_up: bool = false,
+    /// It can't give it up again.
+    giving_up: bool = false,
+    knows_id: bool = false,
+    knows_made: bool = false,
+    knows_end: Option<SingleEnding> = .None,
+    /// A lookup found no job.
+    found_none: bool = false,
+    /// The last time that the clock gave, and whether it had gone back.
+    clock: Option<u64> = .None,
+    went_back: bool = false,
+    /// The service has answered a cancel.
+    answered: bool = false,
+}
+
+/// What an exploration of a job is about, and what it has found.
+struct JobSearch {
+    call: SingleCall,
+    seen: Set<str> = Set<str>.new(),
+    endings: Set<str> = Set<str>.new(),
+    count: u64 = 0,
+}
+
+const JOB_FAILS: u64 = 2
+const JOB_CRASHES: u64 = 2
+/// How much can go wrong or come in between in one schedule: failures, crashes, a cancel, early checks and notices, and a
+/// look at a job that still runs.
+const JOB_TROUBLES: u64 = 3
+/// What a key can't prevent, so the exploration of one must come to it.
+const PAID_TWICE: str = "paid twice, as a start came after its key had run out"
+
+fn SingleWorld.saving(w: SingleWorld) -> str {
+    if w.asked is .Some((_, .Save { line, .. })) { line.clone() } else { "" }
+}
+
+fn JobRun.logged(r: JobRun, kind: str) -> bool { count(r.w.store, kind) > 0 }
+
+fn JobRun.over(r: JobRun) -> bool {
+    if r.logged("single_ended") || is_kind(r.w.saving(), "single_ended") { return true }
+    for event in r.w.events { if event is .Ended { .. } { return true } }
+    false
+}
+
+fn JobRun.finished(r: JobRun) -> bool { r.w.asked.is_none() && r.open.is_none() && r.over() }
+
+/// What the open request is for: "start", "find", "look", "cancel", "collect", "clock", or "" if none is open.
+fn JobRun.asks(r: JobRun) -> str {
+    let .Some((_, request)) = r.open else { return "" }
+    match request {
+        .Clock => "clock",
+        .SendMedia { path, .. } => if path == "/v1/videos" { "start" } else if path == "/v1/videos/video_1/cancel" { "cancel" } else { path.clone() },
+        .Get { path, keep } => if keep == .Body {
+            if path == "/v1/videos/video_1/content" { "collect" } else { path.clone() }
+        } else if path == "/v1/videos?name=sum-1" { "find" } else if path == "/v1/videos/video_1" { "look" } else { path.clone() },
+        _ => "another request",
+    }
+}
+
+/// A new program opens the log. Starts that were sent stay on their way.
+fn JobRun.restart(mut r: JobRun) needs { std.test.Asserts } {
+    if r.asks() == "cancel" { r.stops = true }
+    let w = r.w.clone_host()
+    r = JobRun {
+        w: move w, rules: r.rules, label: r.label.clone(), flying: r.flying.clone(), jobs: r.jobs, late: r.late, first: r.first, began: r.began, truth: r.truth,
+        stops: r.stops, now: r.now, shown: r.shown, started_at: r.started_at, fails: r.fails, crashes: r.crashes,
+        cancels: r.cancels, works: r.works, early: r.early, restarts: count(r.w.store, "single_restart"),
+        knows_id: r.logged("single_job"), knows_made: r.logged("single_ready"), giving_up: r.logged("single_cancel"),
+    }
+    r.w.give(.Open)
+    while r.w.asked is .Some((_, .Read { .. })) { r.w.answer() }
+}
+
+/// A start that was sent at this time reaches the service. Says whether its answer is the job.
+fn JobRun.arrive(mut r: JobRun, sent: u64) -> bool {
+    for i in 0..r.flying.len() {
+        if r.flying[i] == sent {
+            let _ = r.flying.try_remove(i)
+            break
+        }
+    }
+    if r.jobs > 0 {
+        if r.rules.refuses_used_names { return false }
+        if r.rules.same_key_seconds is .Some(seconds) {
+            if r.now - r.first < seconds { return true }
+            if sent - r.began < seconds { r.late = r.late + 1 }
+        }
+    }
+    r.first = r.now
+    r.jobs = r.jobs + 1
+    true
+}
+
+/// The reply to what is open, and its end.
+fn JobRun.say(mut r: JobRun, look: Look) needs { std.test.Asserts } {
+    let .Some((id, _)) = std.mem.replace(mut r.open, .None) else { assert false; return }
+    r.since = "${r.since} ${look.reply.status} ${look.reply.body} ${look.stores.len()} ${look.store_fails}"
+    r.w.hears(id, look, "")
+    r.w.ignores(id)
+}
+
+/// The service or the clock does one thing with what is open.
+fn JobRun.hear(mut r: JobRun, one: JobMove) needs { std.test.Asserts } {
+    let asks = r.asks()
+    if one == .Lose {
+        if asks == "cancel" { r.stops = true }
+        return r.say(Look { reply: Reply { status: 0 } })
+    }
+    match asks {
+        "clock" => {
+            let .Some((id, _)) = std.mem.replace(mut r.open, .None) else { return }
+            if one == .Fail {
+                r.w.give(.Failed { id, why: "no clock" })
+            } else {
+                let seconds = if one == .Back { r.shown - 1 } else { r.now }
+                r.went_back = r.went_back || one == .Back
+                r.shown = seconds
+                r.clock = .Some(seconds)
+                r.since = "${r.since} $seconds"
+                r.w.give(.TimeIs { id, seconds })
+            }
+            r.w.ignores(id)
+        }
+        "start" => {
+            if one == .Refuse {
+                let _ = r.flying.try_remove(r.flying.len() - 1)
+                if count(r.w.store, "single_restart") == 0 { r.knows_end = .Some(.Failed) }
+                return r.say(answers(400, JOB_GONE))
+            }
+            let taken = r.arrived || r.arrive(r.flying[r.flying.len() - 1])
+            if taken { r.knows_id = true }
+            r.say(if taken { looks(JOB_QUEUED) } else { answers(409, JOB_GONE) })
+        }
+        "find" => {
+            if r.jobs > 0 { r.knows_id = true } else { r.found_none = true }
+            r.say(looks(if r.jobs > 0 { JOB_FOUND } else { JOB_NOT_FOUND }))
+        }
+        "look" => {
+            if one == .Gone {
+                r.truth = .Gone
+                r.knows_end = .Some(.Lost)
+                return r.say(answers(404, JOB_GONE))
+            }
+            if one == .Working { return r.say(looks(JOB_WORKING)) }
+            if r.truth == .Running { r.truth = if one == .JobFails { .Failed } else if one == .Stopped { .Stopped } else { .Made } }
+            match r.truth {
+                .Failed => {
+                    r.knows_end = .Some(.Failed)
+                    r.say(looks(JOB_FAILED))
+                }
+                .Stopped => {
+                    // The app may have given it up, which could not be saved.
+                    r.knows_end = .Some(if r.logged("single_cancel") { .Cancelled } else { .Failed })
+                    r.say(looks(JOB_STOPPED))
+                }
+                // It can say so also of a result that can't be had any more.
+                _ => {
+                    r.knows_made = true
+                    r.say(looks(JOB_MADE))
+                }
+            }
+        }
+        "cancel" => {
+            r.answered = true
+            if one == .Good { r.stops = true }
+            r.say(if one == .Good { looks("{}") } else { answers(409, JOB_GONE) })
+        }
+        _ => match one {
+            .Good => {
+                r.knows_end = .Some(.Done)
+                r.say(hands_over())
+            }
+            .NotStored => r.say(Look { store_fails: true }),
+            .Gone => {
+                // Only a second refusal in a row ends the call, and the log of the test can't tell which one this is.
+                r.truth = .Gone
+                r.knows_end = .Some(.Lost)
+                r.say(answers(410, JOB_GONE))
+            }
+            _ => r.say(answers(403, JOB_GONE)),
+        },
+    }
+}
+
+fn JobRun.act(mut r: JobRun, one: JobMove) needs { std.test.Asserts } {
+    let line = r.w.saving()
+    let outside = one == .Arrive || one == .Later
+    if !outside { r.since = "${r.since} $one" }
+    if one == .Fail || one == .Lose || one == .Refuse || one == .Gone || one == .NotStored || one == .Back { r.fails = r.fails + 1 }
+    match one {
+        .Answer => r.w.answer(),
+        .Fail => if line.is_empty() { r.hear(one) } else {
+            r.w.acts = [fails("save ${r.w.store.len() + 1}")]
+            r.w.answer()
+            assert r.w.acts.is_empty()
+            if is_kind(line, "single_cancel") { r.giving_up = false }
+            if is_kind(line, "single_sending") { r.knows_end = .Some(if r.given_up { .Cancelled } else { .Failed }) }
+        },
+        .Crash | .CrashWritten => {
+            r.crashes = r.crashes + 1
+            if one == .CrashWritten { r.w.store.push(line.clone()) }
+            r.restart()
+        }
+        .Arrive => { let _ = r.arrive(r.flying[0]) }
+        .Later => { r.now = r.now + 600 }
+        .Check => {
+            if !r.waits() { r.early = r.early + 1 }
+            r.w.give(.Check)
+        }
+        .Notice => {
+            r.early = r.early + 1
+            if r.jobs == 0 {
+                let _ = r.arrive(r.flying[r.flying.len() - 1])
+                r.arrived = r.asks() == "start"
+            }
+            r.truth = .Made
+            r.w.give(.Told { message: JOB_NOTICE.clone() })
+        }
+        .Cancel => {
+            r.cancels = r.cancels + 1
+            r.given_up = true
+            r.giving_up = true
+            r.w.give(.Cancel)
+        }
+        _ => {
+            if one == .Working { r.works = r.works + 1 }
+            r.hear(one)
+        }
+    }
+    r.opens()
+    r.check(one == .Fail)
+}
+
+fn JobRun.more(r: JobRun) -> bool { r.fails + r.crashes + r.cancels + r.works + r.early < JOB_TROUBLES }
+
+/// Nothing goes on until the host asks.
+fn JobRun.waits(r: JobRun) -> bool { r.w.asked.is_none() && r.open.is_none() && !r.over() }
+
+/// The host sends at once. What a request needs must be in the log before that, and it must be safe.
+fn JobRun.opens(mut r: JobRun) needs { std.test.Asserts } {
+    if r.w.asked.is_none() || r.w.asked is .Some((_, .Save { .. })) { return }
+    std.test.assert_eq("${r.label}: a second request", r.open.is_some(), false)
+    r.open = std.mem.replace(mut r.w.asked, .None)
+    let label = "${r.label}: ${r.asks()}"
+    let known = r.logged("single_job")
+    match r.asks() {
+        "clock" => {}
+        "start" => r.starts(),
+        "find" => std.test.assert_eq("$label, and the id is not known", r.rules.finds && r.logged("single_sending") && !r.knows_id, true),
+        "look" => std.test.assert_eq("$label, and the id is saved", known, true),
+        "cancel" => {
+            std.test.assert_eq("$label, and that is saved", known && r.logged("single_cancel") && r.rules.cancels, true)
+            std.test.assert_eq("$label, and it is made or was answered", r.knows_made || r.answered, false)
+        }
+        "collect" => {
+            std.test.assert_eq("$label, and that it is ready is saved", known && r.logged("single_ready"), true)
+            std.test.assert_eq("$label, and until when is saved", last_of(r.w.store, "single_ready").contains("\"by\":1713837228"), true)
+        }
+        _ => std.test.assert_eq("$label is not expected", true, false),
+    }
+}
+
+/// Rule 5: the intent is in the log, and a second start needs a promise that it can't make a second job.
+fn JobRun.starts(mut r: JobRun) needs { std.test.Asserts } {
+    let label = "${r.label}: start"
+    let .Some((_, .SendMedia { path, body, keep })) = r.open else { assert false; return }
+    let log = r.w.store.clone()
+    let last = log[log.len() - 1]
+    std.test.assert_eq("$label, and each needs an entry of its own", log.len() > r.started_at, true)
+    std.test.assert_eq("$label, and the job is known", r.knows_id || r.logged("single_job"), false)
+    std.test.assert_eq("$label, and it was given up", r.given_up || r.logged("single_cancel"), false)
+    if is_kind(last, "single_restart") {
+        if r.rules.finds {
+            std.test.assert_eq("$label again, and a used name is refused", r.rules.refuses_used_names && r.found_none, true)
+        } else {
+            std.test.assert_eq("$label again, and the key is valid", r.key_holds(), true)
+        }
+    } else {
+        std.test.assert_eq("$label, and the intent is saved", is_kind(last, "single_sending"), true)
+        std.test.assert_eq("$label, and it is the first", r.w.sent.len(), 0)
+    }
+    if r.w.sent.is_empty() { r.began = r.now }
+    r.w.sent.push(shown_media(path, body, keep))
+    std.test.assert_eq("$label, and it is the same", r.w.sent[r.w.sent.len() - 1], r.w.sent[0])
+    r.started_at = log.len()
+    r.flying.push(r.now)
+    r.arrived = false
+}
+
+/// The clock has just said that the key is valid, and nothing makes that doubtful.
+fn JobRun.key_holds(r: JobRun) -> bool {
+    let text = number_after(last_of(r.w.store, "single_sending"), "\"at\":")
+    if text.is_empty() { return false }
+    let at = std.num.parse_u64(text) ?? 0
+    let .Some(seconds) = r.clock else { return false }
+    r.restarts == 0 && !r.went_back && seconds >= at && seconds - at < (r.rules.same_key_seconds ?? 0)
+}
+
+/// What has to be true after every choice. `failed` says that the last one was a failure.
+fn JobRun.check(mut r: JobRun, failed: bool) needs { std.test.Asserts } {
+    let label = r.label.clone()
+    std.test.assert_eq("$label: paid for a second job that could be avoided", r.jobs - r.late > 1, false)
+    while r.heard < r.w.events.len() {
+        let event = r.w.events[r.heard].clone()
+        r.heard = r.heard + 1
+        match event {
+            .Ended { how, saved, .. } => if saved { told_as_saved(label, event, r.w.store) } else {
+                std.test.assert_eq("$label: a save failed", failed, true)
+                r.check_ending(how, false)
+            },
+            .Cost { cost, saved } => {
+                if saved { told_as_saved(label, event, r.w.store) } else { std.test.assert_eq("$label: a save failed", failed, true) }
+                if !r.w.sent.is_empty() { std.test.assert_eq("$label: a job that was sent is free", cost.basis, .Unknown) }
+            }
+            .Started { job, saved } => {
+                std.test.assert_eq("$label: the job", job, "video_1")
+                std.test.assert_eq("$label: its id is saved", r.logged("single_job"), saved)
+                assert saved || failed
+            }
+            .Ready { by } => {
+                std.test.assert_eq("$label: until when", by, .Some(1713837228))
+                std.test.assert_eq("$label: that it is ready is saved", r.logged("single_ready"), true)
+            }
+            .GivenUp { saved, .. } => {
+                std.test.assert_eq("$label: that it was given up is saved", r.logged("single_cancel"), saved)
+                assert saved || failed
+            }
+            .Opened { .. } | .Waiting { .. } | .CancelAnswered { .. } => {}
+            // Its end is known, and is saved after the cancel.
+            .Refused { why: .TooLate } => std.test.assert_eq("$label: too late", r.open.is_none() && is_kind(r.w.saving(), "single_cancel"), true),
+            _ => std.test.assert_eq("$label: $event", true, false),
+        }
+    }
+    let line = r.w.saving()
+    if is_kind(line, "single_ended") {
+        let how = [one for one in [SingleEnding.Done, .Failed, .Cancelled, .Lost, .Unknown] if line.contains("\"how\":${std.json.encode(one)}")]
+        r.check_ending(how[0], true)
+        let video: Vec<Media> = [VIDEO]
+        std.test.assert_eq("$label: the video", line.contains("\"media\":${std.json.encode(video)}"), how[0] == .Done)
+    }
+}
+
+/// The ending says what this core was told of the job, and is unknown only if nothing could find that out safely.
+fn JobRun.check_ending(r: JobRun, how: SingleEnding, saves: bool) needs { std.test.Asserts } {
+    let label = "${r.label}: it ends as $how"
+    if how == .Unknown {
+        std.test.assert_eq("$label, and the id is saved", r.logged("single_job"), false)
+        // The ending could not be saved, and opening the log says the same.
+        if !saves { return }
+        let gave_up = r.given_up || r.logged("single_cancel")
+        let no_way = if r.rules.finds {
+            r.found_none && (gave_up || !r.rules.refuses_used_names)
+        } else if r.rules.same_key_seconds.is_some() {
+            gave_up || r.clock.is_none() && !last_of(r.w.store, "single_sending").contains("\"at\":") || r.restarts > 0 || !r.key_holds()
+        } else {
+            true
+        }
+        std.test.assert_eq("$label, and there was no safe way to go on", no_way && !r.knows_id, true)
+        return
+    }
+    // It was given up before this core sent anything.
+    let unsent = r.given_up && !r.knows_id && !r.logged("single_cancel") && r.w.sent.is_empty()
+    std.test.assert_eq(label, Option<SingleEnding>.Some(how), if r.knows_end.is_none() && unsent { .Some(.Cancelled) } else { r.knows_end })
+}
+
+fn JobRun.choices(r: JobRun) -> Vec<JobMove> {
+    let all: Vec<JobMove> = []
+    let more = r.more() && r.fails < JOB_FAILS
+    let saves = r.w.asked.is_some()
+    if saves { all.push(.Answer) }
+    if saves && more { all.push(.Fail) }
+    let asks = r.asks()
+    if !asks.is_empty() {
+        let gone = r.truth == .Gone
+        if asks != "collect" || !gone { all.push(.Good) }
+        if asks == "look" && r.truth == .Running {
+            if r.more() && r.works < 1 { all.push(.Working) }
+            all.push(.JobFails)
+            if r.stops { all.push(.Stopped) }
+        }
+        // After the last failure that is allowed, the service still says that the result is gone.
+        if (asks == "look" || asks == "collect") && (gone || more && r.truth == .Made) { all.push(.Gone) }
+        if more {
+            // Only one of the two fails at a time.
+            if asks == "clock" { if !saves { all.push(.Fail) } } else { all.push(.Lose) }
+            if asks == "clock" && r.logged("single_sending") { all.push(.Back) }
+            if asks == "start" && !r.arrived || asks == "cancel" || asks == "collect" && !gone { all.push(.Refuse) }
+            if asks == "collect" && !gone { all.push(.NotStored) }
+        }
+    }
+    if r.waits() { all.push(.Check) }
+    all
+}
+
+/// What can happen at any moment besides.
+fn JobRun.others(r: JobRun) -> Vec<JobMove> {
+    let all: Vec<JobMove> = []
+    let sent = !r.w.sent.is_empty() && r.logged("single_sending")
+    if r.flying.len() > (if r.asks() == "start" && !r.arrived { 1u64 } else { 0 }) { all.push(.Arrive) }
+    if r.rules.same_key_seconds.is_some() && (!r.over() || !r.flying.is_empty()) && r.now < SENT_AT + 600 { all.push(.Later) }
+    if r.more() && !r.over() {
+        if r.cancels < 1 && !r.giving_up && !r.knows_made { all.push(.Cancel) }
+        if sent && r.early < 1 {
+            if !r.waits() { all.push(.Check) }
+            if (r.jobs > 0 || !r.flying.is_empty()) && (r.truth == .Running || r.truth == .Made) { all.push(.Notice) }
+        }
+    }
+    if r.more() && r.crashes < JOB_CRASHES {
+        all.push(.Crash)
+        if r.w.asked.is_some() { all.push(.CrashWritten) }
+    }
+    all
+}
+
+/// All that can still matter to what follows: what the core was given, its log, and the service.
+fn JobRun.state(r: JobRun) -> str {
+    "${r.since}\n${r.flying} ${r.arrived} ${r.jobs} ${r.late} ${r.first} ${r.began} ${r.truth} ${r.stops} ${r.now} ${r.shown} ${r.started_at} ${r.fails} ${r.crashes} ${r.cancels} ${r.works} ${r.early} ${r.w.sent.len()}\n${std.text.join(r.w.store, "\n")}"
+}
+
+/// As `explore_single`, for a job.
+fn explore_job(trace: Vec<JobMove>, mut s: JobSearch) needs { std.test.Asserts } {
+    let host = SingleWorld {
+        single: Single.new(0), run: 0, page: 100, policy: false, call: s.call.clone(), decisions: [], reply: .None, stores: [],
+        store: [FORMAT.clone(), "{\"kind\":\"single_call\",\"id\":2,\"call\":${std.json.encode(s.call)}}"], store_fails: false, looks: [], acts: [],
+    }
+    let r = JobRun { w: move host, rules: s.call.jobs ?? JobRules {}, label: "" }
+    r.restart()
+    r.opens()
+    for i in 0..trace.len() {
+        // What comes before the last choice was checked already.
+        if i + 1 == trace.len() { r.label = "job schedule $trace" }
+        r.act(trace[i])
+    }
+    if !s.seen.insert(r.state()) { return }
+    assert trace.len() < 80
+    let choices = r.choices()
+    let finished = r.finished()
+    std.test.assert_eq("${r.label}: the job is stuck", choices.is_empty(), finished)
+    choices.append_move(r.others())
+    if finished { s.finish(mut r) }
+    for one in choices {
+        let next = trace.clone()
+        next.push(one)
+        explore_job(next, mut s)
+    }
+}
+
+/// Every start that is still on its way arrives, and the log is opened twice more while all goes well. What it said stays,
+/// and a job that has ended is left alone.
+fn JobSearch.finish(mut s: JobSearch, mut r: JobRun) needs { std.test.Asserts } {
+    let log = r.w.store.clone()
+    if r.logged("single_cost") {
+        let how = quoted_after(last_of(log, "single_ended"), "\"how\":\"")
+        let again = if r.logged("single_restart") { ", started again" } else { "" }
+        s.endings.insert("$how$again${if r.logged("single_cancel") { ", given up" } else { "" }}")
+    }
+    while !r.flying.is_empty() { r.act(.Arrive) }
+    if r.late > 0 { s.endings.insert(PAID_TWICE.clone()) }
+    let sent = r.w.sent.len()
+    let ended = r.logged("single_ended")
+    for _ in 0..2u64 {
+        let before = r.w.store.clone()
+        let whole = r.logged("single_cost")
+        r.act(.Crash)
+        while !r.finished() {
+            r.act(if r.w.asked.is_some() { .Answer } else if r.open.is_none() { .Check } else if r.asks() == "collect" && r.truth == .Gone { .Gone } else { .Good })
+        }
+        std.test.assert_eq("${r.label}: the log stays", r.w.store.slice(0, before.len()), before)
+        if whole { std.test.assert_eq("${r.label}: nothing is left to save", r.w.store.len(), before.len()) }
+    }
+    std.test.assert_eq("${r.label}: endings", count(r.w.store, "single_ended"), 1)
+    std.test.assert_eq("${r.label}: the cost is saved", r.logged("single_cost"), true)
+    if ended { std.test.assert_eq("${r.label}: started after its end", r.w.sent.len(), sent) }
+    s.count = s.count + 1
+}
+
+/// Explores a job of a service with these promises. It must reach each of these endings, and so many ends of a schedule.
+fn explore_jobs(rules: JobRules, enough: u64, endings: Vec<str>) needs { std.test.Asserts } {
+    let s = JobSearch { call: ruled(rules) }
+    explore_job([], mut s)
+    let found: Vec<str> = []
+    for ending in s.endings.items_view() { found.push(ending.clone()) }
+    found.sort()
+    std.test.assert_eq("endings", found, endings)
+    std.test.assert_eq("enough ends explored, which were ${s.count}", s.count >= enough, true)
+}
+
+/// The endings of a job, with those of one that was started again if it can be.
+fn job_endings(again: bool) -> Vec<str> {
+    let all: Vec<str> = ["cancelled", "cancelled, given up"]
+    if again { all.push("cancelled, started again, given up") }
+    for how in ["done", "failed", "lost", "unknown"] {
+        all.push(how.clone())
+        all.push("$how, given up")
+        if again {
+            all.push("$how, started again")
+            all.push("$how, started again, given up")
+        }
+    }
+    all
+}
+
+// Each harm here pays twice for a job, loses one that was paid for, or hides what became of it.
+@timeout(ms: 180000)
+test "all small schedules and crashes of a job that can't be found or started again" {
+    explore_jobs(JobRules {}, 5000, ["cancelled", "done", "done, given up", "failed", "failed, given up", "lost", "lost, given up", "unknown", "unknown, given up"])
+}
+
+@timeout(ms: 180000)
+test "all small schedules and crashes of a job that can be found" { explore_jobs(JobRules { cancels: true, ..FINDS }, 7000, job_endings(false)) }
+
+@timeout(ms: 180000)
+test "all small schedules and crashes of a job whose name is taken once" { explore_jobs(JobRules { cancels: true, ..NAMED }, 17000, job_endings(true)) }
+
+@timeout(ms: 180000)
+test "all small schedules and crashes of a job whose key is valid for a while" {
+    let endings = job_endings(true)
+    endings.push(PAID_TWICE.clone())
+    endings.sort()
+    explore_jobs(JobRules { cancels: true, ..KEYED }, 58000, endings)
+}
