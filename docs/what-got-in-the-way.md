@@ -4,4 +4,4 @@ While the core is first built, this list collects whatever slows us down or fits
 
 Add a line in the pull request that met the problem. Say what you were doing, what got in the way, and what it cost. Don't fix the architecture there.
 
-Nothing yet.
+- **Test failures in a shared harness don't show the values.** While building the first harness for the core, a wrong number in a case failed with only the case's name, because `std.test.assert_eq` does not print what it got and what it wanted. It cost one extra look at each wrong case.

@@ -1,0 +1,49 @@
+/// The lines of the log. "The log" in `docs/design.md` lists the kinds still to come.
+namespace brainshard
+
+priv const FORMAT_VERSION: u64 = 1
+
+/// One line of the log: `{"kind":"message","id":3,"text":"Hello"}`.
+@derive(std.Json)
+@std.Json(tag: "kind", rename_all: "snake_case")
+priv enum Entry {
+    Format { id: u64, version: u64 },
+    Instructions { id: u64, text: str },
+    Message { id: u64, text: str },
+}
+
+/// Why a line can't be read.
+priv struct BadLine { why: str }
+
+priv fn format_line(id: u64) -> str {
+    std.json.encode(Entry.Format { id, version: FORMAT_VERSION })
+}
+
+priv fn item_line(id: u64, kind: ItemKind, move text: str) -> str {
+    match kind {
+        .Instructions => std.json.encode(Entry.Instructions { id, text }),
+        .Message => std.json.encode(Entry.Message { id, text }),
+    }
+}
+
+/// Reads entry `want`. The format line has nothing for the model, so it gives no item.
+priv fn read_line(line: str, want: u64) -> Result<Option<Item>, BadLine> {
+    let entry = try { std.json.decode<Entry>(line)? } catch { bad => { return .Err(BadLine { why: "$bad" }) } }
+    let (id, item) = match entry {
+        .Format { id, version } => {
+            if version != FORMAT_VERSION { return .Err(BadLine { why: "format version $version is not supported" }) }
+            (id, Option<ItemKind>.None)
+        }
+        .Instructions { id, .. } => (id, Option.Some(ItemKind.Instructions)),
+        .Message { id, .. } => (id, Option.Some(ItemKind.Message)),
+    }
+    if id != want { return .Err(BadLine { why: "the id is $id" }) }
+    // The format comes first, then the instructions, and neither comes again.
+    let in_place = match item {
+        .None => want == 1,
+        .Some(.Instructions) => want == 2,
+        .Some(.Message) => want > 2,
+    }
+    if !in_place { return .Err(BadLine { why: "an entry of this kind can't be here" }) }
+    .Ok(item.map { move kind => Item { entry: want, kind, bytes: line.len() } })
+}
