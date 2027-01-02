@@ -1,11 +1,11 @@
-"""The installed package, without a key and with no network but this computer's own. To run a case of another harness
+"""The installed package, without a key, a network or a socket. To run a case of another harness
 here too, add its name to ROWS."""
 from concurrent.futures import ThreadPoolExecutor
-from http.server import BaseHTTPRequestHandler, HTTPServer
+import io
 import json
-import threading
 from typing import Literal
 import unittest
+from unittest import mock
 
 import brainshard
 import rows
@@ -70,6 +70,25 @@ class World:
         yield from pieces
         if lost:
             raise ConnectionError(lost)
+
+
+class Wire:
+    """Stands in for a connected socket: keeps what is sent and plays back one reply."""
+
+    def __init__(self, reply):
+        self.reply, self.sent, self.closed = reply, b"", False
+
+    def sendall(self, data):
+        self.sent += data
+
+    def makefile(self, mode):
+        return io.BytesIO(self.reply)
+
+    def setsockopt(self, *_):
+        pass
+
+    def close(self):
+        self.closed = True
 
 
 def play(row):
@@ -149,31 +168,50 @@ class Package(unittest.TestCase):
         agent = brainshard.Agent(**given)
         self.assertEqual((agent.resumed, agent.ask("Hello")), ("Back", "Hi"))
 
-    def test_openai(self):
-        """The sender that is there by default, against a service on this computer."""
-        seen = []
+    def test_numbers(self):
+        """A function gets exactly the integer that the model gave, however it is written, or is not called."""
 
-        class Service(BaseHTTPRequestHandler):
-            def do_POST(self):
-                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-                seen.append((self.path, self.headers["Authorization"], body["input"][-1]["content"]))
-                good = len(seen) == 1
-                self.send_response(200 if good else 401)
-                self.end_headers()
-                self.wfile.write(says("Hi") if good else b'{"error":{"message":"Wrong key"}}')
+        def double(number: int):
+            return [2 * number, type(number) is int]
 
-            def log_message(self, *_):
+        given = ["7.0", "9007199254740993.0", "90071992547409930e-1", "1e30", "0e999999999", "1e999999999"]
+        called = [{**calls("double", f'{{"number":{number}}}'), "call_id": number} for number in given]
+        world = World([(200, [reply(*called)], None), (200, [says("Done")], None)])
+        brainshard.Agent(model="m", instructions="", functions=[double], service=world.service, on_function_error=lambda *_: None).ask("Go")
+        self.assertEqual([item["output"] for item in json.loads(world.sent[1])["input"] if item.get("type") == "function_call_output"],
+                         ["[14, true]", "[18014398509481986, true]", "[18014398509481986, true]", "[2000000000000000000000000000000, true]",
+                          "[0, true]", "The function failed: ValueError: a number in the arguments is out of range"])
+
+    def test_refused_hints(self):
+        """Unions that the schema can't say exactly are refused, so that the model is never told something else."""
+        for hint in Literal["id"] | str, list[int] | list[str]:
+            def find(by):
                 pass
 
-        with HTTPServer(("127.0.0.1", 0), Service) as server:
-            threading.Thread(target=server.serve_forever, daemon=True).start()
-            service = brainshard.OpenAI(api_key="made-up\n", url=f"http://127.0.0.1:{server.server_port}/proxy")
+            find.__annotations__["by"] = hint
+            with self.subTest(hint), self.assertRaisesRegex(TypeError, "find: by: a "):
+                brainshard.Agent(model="m", instructions="", functions=[find], service=World([]).service)
+
+    def test_openai(self):
+        """The sender that is there by default, with Python's own HTTP client over a made-up connection."""
+        good, bad = says("Hi"), b'{"error":{"message":"Wrong key"}}'
+        wires = [Wire(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % len(good) + good),
+                 Wire(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: %d\r\n\r\n" % len(bad) + bad)]
+        with mock.patch("socket.create_connection", side_effect=wires) as connect:
+            service = brainshard.OpenAI(api_key="made-up\n", url="http://service.test:81/proxy")
             agent = brainshard.Agent(model="m", instructions="", service=service)
             self.assertEqual(agent.ask("Hello"), "Hi")
             with self.assertRaisesRegex(brainshard.TurnFailed, "Wrong key"):
                 agent.ask("Again")
-            server.shutdown()
-        self.assertEqual(seen, [("/proxy/v1/responses", "Bearer made-up", "Hello"), ("/proxy/v1/responses", "Bearer made-up", "Again")])
+        self.assertEqual([call.args[0] for call in connect.call_args_list], [("service.test", 81)] * 2)
+        for wire, message in zip(wires, ["Hello", "Again"]):
+            head, body = wire.sent.split(b"\r\n\r\n", 1)
+            first, *headers = head.decode().split("\r\n")
+            self.assertEqual(first, "POST /proxy/v1/responses HTTP/1.1")
+            self.assertIn("Authorization: Bearer made-up", headers)
+            self.assertIn(f"Content-Length: {len(body)}", headers)
+            self.assertEqual(json.loads(body)["input"][-1]["content"], message)
+            self.assertTrue(wire.closed)
 
 
 if __name__ == "__main__":

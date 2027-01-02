@@ -1,10 +1,14 @@
 """What the model is told about a Python function, and how it is called."""
+from decimal import Decimal, InvalidOperation
 import inspect
 import json
 import types
 import typing
 
 _TYPES = {str: "string", bool: "boolean", int: "integer", float: "number", type(None): "null", list: "array", dict: "object"}
+
+#: As many as Python reads in an integer that is written out. A short exponent could ask for gigabytes.
+_MAX_DIGITS = 4300
 
 
 def function(*, safe_to_repeat: bool = False):
@@ -88,9 +92,18 @@ def _either(schemas: list) -> dict:
 
 
 def _number(text: str):
-    """`1.0` is an integer to JSON Schema, so an `int` parameter can get it."""
-    number = float(text)
-    return int(number) if number.is_integer() else number
+    """`1.0` is an integer to JSON Schema, so an `int` parameter can get it. It has to stay exact, as a float does not."""
+    try:
+        number = Decimal(text)
+    except InvalidOperation:
+        raise ValueError("a number in the arguments is out of range") from None
+    if number != number.to_integral_value():
+        return float(text)
+    if not number:
+        return 0
+    if number.adjusted() >= _MAX_DIGITS:
+        raise ValueError("a number in the arguments is out of range")
+    return int(number)
 
 
 def run(call, arguments: str) -> str:
