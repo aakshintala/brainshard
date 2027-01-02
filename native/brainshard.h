@@ -1,9 +1,10 @@
-/* Brainshard's C interface for text conversations. "The C interface, as built" in docs/design.md lists every input
-   and output, and how to build the library.
+/* Brainshard's C interface, for conversations in text and live talk, and for single calls and jobs. "The C interface,
+   as built" in docs/design.md lists every input and output, and how to build the library.
 
    The library does nothing by itself: no network, no files, no clock, no threads. You give a conversation an input
    with brainshard_step or brainshard_bytes, then read with brainshard_output what it asks you to do and what
-   happened. Do each request, and give its answer back as an input with the same id.
+   happened. Do each request, and give its answer back as an input with the same id. A single call is a conversation
+   here too, and has inputs of its own.
 
    Calls on one conversation must not overlap. Any thread may make the next one, and different conversations can be
    used at the same time. Text is UTF-8, given as a pointer and a length, with no zero at the end. NULL with length 0
@@ -31,14 +32,16 @@ enum {
     BRAINSHARD_NO_CONVERSATION = 3
 };
 
-/* A new conversation with this model, or 0 if there can't be one. `run` is a number that no other conversation over
-   the same log has had. `reasons` says whether the model is one that reasons. Free it with brainshard_free. */
+/* A new conversation with this model, or 0 if there can't be one. With an empty model it is a single call, whose model
+   comes with the call. `run` is a number that no other conversation over
+   the same log has had. `reasons` says whether the model is one that reasons, and means
+   nothing for a single call. Free it with brainshard_free. */
 uint64_t brainshard_new(uint64_t run, const uint8_t *model, size_t model_len, bool reasons);
 
 /* Give one input, which is a JSON object. */
 uint32_t brainshard_step(uint64_t conversation, const uint8_t *input, size_t input_len);
 
-/* Give the next bytes of the reply to the `send` request with id {run, n}, cut anywhere. */
+/* Give the next bytes of the reply to the `send`, `send_media` or `get` request with id {run, n}, cut anywhere. */
 uint32_t brainshard_bytes(uint64_t conversation, uint64_t run, uint64_t n, const uint8_t *bytes, size_t bytes_len);
 
 /* How many bytes the last input led to: a JSON list of requests and events. They are written to `out` only if they

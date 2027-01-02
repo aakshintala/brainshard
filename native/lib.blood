@@ -1,4 +1,5 @@
-/// The C library: text conversations behind five exported functions. `brainshard.h` documents them.
+/// The C library: conversations, in text and live, and single calls, behind five exported functions. `brainshard.h`
+/// documents them.
 /// It holds no behaviour of its own: each function turns what it was given into an input of the core.
 namespace native
 
@@ -7,9 +8,16 @@ priv const OK: u32 = 1
 priv const BAD_INPUT: u32 = 2
 priv const NO_CONVERSATION: u32 = 3
 
+/// A conversation, or a single call: both are called a conversation in the C interface.
+priv enum Door { Conversation { core: brainshard.Core }, Single { single: brainshard.Single } }
+
+/// An input for one of them.
+priv enum Given { Conversation { input: brainshard.Input }, Single { input: brainshard.SingleInput } }
+
 pub struct Conversation {
+    priv is_single: bool,
     /// None while it takes a step, and for good once a step had a fault.
-    priv core: Option<brainshard.Core>,
+    priv core: Option<Door>,
     /// What the last step led to, as the caller reads it.
     priv output: std.bytes.Bytes,
 }
@@ -17,10 +25,15 @@ pub struct Conversation {
 @export("brainshard_new")
 pub fn open_conversation(run: u64, model: [u8], reasons: bool) -> u64 {
     let name = try { std.text.from_utf8_slice(model)? } catch { _ => return 0 }
-    let core = brainshard.Core.new(run, brainshard.Model { name, reasons })
+    let is_single = name.is_empty()
+    let core: Door = if is_single {
+        .Single { single: brainshard.Single.new(run) }
+    } else {
+        .Conversation { core: brainshard.Core.new(run, brainshard.Model { name, reasons }) }
+    }
     let output = std.bytes.Bytes.new()
     output.push_str("[]")
-    match std.hot.try_box_new_shared<Conversation>(Conversation { core: .Some(core), output }) {
+    match std.hot.try_box_new_shared<Conversation>(Conversation { is_single, core: .Some(move core), output }) {
         .Ok(handle) => handle,
         .Err(_) => 0,
     }
@@ -29,12 +42,25 @@ pub fn open_conversation(run: u64, model: [u8], reasons: bool) -> u64 {
 @export("brainshard_step")
 pub fn step(conversation: u64, input: [u8]) -> u32 {
     let input = try { std.json.decode_bytes<In>(input)? } catch { _ => return BAD_INPUT }
-    give(conversation, core_input(move input))
+    let .Some(single) = is_single(conversation) else { return NO_CONVERSATION }
+    let given: Option<Given> = if single {
+        single_input(move input).map { move input => .Single { input } }
+    } else {
+        core_input(move input).map { move input => .Conversation { input } }
+    }
+    let .Some(given) = move given else { return BAD_INPUT }
+    give(conversation, move given)
 }
 
 @export("brainshard_bytes")
 pub fn bytes(conversation: u64, run: u64, n: u64, bytes: [u8]) -> u32 {
-    give(conversation, .Bytes { id: brainshard.RequestId { run, n }, bytes: bytes.to_vec() })
+    let .Some(single) = is_single(conversation) else { return NO_CONVERSATION }
+    let id = brainshard.RequestId { run, n }
+    give(conversation, if single {
+        .Single { input: .Bytes { id, bytes: bytes.to_vec() } }
+    } else {
+        .Conversation { input: .Bytes { id, bytes: bytes.to_vec() } }
+    })
 }
 
 @export("brainshard_output")
@@ -51,28 +77,52 @@ pub fn free(conversation: u64) -> u32 {
     if std.hot.try_box_drop<Conversation>(conversation) { OK } else { NO_CONVERSATION }
 }
 
+priv fn is_single(conversation: u64) -> Option<bool> {
+    std.hot.try_with_box_mut<Conversation, bool>(conversation) { c => c.is_single }
+}
+
 /// The core is out of its box while it takes a step. So a fault loses this core and nothing else, nobody can use what it
 /// left half done, and the box can still be freed.
-priv fn give(conversation: u64, move input: brainshard.Input) -> u32 {
+priv fn give(conversation: u64, move input: Given) -> u32 {
     let .Some(core) = take_core(conversation) else { return NO_CONVERSATION }
-    let list: Vec<Out> = []
-    let outputs = core.step(move input)
-    for output in move outputs {
-        let .Some(out) = wire_output(move output) else {
-            assert false
-            return NO_CONVERSATION
+    let list: Vec<str> = []
+    let core: Door = match move core {
+        .Conversation { core } => {
+            let .Conversation { input } = move input else { return NO_CONVERSATION }
+            let outputs = core.step(move input)
+            for output in move outputs {
+                list.push(match move output {
+                    .Ask { id, request } => request_json(id, move request),
+                    .Tell { event } => std.json.encode(event),
+                })
+            }
+            .Conversation { core }
         }
-        list.push(move out)
+        .Single { single } => {
+            let .Single { input } = move input else { return NO_CONVERSATION }
+            let outputs = single.step(move input)
+            for output in move outputs {
+                list.push(match move output {
+                    .Ask { id, request } => request_json(id, move request),
+                    .Tell { event } => std.json.encode(event),
+                })
+            }
+            .Single { single }
+        }
     }
-    let text = std.json.encode(list)
     let .Some(c) = std.hot.try_box_take<Conversation>(conversation) else { return NO_CONVERSATION }
     c.core = .Some(move core)
-    c.output.push_str(text)
+    c.output.push_str("[")
+    for at in 0..list.len() {
+        if at > 0 { c.output.push_str(",") }
+        c.output.push_str(list[at])
+    }
+    c.output.push_str("]")
     if std.hot.try_box_put<Conversation>(conversation, move c).is_none() { OK } else { NO_CONVERSATION }
 }
 
 /// Take the core for one step. Its old output is gone from then on.
-priv fn take_core(conversation: u64) -> Option<brainshard.Core> {
+priv fn take_core(conversation: u64) -> Option<Door> {
     let .Some(c) = std.hot.try_box_take<Conversation>(conversation) else { return .None }
     let core = c.core.take()
     c.output.clear()

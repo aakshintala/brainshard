@@ -2,21 +2,18 @@ from collections import deque
 import logging
 import secrets
 import threading
+import time
 
 from . import _functions
 from ._errors import Error, NotSaved, OpenFailed, TurnError, TurnFailed, TurnUnknown
+from ._host import UNSUPPORTED, use_log, why
 from ._native import Conversation
 from ._openai import OpenAI
-
-PAGE = 256
+from ._talk import Talk
 
 
 def _show(name: str, error: Exception):
     logging.getLogger("brainshard").error("the function %s raised an error", name, exc_info=error)
-
-
-def _why(error: Exception) -> str:
-    return (str(error) or type(error).__name__).encode(errors="replace").decode()
 
 
 class Agent:
@@ -38,6 +35,8 @@ class Agent:
 
     def __init__(self, *, model: str, instructions: str, functions=(), log=None, reasons: bool = False, service=None,
                  on_text=None, on_function_error=_show):
+        if not model:
+            raise ValueError("the agent needs a model")
         self.log = [] if log is None else log
         #: How a turn ended that the log held unfinished: the model's text, or a TurnError. None if there was none.
         self.resumed: str | TurnError | None = None
@@ -76,6 +75,29 @@ class Agent:
             return self._text
         finally:
             self._busy.release()
+
+    def talk(self, *, model: str, voice: str, connect, player=None, history: str | None = None) -> Talk:
+        """A live session of this conversation, to use in a `with` block. See Talk. Until it ends, `ask` can't be used.
+
+        connect: called as `connect(model)`, it opens a WebSocket to the live service and returns it: an object with
+            `send(text)`, `recv()` and `close()`, such as one of `websockets.sync.client`. It is called on a thread of
+            its own, and again if the connection is lost and `history` is given.
+        player: an object that plays sound, in the format of `Talk.send_audio`. `play(reply, sound)` takes the next
+            piece of a reply and returns without waiting for it to be heard, and `stop(reply)` plays no more of it and
+            returns how many milliseconds of it were heard. Without one, no sound is played.
+        history: how a new connection is told what was said before one was lost: "items" or "text". By default the
+            session ends with its connection.
+
+        Your functions run on threads of their own, side by side, while the talk goes on.
+        """
+        if not model or not voice:
+            raise ValueError("a talk needs a model and a voice")
+        if history not in (None, "items", "text"):
+            raise ValueError(f"history can't be {history!r}")
+        opening = {"model": model, "voice": voice}
+        if history:
+            opening["history"] = history
+        return Talk(self, opening, connect, player)
 
     def close(self):
         """Frees the conversation. The log stays."""
@@ -121,7 +143,7 @@ class Agent:
             match output["kind"]:
                 case "run":
                     self._calls.append(output)
-                case "read" | "save" | "fetch" | "send" | "needs_instructions":
+                case "connect" | "reconnect" | "ask_policy" | "timer" | "clock" | "read" | "save" | "fetch" | "send" | "needs_instructions":
                     self._requests.append(output)
                 case "text":
                     self._text += output["text"]
@@ -143,6 +165,9 @@ class Agent:
                     self._problem = OpenFailed(f"entry {output['entry']}: {output['why']}")
                 case "function_refused":
                     self._problem = ValueError(f"the function {output['name']} can't be used: {output['why']}")
+                case kind if kind.startswith("live_") or kind in ("close_live", "send_live"):
+                    # A live session that the log held open ends when it is opened.
+                    pass
                 case kind:
                     raise Error(f"the library said {kind}: {output.get('why', '')}")
 
@@ -156,23 +181,23 @@ class Agent:
             return
         try:
             match request["kind"]:
-                case "read":
-                    first = request["from"] - 1
-                    answer = {"kind": "lines", "lines": [self.log[i] for i in range(first, min(first + PAGE, len(self.log)))]}
-                case "fetch":
-                    answer = {"kind": "lines", "lines": [self.log[entry - 1] for entry in request["entries"]]}
-                case "save":
-                    self.log.append(request["line"])
-                    answer = {"kind": "saved"}
                 case "run":
                     answer = {"kind": "result", "output": _functions.run(self._functions[request["name"]], request["arguments"])}
+                case "clock":
+                    answer = {"kind": "time_is", "seconds": int(time.time())}
+                case "connect" | "reconnect":
+                    answer = {"kind": "failed", "why": "the program stopped during the session"}
+                case kind if kind in UNSUPPORTED:
+                    answer = {"kind": "failed", "why": UNSUPPORTED[kind]}
+                case _:
+                    answer = use_log(self.log, request)
         except Exception as error:
             if request["kind"] == "run":
-                answer = {"kind": "failed", "why": f"{type(error).__name__}: {_why(error)}"}
+                answer = {"kind": "failed", "why": f"{type(error).__name__}: {why(error)}"}
                 self._on_function_error(request["name"], error)
             else:
                 self._cause = error
-                answer = {"kind": "failed", "why": _why(error)}
+                answer = {"kind": "failed", "why": why(error)}
         self._take(self._core.step(id=id, **answer))
 
     def _send(self, id: dict, request: dict):
@@ -203,4 +228,4 @@ class Agent:
 
     def _lose(self, id: dict, error: Exception):
         self._cause = error
-        self._take(self._core.step("failed", id=id, why=_why(error)))
+        self._take(self._core.step("failed", id=id, why=why(error)))

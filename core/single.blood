@@ -38,7 +38,7 @@ pub struct Figures {
 }
 
 /// What is known about the cost of a call.
-@derive(Eq, Show)
+@derive(Eq, Show, std.Json)
 pub struct Cost { pub basis: Basis, pub figures: Option<Figures> = .None }
 
 @derive(Copy, Eq, Show, std.Json)
@@ -105,7 +105,8 @@ pub enum SingleInput {
     CostKnown { figures: Figures },
 }
 
-@derive(Eq, Show)
+@derive(Eq, Show, std.Json)
+@std.Json(tag: "kind", rename_all: "snake_case")
 pub enum SingleEvent {
     /// The log has no call yet.
     NeedsCall,
@@ -149,7 +150,8 @@ pub enum SingleEvent {
     Refused { why: SingleRefusal },
 }
 
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "snake_case")
 pub enum CancelAnswer {
     /// The service took the request. Whether it stops the job is still to be seen.
     Accepted,
@@ -160,7 +162,8 @@ pub enum CancelAnswer {
     Unsupported,
 }
 
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "snake_case")
 pub enum SingleRefusal {
     NotOpen,
     AlreadyOpen,
