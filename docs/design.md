@@ -1,6 +1,6 @@
 # Design of the core
 
-This is how the core of Brainshard is meant to work. So far the core can begin a conversation, take plain turns with a model over OpenAI's Responses API, and rebuild from its log; it has no functions or policy yet, and no host sends its requests to a real service. What surrounds it is in [around-the-core.md](around-the-core.md): the *kit*, which is the ready-made parts, and the *bindings*, which make both feel natural in each language.
+This is how the core of Brainshard is meant to work. So far the core can begin a conversation, take plain turns with a model over OpenAI's Responses API, and rebuild from its log. A conversation can declare functions, but the model is not offered them yet, and nothing runs them. There is no policy yet, and no host sends its requests to a real service. What surrounds it is in [around-the-core.md](around-the-core.md): the *kit*, which is the ready-made parts, and the *bindings*, which make both feel natural in each language.
 
 A statement with no mark is settled, and can still be reopened with a reason. **Proposed** marks what has been suggested but not agreed. "Open" at the end lists what nobody has decided.
 
@@ -52,7 +52,7 @@ The core has no clock, file, network or thread. The *host* (the kit, or the app 
 ```
 
 - **Requests carry an id,** and the answer names it. A late answer to a request that was cancelled, or made before a restart, is ignored. The id is the number of the run and a count within it. The host gives each new core a run number that no earlier core for that log had, because the core has no source of random numbers.
-- **Opening is the same for a new log and an old one.** The core asks for the log a page at a time, until a page comes back empty. If the log holds no instructions, the core asks the app for them and saves them. If it does, the log's own are used and the app is not asked.
+- **Opening is the same for a new log and an old one.** The core asks for the log a page at a time, until a page comes back empty. If the log holds no instructions, the core asks the app for them and for the functions, and saves both. If it does, the log's own are used and the app is not asked.
 - **One save at a time, for now.** A message that comes while the core waits for an answer is refused as "busy", and the app keeps it in its own queue.
 - **"Failed" after a save means that the entry is not in the log.** The core gives the same number to the next entry. A host that can't tell whether the entry was written makes a new core and opens the log again.
 - **There are no callbacks into the app.** A new question for the app is one more kind of request through the same door.
@@ -168,6 +168,32 @@ A function has a name, a description, a JSON Schema for its input, an optional t
 - **Effects,** as a list or as a small function of the arguments. The core knows no effect names; it carries them, remembers them and shows them to the policy.
 - **Safe to repeat.** The default is no. A function whose result is unknown is run again by the core only if it is marked safe.
 
+**Declaring, as built.** The app gives the functions together with the instructions, when a conversation begins. Each has a name, a description, a schema, and whether it is safe to repeat. A timeout and effects are not built yet.
+
+- **The list stays as it is** for the whole conversation. Changing it later is not built yet.
+- **The log is the only source after that.** The list is saved in the same entry as the instructions, so a crash can't keep one and lose the other. Each time the log is opened, the core tells the app which functions it holds. The app is not asked for them again.
+- **The model is not offered them yet.** Requests leave them out, and a reply that asks for a function still ends the turn as failed.
+- **A list with a function that can't be declared is refused whole.** The core names the first such function and says why. Nothing is saved, and the app can give the instructions and functions again. A log that holds such a function is refused like any other damaged entry.
+- **A name** is 1 to 64 ASCII letters, digits, `_` and `-`, and is used once in a conversation.
+- **The schema is kept as it was given,** except that line breaks become spaces, because an entry is one line.
+
+**Which schemas the core takes.** A schema that needs a check the core does not make is refused when it is declared, so nobody relies on a check that never happens. These JSON Schema keywords are the ones it checks arguments against, once functions run:
+
+| Keyword | Takes |
+|---|---|
+| `type` | One of `null`, `boolean`, `object`, `array`, `number`, `integer` and `string`, or a list of them. The input as a whole has to be exactly `"object"` |
+| `enum` | A list that is not empty, of strings, numbers, `true`, `false` and `null` |
+| `properties` | A schema for each name |
+| `required` | A list of names |
+| `additionalProperties` | `true` or `false`, not a schema |
+| `items` | One schema for every element |
+
+`$comment`, `title`, `description`, `default` and `examples` are allowed and ask for no check of the input. They still have to be valid: the first three are strings, and `examples` is a list. The core does not fill in a `default`.
+
+`$schema` may say which version of JSON Schema is meant, only at the top of the schema. The core takes 2020-12, 2019-09, draft 7 and draft 6, because the keywords above mean the same in all four. Any other version is refused, as its keywords could mean something else. A schema without `$schema` is read the same way.
+
+Any other keyword is refused, such as `anyOf`, `$ref`, `pattern`, `format` or `minimum`. So are a schema that is `true` or `false`, a keyword or property that is there twice, and a schema nested more than 64 levels deep.
+
 **Proposed,** for short scripts written by the model, which the kit runs:
 
 - **A function can say which of its inputs must be visible before a script runs.** The policy can check the others while the script runs.
@@ -201,7 +227,7 @@ Each line is one flat JSON object with its `kind` and its `id`. The ids count up
 | Kind | Holds |
 |---|---|
 | `format` | `version`. Always entry 1 |
-| `instructions` | `text`. Always entry 2 for now |
+| `instructions` | `text`; `functions`, unless there are none: a list of `name`, `description`, `schema` and `safe_to_repeat`. Always entry 2 for now |
 | `message` | `text`: something the app gave the model to read. It begins a turn, which is named by this entry's id |
 | `model_call` | `turn`, `model`. The request is about to be sent |
 | `reply` | `call`: the `model_call` it answers; `model`; `output`: the service's own items, private reasoning included |
@@ -216,14 +242,20 @@ Each line is one flat JSON object with its `kind` and its `id`. The ids count up
 {"kind":"turn_ended","id":6,"turn":3,"how":"done"}
 ```
 
-A log that stops after entry 1 is valid: the core asks for the instructions again. A line that the core can't read, of a kind it doesn't know, or out of place is refused with its number. Nothing is skipped, because the core can't know what it would lose. A store drops a last line that was cut off by a crash, since it never said that the line was safe.
+With a function, entry 2 looks like this:
+
+```json
+{"kind":"instructions","id":2,"text":"Be brief.","functions":[{"name":"look","description":"Looks.","schema":{"type":"object"},"safe_to_repeat":false}]}
+```
+
+A log that stops after entry 1 is valid: the core asks for the instructions and functions again. A line that the core can't read, of a kind it doesn't know, or out of place is refused with its number. Nothing is skipped, because the core can't know what it would lose. A store drops a last line that was cut off by a crash, since it never said that the line was safe.
 
 These kinds are still to come. They were listed before the format was chosen. The names may change.
 
 | For | Entries |
 |---|---|
 | A plain turn | its usage |
-| Functions | the list of functions, and each change to it; a call the model made, with its arguments; the policy's question and its answer, which can come much later; a call about to run; its result, or "unknown" |
+| Functions | each change to the list of functions; a call the model made, with its arguments; the policy's question and its answer, which can come much later; a call about to run; its result, or "unknown" |
 | Live conversations | session about to open, ready, lost and closed; what a person said; a reply that began, was finished, was heard up to a point, or was interrupted and by what; a text or result handed to the service; a gap; a usage report; a request the service refused |
 | Jobs and single calls | the intent, with our own name for it; the service's id, and when the result must be collected by; a new link; a request to cancel; how it ended; its cost |
 | The view | a swap; a rewind to an entry; an entry marked temporary |
