@@ -397,7 +397,7 @@ fn shown_event(event: brainshard.Event) -> str {
         // No step opens a live session.
         .LiveReady { .. } | .LiveUsage { .. } | .LiveRefused { .. } | .LiveUnreadable { .. } | .LiveClosed { .. } => "$event",
         .LiveNews { .. } | .LivePersonSaid { .. } | .LiveReplyBegan { .. } | .LiveReplyFinished { .. } | .LiveReplyPlaying { .. } => "$event",
-        .LiveReplyHeard { .. } | .LiveReplyInterrupted { .. } => "$event",
+        .LiveReplyHeard { .. } | .LiveReplyInterrupted { .. } | .LiveCalls { .. } | .LiveHandedOver { .. } => "$event",
     }
 }
 

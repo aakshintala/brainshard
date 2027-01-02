@@ -1,6 +1,6 @@
 # Design of the core
 
-This is how the core of Brainshard is meant to work. So far the core can begin a conversation, take turns with a model over OpenAI's Responses API, have the host run the functions the model calls, and rebuild from its log. An app can have a policy, which is asked before each model call and each function call. It can open and close a live session with OpenAI's Realtime API under that policy, and log what a person and the model said there and how much of the model's sound was heard. The app can hand news to the model in it. No functions run in it yet. No host sends its requests to a real service. What surrounds it is in [around-the-core.md](around-the-core.md): the *kit*, which is the ready-made parts, and the *bindings*, which make both feel natural in each language.
+This is how the core of Brainshard is meant to work. So far the core can begin a conversation, take turns with a model over OpenAI's Responses API, have the host run the functions the model calls, and rebuild from its log. An app can have a policy, which is asked before each model call and each function call. It can open and close a live session with OpenAI's Realtime API under that policy, and log what a person and the model said there and how much of the model's sound was heard. The app can hand news to the model in it, and the functions that the model calls there run beside the talk. No host sends its requests to a real service. What surrounds it is in [around-the-core.md](around-the-core.md): the *kit*, which is the ready-made parts, and the *bindings*, which make both feel natural in each language.
 
 A statement with no mark is settled, and can still be reopened with a reason. **Proposed** marks what has been suggested but not agreed. "Open" at the end lists what nobody has decided.
 
@@ -173,7 +173,7 @@ A reply with no function call ends the turn. **Proposed:** before it ends, the c
 
 ### Live messages, as built
 
-`core/realtime.blood` reads what comes from OpenAI's Realtime API. It takes one whole message, or the end of the connection, and says what it means. It keeps nothing between them. "Live sessions, as built" says what the core does with them. It also writes the five messages that the core sends: the settings, a request for a reply, news (`conversation.item.create`), a request to stop one (`response.cancel`), and how much of a spoken part was heard (`conversation.item.truncate`).
+`core/realtime.blood` reads what comes from OpenAI's Realtime API. It takes one whole message, or the end of the connection, and says what it means. It keeps nothing between them. "Live sessions, as built" says what the core does with them. It also writes the six messages that the core sends: the settings, with the functions; a request for a reply; news, and the result of a function (both `conversation.item.create`); a request to stop one (`response.cancel`), and how much of a spoken part was heard (`conversation.item.truncate`).
 
 **The host takes the sound out first.** In a `response.output_audio.delta` it puts `{"audio_bytes":N}` in the place of the sound, where `N` is the size of the decoded sound in bytes. The core needs only the size. Sound that is still there makes the message unreadable.
 
@@ -184,28 +184,29 @@ A reply with no function call ends the turn. **Proposed:** before it ends, the c
 | `conversation.item.input_audio_transcription.completed`, `failed` | What the person said, with its usage, or why it could not be written down |
 | `response.created` | A reply began |
 | `response.output_audio.delta`, `response.output_audio_transcript.delta` | More sound of one spoken part of a reply, or more of its words |
-| `response.done` | The service has finished with the reply: whole, cut by a person, cut by the app, cut by the service (a limit, for instance) or failed. It comes with the reply's usage |
+| `response.done` | The service has finished with the reply: whole, cut by a person, cut by the app, cut by the service (a limit, for instance) or failed. It comes with the reply's usage and its function calls, each marked if the service cut it off |
 | `conversation.item.truncated` | The service now remembers only the start of a spoken part, up to a time |
 | `error` | A refusal: of a reply while another is under way, of a cancel with nothing to cancel, or any other. It has the service's words and code, and the id of our request if the service names it |
-| Anything else | Nothing. A new kind of message does no harm. Function calls are among these for now |
+| Anything else | Nothing. A new kind of message does no harm. The messages that bring a function call piece by piece are among these, since `response.done` has it whole |
 
 - **Usage** is an addition, and the only report for that reply or that piece of speech. It counts tokens for a reply, and tokens or seconds for writing down speech. The service's own report is kept beside the figure, because sound and text have different prices. A report that is missing or can't be read is unknown, never zero, and does not spoil its message.
 - **A reply that is done is done,** even if the message doesn't say how in a way the core can read. It then counts as failed, so that nothing waits for it forever.
+- **A function call without a readable id** can't be answered, so it is left out and reported as unreadable. The rest of the reply still counts, its other calls included. A call whose name or arguments can't be read is kept with those empty. The check before the run refuses it, and the model is told.
 - **The end of the connection** comes from the host, since no message says it: the code and the reason of the WebSocket, whether the service, the host or the network ended it. Nothing more comes on that connection. A reply that has not ended by then never will, and its usage is unknown. The reason is kept up to 500 bytes. If there is none, the code stands for it.
 - **A damaged message** is reported as unreadable, with the place and at most 500 bytes of it, and the session can go on. A message is damaged if any of it is not JSON, if something the table needs is missing, empty or of the wrong type, or if it gives more sound or time than an hour, the longest that a session lasts.
 
 ### Live sessions, as built
 
-`core/live.blood` opens one live session at a time, watches it and closes it. It logs what a person said, what the model said and how much of that was heard. It hands news from the app to the model. It runs no functions and carries nothing into a new session. It has been tried only against a made-up world.
+`core/live.blood` opens one live session at a time, watches it and closes it. It logs what a person said, what the model said and how much of that was heard. It hands news from the app to the model. It has the host run the functions that the model calls, and hands over their results. It carries nothing into a new session. It has been tried only against a made-up world.
 
 1. The app gives `OpenLive` with a model and a voice, when no turn and no other session is open.
 2. With a policy, the core saves a `live_question`, asks the app with `AskLive`, and saves the answer, which comes with `Decided`.
-3. It fetches the instructions and saves the `live_opening`. Only then does it ask for a connection with `Connect`, which also holds the first message to send: the settings, with the instructions and the voice. If the yes had a limit in seconds, `Timer` comes just before.
+3. It fetches the instructions and saves the `live_opening`. Only then does it ask for a connection with `Connect`, which also holds the first message to send: the settings, with the instructions, the functions and the voice. If the yes had a limit in seconds, `Timer` comes just before.
 4. The host gives each message with `Live`, under the number of the `Connect`. When the service has taken the settings, the core saves `live_ready` and tells the app.
 5. Each reply is followed from its beginning until it was heard or interrupted, as "What was heard" says. Each usage report is saved as `live_usage` and told.
-6. The session ends. The core asks the host to close the connection with `CloseLive`, saves `live_closed` and tells the app.
+6. The session ends. The core asks the host to close the connection with `CloseLive`, saves `live_closed` and tells the app. If functions still run, those last two wait for their results.
 
-**A session costs three saves:** opening, ready and closed. Each reply adds three: it began, it was finished, and it was heard or interrupted. A long one adds at most one more for every 5 seconds heard. Each usage report, each refused request for a reply and each thing a person said adds one. So a reply of 12 seconds that is heard to its end costs six. None of these saves holds up the sound. A policy adds two, once for the whole session. A no costs two in all, and sends nothing.
+**A session costs three saves:** opening, ready and closed. Each reply adds three: it began, it was finished, and it was heard or interrupted. A long one adds at most one more for every 5 seconds heard. Each usage report, each refused request for a reply and each thing a person said adds one. So a reply of 12 seconds that is heard to its end costs six. A reply that calls functions adds one for all its calls, and each call three: its run, its result and the hand-over. None of these saves holds up the sound. A policy adds two, once for the whole session, and two for each function call that passes its check. A no costs two in all, and sends nothing.
 
 - **Wait** leaves the question open, also over a restart. Opening the log asks it again under the same number, even if the app no longer has a policy. No message and no other session can begin meanwhile, but the app can stop it.
 - **A policy that fails to answer has said no.**
@@ -237,6 +238,22 @@ The app can also be told `refused`, when the policy said no. The log then has th
 - **If the end of a reply is damaged,** a request that waits for it goes out when the next reply ends. Until then the news is only part of the conversation.
 - **The policy is not asked** before news reaches the model. That is still proposed ("The policy").
 
+**Functions.** The model has the functions of the conversation in a live session too.
+
+1. When the service has finished with a reply that calls functions, the core saves one `live_calls` with all its calls, and tells the app with `LiveCalls`. This also holds for a reply that was cut short.
+2. Each call is checked, and the policy is asked about it if there is one. Its run is saved, and only then does it start. All this goes as in "A round with functions, as built" and "Function calls, as built". A call that the service cut off is refused like one that fails its check.
+3. Its result is saved as a `function_result`, and then goes to the service at once, also while the model speaks. It does not wait for the results of other calls.
+4. The log notes the hand-over after that, as `live_handed`, and the app is told with `LiveHandedOver`. Neither says that the service received it.
+5. A reply is asked for right after each hand-over, by the same rules as for news. Results and news that wait share one request.
+
+- **Nothing in the conversation waits for a function,** or for an answer of the policy. Replies, interruptions, news and saves go on beside them.
+- **The policy is asked about the call, not about the hand-over** of its result. Asking before a result reaches the model is still proposed ("The policy").
+- **An interruption does not touch functions.** One that runs goes on, and its result is handed over as usual. A result that comes after "stop now" gets its reply, as news does.
+- **Once the session is ending, nothing new starts.** A call that has not started gets a result that says so, or the policy's reason if it had already said no. A no that came during a save counts too: it is saved first, as a `function_answer`. An open question is no longer waited for. Functions that already run can't be called back, so the core waits for their results and saves them, but hands nothing over. `CloseLive` goes out at once all the same. `live_closed` and its event come after the last result, and no message or other session can begin before that. There is no timeout for functions yet, so one that never answers holds this up.
+- **An id of a call that the session has used before** can't get a second result. That call does not run, and the app is told with `LiveUnreadable`.
+- **If the service refuses a result,** and its error names our message, that is logged as `live_refused`, and the session goes on.
+- **A crash between the hand-over and its note** leaves a result without a `live_handed`. The session is over then, and the core does not send the result again.
+
 **What a person said** is saved as `live_said` and told when the service has written it down, just before the usage report that comes with it. The service does that beside its reply, so the entry can come after the reply that answers it. Nothing is logged if the service heard no words or could not write them down.
 
 **What was heard.** The host plays the sound, and the core keeps the account.
@@ -257,13 +274,22 @@ The app can also be told `refused`, when the policy said no. The log then has th
 
 **When a save fails,** the session closes as failed, and the app is told that and what was heard. An end that was already decided keeps its own reason. Before the next message or session, the core saves the end that the log lacks, and before that how each reply in the log was finished, heard or interrupted. It does not tell them again. A reply whose beginning is not in the log is left out. So is what a person said, news, and a usage report, that could not be saved, but the sum in `live_closed` counts it. An entry that is not in the log does not count, so a yes that could not be saved opens nothing.
 
+The same goes for functions: calls whose `live_calls` could not be saved never run, though the app is told of them, and a call whose run could not be saved does not start. The app is told that the session closed once no function runs. The results that the log lacks are saved with the end, before it.
+
 **After a crash,** opening the log leads to this:
 
 | The log ends after | What happens |
 | --- | --- |
 | `live_question` | it is asked again |
 | a yes to it | the session opens, with the limits of that yes, and the policy is not asked again. If a limit is 0, it closes instead |
-| `live_opening`, or any later entry of the session | the session is closed as `unknown`, with the usage that the log has and `exact` false. It is not opened again. Before that, each reply that was neither heard nor interrupted is logged as interrupted by `crash`, at the last time in the log and not as exact. Its words are known only if its `live_finished` is in the log, and are `null` otherwise |
+| `live_opening`, or any later entry of the session | the session is closed as `unknown`, with the usage that the log has and `exact` false. It is not opened again. Before that, each reply that was neither heard nor interrupted is logged as interrupted by `crash`, at the last time in the log and not as exact. Its words are known only if its `live_finished` is in the log, and are `null` otherwise. Each function call without a result gets one first, by the table below |
+
+| In the log, for a function call of the session | Its result |
+| --- | --- |
+| No run, and no answer or a yes | `failed`: it did not run, because the session was over. An open question is not asked again |
+| No run, and a no | `refused`, with the policy's reason |
+| No run, and it fails its check | `refused`, and says why |
+| A `function_run` | `unknown`. It does not run again, even if it is safe to repeat, because there is no session to hand a result to |
 
 ## The policy
 
@@ -315,7 +341,7 @@ When the log ends inside such a turn, opening it goes on from the last entry:
 
 ### Function calls, as built
 
-The same policy is asked about each function call. When a saved reply calls functions, this happens for each call that passes its check. One that fails its check is refused as without a policy, and there is no question about it.
+The same policy is asked about each function call. In a live session this goes the same way, except that the model does not wait, and that a session which is over asks nothing and runs nothing ("Live sessions, as built"). When a saved reply calls functions, this happens for each call that passes its check. One that fails its check is refused as without a policy, and there is no question about it.
 
 1. Save a `function_question`, which names the call.
 2. Ask the app with `AskFunction`. It gives the question's number in the log, the function's name, its arguments, and the earlier call that was the same, if there is one.
@@ -427,10 +453,10 @@ Each line is one flat JSON object with its `kind` and its `id`. The ids count up
 | `model_call` | `turn`, `model`. The request is about to be sent |
 | `reply` | `call`: the `model_call` it answers; `model`; `output`: the service's own items, private reasoning included |
 | `usage` | `call`: the `model_call`; `tokens`: `input` and `output` as the service counted them, or `null` when that is unknown; `how` (`failed` or `unknown`) and `why`, only if the turn ends after this, and then no call lacks its result. One for each call that a policy allowed, and none for other calls |
-| `function_question` | `reply`, `call_id`: the call. The policy is about to be asked whether this function may run. At most one for each call |
+| `function_question` | `reply`, `call_id`: the call. In all entries about functions, `reply` is the `reply` or the `live_calls` that holds the call. The policy is about to be asked whether this function may run. At most one for each call |
 | `function_answer` | `question`: the `function_question` it answers; `how`: `yes` or `no`; after a no, `why`, unless it is empty |
 | `function_run` | `reply`, `call_id`: the call. The function is about to run. If there is a question about the call, a yes to it comes first. A second one for the same call is valid only if the function is safe to repeat, and has `earlier`: `unknown`, which is how the run before it ended |
-| `function_result` | `reply`, `call_id`; `how`: `done`, `failed` (also when a failed save kept it from starting), `refused` (it failed a check or the policy said no, and it did not run) or `unknown`; `output`: the exact text the model is sent, also when it says what went wrong. Exactly one for each call |
+| `function_result` | `reply`, `call_id`; `how`: `done`, `failed` (also when a failed save or the end of a live session kept it from starting), `refused` (it failed a check or the policy said no, and it did not run) or `unknown`; `output`: the exact text the model is sent, also when it says what went wrong. Exactly one for each call |
 | `turn_ended` | `turn`; `how`: `done`, which needs a `reply` before it, `failed` or `unknown`; `why`, unless it is done |
 | `live_question` | `model`, `voice`. The policy is about to be asked whether this live session may open |
 | `live_opening` | `question`: the `live_question` with its yes, if there was a policy; `model`, `voice`. The connection is about to be asked for. The session is named by this entry's id |
@@ -443,8 +469,10 @@ Each line is one flat JSON object with its `kind` and its `id`. The ids count up
 | `live_usage` | `live`; `tokens`: `input` and `output`, or `null` when that is unknown; `ms`, only if the service counted time; `given`: the service's own report, or `null` |
 | `live_said` | `live`; `text`. A person said this, as the service wrote it down. It can come after the reply that answers it |
 | `live_news` | `live`; `text`. This news was handed to the service, which does not mean that it was received |
-| `live_refused` | `live`; `code`, unless it is empty; `why`. The service refused our request for a reply, or news |
-| `live_closed` | `live`: the session, or the `live_question` if it ended before its opening; `how`: `stopped`, `limit`, `failed`, `lost` or `unknown`; `code` and `why`, unless they are empty; `tokens`: the sum of the session, or `null`; `exact`: whether that is all of it, as far as the core heard |
+| `live_calls` | `live`; `name`: the service's own id of the reply; `calls`: at least one, each with `call_id`, `name`, `arguments` as the service gave them, and `whole`, which is false if the service cut the call off. No `call_id` comes twice in a session |
+| `live_handed` | `live`; `result`: the `function_result`. It was handed to the service, which does not mean that it was received. At most one for each result |
+| `live_refused` | `live`; `code`, unless it is empty; `why`. The service refused our request for a reply, news, or the result of a function |
+| `live_closed` | Comes after the result of every function call of the session. `live`: the session, or the `live_question` if it ended before its opening; `how`: `stopped`, `limit`, `failed`, `lost` or `unknown`; `code` and `why`, unless they are empty; `tokens`: the sum of the session, or `null`; `exact`: whether that is all of it, as far as the core heard |
 
 ```json
 {"kind":"format","id":1,"version":1}
@@ -513,7 +541,7 @@ These kinds are still to come. They were listed before the format was chosen. Th
 |---|---|
 | A plain turn | the usage of a call that no policy was asked about |
 | Functions | each change to the list of functions |
-| Live conversations | a function's result handed to the service; a gap |
+| Live conversations | a gap |
 | Jobs and single calls | the intent, with our own name for it; the service's id, and when the result must be collected by; a new link; a request to cancel; how it ended; its cost |
 | The view | a swap; a rewind to an entry; an entry marked temporary |
 | Any of them | a retry; a cache miss; a message from a service that could not be read, up to a cap |
@@ -584,12 +612,12 @@ Neither undoes what functions did. **Proposed:** a rewind stops what is still ru
 
 Each rule needs a test. The first four also need a property test over random orders of events, and a model check whose limits are written down.
 
-1. **Save first.** Nothing with an outside effect starts until the entry that leads to it is saved: functions, jobs, model calls and opening a live session. For model calls this adds one save to each call, and three more with a policy ("Model calls, as built"). A function call has one save for its run, and two more with a policy ("Function calls, as built"). A live session has one save before it opens, and two more with a policy ("Live sessions, as built"). Its other saves follow what has already happened, and nothing waits for them. That cost has to be measured.
+1. **Save first.** Nothing with an outside effect starts until the entry that leads to it is saved: functions, jobs, model calls and opening a live session. For model calls this adds one save to each call, and three more with a policy ("Model calls, as built"). A function call has one save for its run, and two more with a policy ("Function calls, as built"). A live session has one save before it opens, and two more with a policy ("Live sessions, as built"). A function call in it waits for one save more, that of the calls. Its other saves follow what has already happened, and nothing waits for them. That cost has to be measured.
 2. **Never repeat a function by surprise.** If a crash leaves a call without a result, its outcome is recorded as unknown and the model is told. The core runs it again only if it is marked safe to repeat, and saves that it does so first. That entry records the earlier run as unknown, and the result tells the model of it.
 3. **Every turn ends,** as done, cancelled, failed or unknown, even when the host cannot do what it was asked. A single call can also end as lost. If a save fails, the turn ends as failed: the app is told, and nothing that waits on that save starts. A single call ends as unknown instead if its request had already been sent. That ending is not in the log, because the store could not take it; with a policy it is saved before the next message, and a rebuild finds the turn still open and carries on under rules 2, 4 and 5.
 4. **Any start of the log is a valid state.** Rebuilding from the first *n* entries gives an agent that can carry on, for every *n*.
 5. **Never pay for a job twice when it can be avoided.** The intent is saved before a job starts, and its id as soon as it is known. After a restart the core checks on that job. If the id was never saved, the core looks the job up by an id of our own, where the provider allows that. Finding nothing proves little, because the start may still be on its way: the job starts again only if the provider refuses a name that was used before. If the core can't look the job up, it starts again only when the provider treats the same key as the same job and the key is still valid. The core checks that after the save, just before sending, and doesn't trust a key if the clock has gone back. Otherwise its outcome is unknown. A call that the app has cancelled is never started again. The host never resends a start by itself.
-6. **Every function call gets exactly one result,** in the view and in the log, including calls that were refused, cancelled or cut off. The model is not asked again before that. If a save fails, the missing results are saved before the next message, or when the log is next opened.
+6. **Every function call gets exactly one result,** in the view and in the log, including calls that were refused, cancelled or cut off. When taking turns, the model is not asked again before that. A live model talks on, and its session is not logged as closed before that. If a save fails, the missing results are saved before the next message, or when the log is next opened.
 7. **A "no" is obeyed,** and so is a limit that came with a "yes".
 
 ## Memory
@@ -732,7 +760,7 @@ Every line of test code has to pay for itself many times over.
   2. *Each service connector:* recorded messages in, their meaning out, and damaged messages. For OpenAI's Realtime API it is `core/realtime_tests.blood`. It cuts one recorded message of each type at every byte and puts wrong bytes at every place. The recordings are in `core/recordings`: a talk with an interruption and three refusals, and a talk whose connection was lost and replaced. Each connection is a case of its own, and its recorded end is given to the connector like its messages. They are unchanged, and only those that a test uses are there. Tests may read files for this; the core itself may not.
   3. *The finished library,* in Python and in a web page: a few of the core's cases, to prove the wiring.
 - **The harness does the multiplying.** The core's harness runs each case straight through, then again from every start of its log, as if the program had been killed there, and checks the rules each time: nothing is sent before its `model_call` is saved, or twice for one; each request holds what the log up to it leads to; every turn ends once; no function starts before its `function_run` is saved, or twice unless it is safe to repeat; each call has one result; a log that the core wrote opens again; and late, repeated or older answers change nothing. What a restart should do follows from the last entry, so a case does not say it. A case with functions says what each one returns and in which order. After a restart a safe function may run again and results may come in another order, so those logs are compared without their `function_run` entries and numbers. A case about the policy says what the policy answers. It is restarted from every start of its log with each answer, for an app with and without a policy; the harness works out how the turn must end, and does not compare the rest of the log. It also checks that each question is saved before it is asked, that a model call or a function has its saved yes, that the question about a function call names the right earlier call, that the limits reach the service and the host, that each allowed call has its usage, and that each turn has its ending in the log before the next message. A new check in the harness covers every case already written.
-- **Live sessions have their own harness for the core,** in `core/live_tests.blood`, because their connection stays open while other requests come and go. A case says what happens and lists what the host did, the events and the log. The harness checks that the opening and a yes are saved before the connection is asked for, and that nothing is sent on a closed one. It starts again from every start of each case's log, with the saves and answers after that failing in turn, and another session must then open and close. A table of logs says exactly what opening each of them does. The orders of playback, interruptions, saves and crashes are explored too ("Model checking").
+- **Live sessions have their own harness for the core,** in `core/live_tests.blood`, because their connection stays open while other requests come and go. A case says what happens and lists what the host did, the events and the log. The harness checks that the opening and a yes are saved before the connection is asked for, and that nothing is sent on a closed one. It starts again from every start of each case's log, with the saves and answers after that failing in turn, and another session must then open and close. With functions, it also checks that none starts before its run is saved, that no call runs or is handed over twice, and that each call in the log has exactly one result at the end. A table of logs says exactly what opening each of them does. The orders of playback, interruptions, saves and crashes are explored too ("Model checking").
 - **Tests of the core go only through its outer door:** inputs in, requests and events out. They never look inside. If the door changes, the harness is adapted and the cases stay as they are.
 - **A harness grows when a case needs it.** It is not designed in full beforehand. Cases saved from a session driven by hand are rows of the same table, in `core/saved_tests.blood`.
 - **The time to compile the tests is one of the figures measured on every merge.**
@@ -800,7 +828,7 @@ Each run ends with the session closed and another one opened and closed. The har
 
 The explorations of live sessions leave this out:
 
-- The opening, the policy, its limits and the timer, `AskReply`, a refusal by the service, and what a person said. Cases cover these.
+- The opening, the policy, its limits and the timer, `AskReply`, a refusal by the service, what a person said, and functions. Cases cover these.
 - A second piece of news, and news with two more things in a session of two replies.
 - Two replies with sound, a reply of several spoken parts, messages of the service in another order, and replies after the second.
 - More than three things happening before the store has caught up.

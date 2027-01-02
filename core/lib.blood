@@ -188,7 +188,13 @@ pub enum Event {
     LivePersonSaid { live: u64, text: str },
     /// This news was handed to the service. That does not mean that the service received it.
     LiveNews { live: u64, text: str },
-    /// The service refused the reply that `Input.AskReply` or `Input.News` asked for, or the news itself. The
+    /// Reply `reply` of it, by the service's own id, calls these functions. The log has them, and each gets its result
+    /// there. If the log could not take them, the session ends as failed after this, and none of them runs.
+    LiveCalls { live: u64, reply: str, calls: Vec<LiveCall> },
+    /// The result of this call, which is entry `result`, was handed to the service. That does not mean that the
+    /// service received it.
+    LiveHandedOver { live: u64, call_id: str, result: u64 },
+    /// The service refused the reply that `Input.AskReply` or `Input.News` asked for, or the news itself, or a result. The
     /// session goes on.
     LiveRefused { live: u64, code: str, why: str },
     /// The service began reply `reply`, which is the service's own id, as in the events below.
@@ -248,6 +254,9 @@ priv const NO_RESULT: str = "The result is unknown: the program stopped while th
 /// What stands before the result of a function that ran again after a crash.
 priv const RAN_AGAIN: str = "The result of an earlier run is unknown: the program stopped while the function ran. It may have done its work, or a part of it. The function was run again, and this is the result of that run:\n"
 
+/// Why a function of a live session did not start.
+priv const SESSION_OVER: str = "the live session was over"
+
 priv enum State {
     Closed,
     Reading { request: RequestId },
@@ -263,7 +272,7 @@ priv enum State {
     Running,
     /// The instructions for a live session are being fetched.
     LiveFetching { request: RequestId },
-    /// A live session is under way, and nothing is being saved.
+    /// A live session is under way, or waits for its functions to end, and nothing is being saved.
     Talking,
     Ready,
 }
@@ -275,8 +284,10 @@ priv enum Waiting {
     Live { model: str, voice: str, stopped: bool },
 }
 
-/// A function call of the last reply.
+/// A function call of the last reply, or of the live session.
 priv struct Call {
+    /// The `reply` or `live_calls` that holds it.
+    reply: u64,
     call_id: str,
     name: str,
     /// Empty once the function was started or the call has its result.
@@ -285,6 +296,8 @@ priv struct Call {
     ask: Ask = .Unasked,
     /// A run before the last one was cut off by a crash.
     ran_before: bool = false,
+    /// The service finished the call.
+    whole: bool = true,
 }
 
 priv enum Stage {
@@ -338,6 +351,10 @@ priv enum Next {
     Run { at: u64 },
     /// A result was saved.
     GoOn,
+    /// The result of a call in the live session was saved, and can be handed over.
+    LiveResult { call_id: str, output: str },
+    /// So was one that an earlier live session still owed the log.
+    ResultSettled,
     Send { body: str, limit: Limit },
     /// The reply was saved, and the service said that it used this much. Its calls run, or the turn is done.
     Replied { tokens: Option<Tokens> },
@@ -381,7 +398,8 @@ pub struct Core {
     /// The last reply of the turn still open. The model is sent it only once the turn has ended as done
     /// or, if it calls functions, once each call has a result.
     priv reply: Option<Item>,
-    /// The function calls of that reply, until the last of them has its result in the log.
+    /// The function calls of that reply, until the last of them has its result in the log. In a live session, its
+    /// calls until none lacks one.
     priv calls: Vec<Call>,
     priv past: Vec<Past>,
     /// The calls whose result is not in the log, in the order the results came.
@@ -517,7 +535,7 @@ priv fn Core.save_instructions(mut c: Core, move text: str, move functions: Vec<
 priv fn Core.take(mut c: Core, move next: Waiting) -> Vec<Output> {
     if c.refusal() is .Some(why) { return tell(.Refused { why }) }
     c.waiting = .Some(next)
-    if !c.calls.is_empty() { return c.go_on() }
+    if !c.calls.is_empty() && !c.in_live() { return c.go_on() }
     c.take_waiting()
 }
 
@@ -538,6 +556,7 @@ priv fn Core.take_waiting(mut c: Core) -> Vec<Output> {
         return c.save(.TurnEnded { id, turn: c.turn, how, why }, .Settled)
     }
     if c.live.facts.len() > 0 && c.fact_entry(c.live.facts[0]) is .Some(entry) { return c.save(entry, .LiveSettled) }
+    if c.in_live() && c.result_entry() is .Some(entry) { return c.save(entry, .ResultSettled) }
     if !(c.live.stage is .None) { return c.save(c.live_ending(), .Settled) }
     match move std.mem.replace(mut c.waiting, .None) {
         .Some(.Message { text }) => c.save(.Message { id: c.entries + 1, text }, .BeginTurn),
@@ -632,11 +651,13 @@ priv fn Core.add(mut c: Core, move mark: Mark, bytes: u64) -> bool {
         .LiveReady { live } => c.live.is_open(live) && !(replay && c.live.ready),
         .LiveUsage { live, .. } | .LiveSaid { live } | .LiveNews { live } | .LiveRefused { live } => c.live.is_open(live),
         .LiveReply { live, .. } => c.live.is_open(live),
+        .LiveCalls { live, calls } => c.live.is_open(live) && (!replay || c.live.new_calls(calls)),
+        .LiveHanded { live, result } => c.live.is_open(live) && c.live.unhanded.contains(result),
         .LiveFinished { reply, .. } => if c.live.logged(reply) is .Some(log) { !log.finished } else { false },
         .LivePlaying { reply, ms } => if c.live.logged(reply) is .Some(log) { !log.over && ms > log.ms } else { false },
         .LiveHeard { reply, ms } => if c.live.logged(reply) is .Some(log) { log.finished && !log.over && ms >= log.ms } else { false },
         .LiveInterrupted { reply, ms } => if c.live.logged(reply) is .Some(log) { !log.over && ms >= log.ms } else { false },
-        .LiveClosed { live, how } => how != .Refused && c.live.can_close(live) && c.live.all_over(),
+        .LiveClosed { live, how } => how != .Refused && c.live.can_close(live) && c.live.all_over() && settled,
     }
     if !in_place { return false }
     c.entries = entry
@@ -684,12 +705,9 @@ priv fn Core.add(mut c: Core, move mark: Mark, bytes: u64) -> bool {
         }
         .Reply { calls, .. } => {
             c.reply = .Some(Item { entry, kind: .Reply, bytes })
-            for call in calls {
-                if call_print(call.name, call.arguments) is .Some(print) {
-                    c.past.push(Past { reply: entry, call_id: call.call_id.clone(), print, how: .None })
-                }
-            }
+            for call in calls { c.remember(entry, call.call_id, call.name, call.arguments) }
             c.calls = calls
+            for at in 0..c.calls.len() { c.calls[at].reply = entry }
             c.call = 0
         }
         .Run { reply, call_id, earlier } => {
@@ -718,6 +736,7 @@ priv fn Core.add(mut c: Core, move mark: Mark, bytes: u64) -> bool {
                 c.calls[at].arguments = ""
                 c.calls[at].stage = .Saved { item: Item { entry, kind: .FunctionResult, bytes } }
             }
+            if c.in_live() { c.live.unhanded.push(entry) }
             c.settle()
         }
         .Ended { how, .. } => {
@@ -743,6 +762,14 @@ priv fn Core.add(mut c: Core, move mark: Mark, bytes: u64) -> bool {
         .LiveReady { .. } => if replay { c.live.ready = true },
         .LiveUsage { tokens, .. } => if replay { c.live.count(tokens) },
         .LiveSaid { .. } | .LiveNews { .. } | .LiveRefused { .. } => {}
+        .LiveCalls { calls, .. } => for call in calls {
+            if replay { c.live.called.push(call.call_id.clone()) }
+            c.remember(entry, call.call_id, call.name, call.arguments)
+            c.calls.push(Call {
+                reply: entry, call_id: call.call_id.clone(), name: call.name.clone(), arguments: call.arguments.clone(), stage: .New, whole: call.whole,
+            })
+        },
+        .LiveHanded { result, .. } => c.live.hand(result),
         .LiveReply { name, .. } => c.live.log_reply(entry, move name, replay),
         .LiveFinished { reply, ms, text } => c.live.log_finished(reply, ms, move text, replay),
         .LivePlaying { reply, ms } => c.live.log_played(reply, ms, false, replay),
@@ -751,6 +778,15 @@ priv fn Core.add(mut c: Core, move mark: Mark, bytes: u64) -> bool {
     }
     true
 }
+
+/// Keeps what tells this call again.
+priv fn Core.remember(mut c: Core, reply: u64, call_id: str, name: str, arguments: str) {
+    let .Some(print) = call_print(name, arguments) else { return }
+    c.past.push(Past { reply, call_id: call_id.clone(), print, how: .None })
+}
+
+/// Whether a live session is under way, or the log still lacks its end. No turn is open then.
+fn Core.in_live(c: Core) -> bool { !(c.live.stage is .None) }
 
 /// Whether this is the open turn, and nothing it began still lacks its result or its usage.
 priv fn Core.rests(c: Core, turn: u64) -> bool {
@@ -765,10 +801,8 @@ priv fn Core.allows(c: Core, name: str) -> bool {
 
 /// The call of entry `reply` with this id, if it has no result in the log.
 priv fn Core.open_call(c: Core, reply: u64, call_id: str) -> Option<u64> {
-    let .Some(last) = c.reply else { return .None }
-    if last.entry != reply { return .None }
     for at in 0..c.calls.len() {
-        if c.calls[at].call_id == call_id && !(c.calls[at].stage is .Saved { .. }) { return .Some(at) }
+        if c.calls[at].reply == reply && c.calls[at].call_id == call_id && !(c.calls[at].stage is .Saved { .. }) { return .Some(at) }
     }
     .None
 }
@@ -786,17 +820,16 @@ priv fn Core.asked_call(c: Core, question: u64) -> Option<u64> {
 priv fn Core.past_call(c: Core, reply: u64, call_id: str) -> Option<u64> {
     for back in 1..=c.past.len() {
         let at = c.past.len() - back
-        // Only the calls of the last reply are looked for.
-        if c.past[at].reply != reply { return .None }
-        if c.past[at].call_id == call_id { return .Some(at) }
+        // They stand in the order of their replies.
+        if c.past[at].reply < reply { return .None }
+        if c.past[at].reply == reply && c.past[at].call_id == call_id { return .Some(at) }
     }
     .None
 }
 
 /// The last call before this one with the same function and the same arguments.
-priv fn Core.same_as(c: Core, call_id: str) -> Option<PastCall> {
-    let .Some(last) = c.reply else { return .None }
-    let .Some(this) = c.past_call(last.entry, call_id) else { return .None }
+priv fn Core.same_as(c: Core, call: Call) -> Option<PastCall> {
+    let .Some(this) = c.past_call(call.reply, call.call_id) else { return .None }
     for back in 1..=this {
         let past = c.past[this - back]
         if past.print == c.past[this].print {
@@ -820,13 +853,15 @@ priv fn Core.can_run(c: Core, call: Call) -> bool {
 }
 
 /// Once each call has its result in the log, the model is sent the reply and the results, in the order
-/// of the calls.
+/// of the calls. A live session hands over each result by itself.
 priv fn Core.settle(mut c: Core) {
     let results: Vec<Item> = []
     for call in c.calls { if call.stage is .Saved { item } { results.push(item) } }
     if results.len() < c.calls.len() { return }
-    if c.reply is .Some(reply) { c.items.push(reply) }
-    c.items.append_move(results)
+    if !c.in_live() {
+        if c.reply is .Some(reply) { c.items.push(reply) }
+        c.items.append_move(results)
+    }
     c.reply = .None
     c.calls.clear()
 }
@@ -871,7 +906,8 @@ priv fn Core.saved(mut c: Core, id: RequestId) -> Vec<Output> {
         }
         .Continue => c.finish_turn(),
         .AskFunction { at } => {
-            let outputs = c.ask_function(at)
+            // A session that is ending starts nothing, so nothing is asked.
+            let outputs = if c.live.end.is_some() { [] } else { c.ask_function(at) }
             outputs.append_move(c.go_on())
             outputs
         }
@@ -880,6 +916,10 @@ priv fn Core.saved(mut c: Core, id: RequestId) -> Vec<Output> {
             c.go_on()
         }
         .Run { at } => {
+            if c.live.end.is_some() {
+                c.end_call(at, .Failed, "The function did not run: $SESSION_OVER")
+                return c.go_on()
+            }
             let request = c.next_request()
             let name = c.calls[at].name.clone()
             let arguments = move std.mem.replace(mut c.calls[at].arguments, "")
@@ -891,6 +931,16 @@ priv fn Core.saved(mut c: Core, id: RequestId) -> Vec<Output> {
         .GoOn => {
             c.arrived.try_remove(0)
             c.go_on()
+        }
+        .LiveResult { call_id, output } => {
+            c.arrived.try_remove(0)
+            let outputs = c.hand_over(c.entries, move call_id, output)
+            outputs.append_move(c.live_on())
+            outputs
+        }
+        .ResultSettled => {
+            c.arrived.try_remove(0)
+            c.take_waiting()
         }
         .TellEnd { how, why } => tell(.TurnEnded { turn, how, why }),
         .Settled => c.take_waiting(),
@@ -904,6 +954,7 @@ priv fn Core.saved(mut c: Core, id: RequestId) -> Vec<Output> {
             // Once the session is ending, it is too late to be ready.
             let ready = event is .LiveReady { .. }
             if ready { c.live.told = true }
+            if event is .LiveCalls { .. } { c.check_calls() }
             let outputs = if ready && c.live.end.is_some() { [] } else { tell(move event) }
             outputs.append_move(c.live_on())
             outputs
@@ -987,7 +1038,7 @@ priv fn Core.answer_policy(mut c: Core, question: u64, how: Ruling, limit: Limit
 /// Takes an answer about a function call, unless the question has one. It is saved at once or, if a save is
 /// under way, after that.
 priv fn Core.call_decided(mut c: Core, question: u64, move decision: Decision) -> Vec<Output> {
-    if !(c.state is .Running || c.state is .Saving { .. }) { return [] }
+    if !(c.state is .Running || c.state is .Talking || c.state is .Saving { .. }) { return [] }
     let .Some(at) = c.asked_call(question) else { return [] }
     if !c.calls[at].pending() || !(c.calls[at].ask is .Open { said: .None, .. }) { return [] }
     let said: Option<Verdict> = match move decision {
@@ -997,7 +1048,7 @@ priv fn Core.call_decided(mut c: Core, question: u64, move decision: Decision) -
     }
     let waits = said.is_none()
     c.calls[at].ask = .Open { question, request: .None, said }
-    if waits || !(c.state is .Running) { [] } else { c.go_on() }
+    if waits || c.state is .Saving { .. } { [] } else { c.go_on() }
 }
 
 /// The question about a function call that was put to the policy with this request.
@@ -1014,7 +1065,7 @@ priv fn Core.ask_function(mut c: Core, at: u64) -> Vec<Output> {
     let request = c.next_request()
     c.calls[at].ask = .Open { question, request: .Some(request), said: .None }
     let (name, arguments) = (c.calls[at].name.clone(), c.calls[at].arguments.clone())
-    [.Ask { id: request, request: .AskFunction { question, name, arguments, same_as: c.same_as(c.calls[at].call_id) } }]
+    [.Ask { id: request, request: .AskFunction { question, name, arguments, same_as: c.same_as(c.calls[at]) } }]
 }
 
 /// Ends call `at` if the policy has said no to it.
@@ -1028,14 +1079,18 @@ priv fn Core.obey(mut c: Core, at: u64) {
     c.end_call(at, .Refused, "The function did not run: ${if why.is_empty() { "the policy said no" } else { why }}")
 }
 
+/// Ends each call that has not started and that the log says the policy refused.
+fn Core.obey_all(mut c: Core) {
+    for at in 0..c.calls.len() { if c.calls[at].pending() { c.obey(at) } }
+}
+
 /// Settles what needs no function to run: a call that fails its checks or that the policy has refused, and
 /// one whose result a crash has hidden. Questions that the log leaves open are asked again.
 priv fn Core.begin_calls(mut c: Core) -> Vec<Output> {
     let outputs: Vec<Output> = []
+    c.check_calls()
     for at in 0..c.calls.len() {
-        if c.calls[at].stage is .New && call_problem(c.functions, c.calls[at]) is .Some(why) {
-            c.end_call(at, .Refused, "The function did not run: $why")
-        } else if c.calls[at].stage is .Lost && !c.can_run(c.calls[at]) {
+        if c.calls[at].stage is .Lost && !c.can_run(c.calls[at]) {
             c.end_call(at, .Unknown, NO_RESULT.clone())
         }
         if !c.calls[at].pending() { continue }
@@ -1044,6 +1099,26 @@ priv fn Core.begin_calls(mut c: Core) -> Vec<Output> {
     }
     outputs.append_move(c.go_on())
     outputs
+}
+
+/// Gives each new call that fails its checks its result.
+fn Core.check_calls(mut c: Core) {
+    for at in 0..c.calls.len() {
+        if !(c.calls[at].stage is .New && c.calls[at].ask is .Unasked) { continue }
+        let problem: Option<str> = if c.calls[at].whole { call_problem(c.functions, c.calls[at]) } else { .Some("the service cut the call off") }
+        if problem is .Some(why) { c.end_call(at, .Refused, "The function did not run: $why") }
+    }
+}
+
+/// Ends each call that has not started.
+fn Core.end_pending(mut c: Core, why: str) {
+    for at in 0..c.calls.len() {
+        if c.calls[at].stage is .New {
+            c.end_call(at, .Failed, "The function did not run: $why")
+        } else if c.calls[at].stage is .Lost {
+            c.end_call(at, .Unknown, NO_RESULT.clone())
+        }
+    }
 }
 
 /// Whether the function of this call is still to start.
@@ -1056,44 +1131,68 @@ priv fn Core.end_call(mut c: Core, at: u64, how: Outcome, move output: str) {
     c.arrived.push(at)
 }
 
-/// The next step for the calls of the last reply. Each run is saved before it starts, and with a policy its
+/// Saves the next step of the open calls, if there is one. Each run is saved before it starts, and with a policy its
 /// question and the yes before that. The starts go first, then answers, questions and results, so that no
 /// function waits for more than it must.
-priv fn Core.go_on(mut c: Core) -> Vec<Output> {
-    let reply = if c.reply is .Some(last) { last.entry } else { 0 }
-    let running = false
+fn Core.save_call_step(mut c: Core) -> Option<Vec<Output>> {
     for at in 0..c.calls.len() {
-        // A call that can't start yet waits for the policy.
-        if c.calls[at].stage is .Running { .. } || c.calls[at].pending() { running = true }
         let allowed = c.calls[at].ask is .Allowed || (c.calls[at].ask is .Unasked && !c.policy)
         if allowed && c.can_run(c.calls[at]) {
-            let entry: Entry = .FunctionRun { id: c.entries + 1, reply, call_id: c.calls[at].call_id.clone(), earlier: c.calls[at].earlier() }
-            return c.save(move entry, .Run { at })
+            let (reply, call_id) = (c.calls[at].reply, c.calls[at].call_id.clone())
+            let entry: Entry = .FunctionRun { id: c.entries + 1, reply, call_id, earlier: c.calls[at].earlier() }
+            return .Some(c.save(move entry, .Run { at }))
         }
     }
+    if move c.save_answer(false) is .Some(outputs) { return .Some(outputs) }
+    for at in 0..c.calls.len() {
+        if c.calls[at].pending() && c.calls[at].ask is .Unasked {
+            let entry: Entry = .FunctionQuestion { id: c.entries + 1, reply: c.calls[at].reply, call_id: c.calls[at].call_id.clone() }
+            return .Some(c.save(move entry, .AskFunction { at }))
+        }
+    }
+    if c.broken.is_none() && c.result_entry() is .Some(entry) {
+        let then: Next = .GoOn
+        if c.in_live() && entry is .FunctionResult { call_id, output, .. } {
+            then = .LiveResult { call_id: call_id.clone(), output: output.clone() }
+        }
+        return .Some(c.save(entry, move then))
+    }
+    .None
+}
+
+/// Saves an answer about a function call that came while something else was being saved, if there is one.
+/// `only_no` passes over each yes.
+fn Core.save_answer(mut c: Core, only_no: bool) -> Option<Vec<Output>> {
     for at in 0..c.calls.len() {
         if !c.calls[at].pending() { continue }
         if c.calls[at].ask is .Open { question, said: .Some(Verdict { how, why }), .. } {
+            if only_no && how != .No { continue }
             let entry: Entry = .FunctionAnswer { id: c.entries + 1, question, how, why: why.clone() }
-            return c.save(move entry, .Ruled { at })
+            return .Some(c.save(move entry, .Ruled { at }))
         }
     }
-    for at in 0..c.calls.len() {
-        if c.calls[at].pending() && c.calls[at].ask is .Unasked {
-            let entry: Entry = .FunctionQuestion { id: c.entries + 1, reply, call_id: c.calls[at].call_id.clone() }
-            return c.save(move entry, .AskFunction { at })
-        }
-    }
-    if c.broken.is_none() && !c.arrived.is_empty() {
-        let call = c.calls[c.arrived[0]]
-        if call.stage is .Ended { how, output } {
-            let entry: Entry = .FunctionResult {
-                id: c.entries + 1, reply, call_id: call.call_id.clone(), how, output: output.clone(),
-            }
-            return c.save(move entry, .GoOn)
-        }
-    }
-    if running {
+    .None
+}
+
+/// The result that came first of those that the log lacks.
+priv fn Core.result_entry(c: Core) -> Option<Entry> {
+    if c.arrived.is_empty() { return .None }
+    let call = c.calls[c.arrived[0]]
+    let .Ended { how, output } = call.stage else { return .None }
+    .Some(.FunctionResult { id: c.entries + 1, reply: call.reply, call_id: call.call_id.clone(), how, output: output.clone() })
+}
+
+/// Whether a function runs, or waits for the policy.
+fn Core.awaits_calls(c: Core) -> bool {
+    for call in c.calls { if call.stage is .Running { .. } || call.pending() { return true } }
+    false
+}
+
+/// The next step once something about the open calls is known.
+priv fn Core.go_on(mut c: Core) -> Vec<Output> {
+    if c.in_live() { return c.live_on() }
+    if move c.save_call_step() is .Some(outputs) { return outputs }
+    if c.awaits_calls() {
         c.state = .Running
         return []
     }
@@ -1110,13 +1209,7 @@ priv fn Core.go_on(mut c: Core) -> Vec<Output> {
 /// so the turn ends once they have answered. It does not wait for the policy. The results wait for the next
 /// message, if one comes.
 priv fn Core.stop_calls(mut c: Core, move why: str) -> Vec<Output> {
-    for at in 0..c.calls.len() {
-        if c.calls[at].stage is .New {
-            c.end_call(at, .Failed, "The function did not run: $why")
-        } else if c.calls[at].stage is .Lost {
-            c.end_call(at, .Unknown, NO_RESULT.clone())
-        }
-    }
+    c.end_pending(why)
     c.broken = .Some(why)
     c.go_on()
 }
@@ -1133,7 +1226,7 @@ priv fn Core.call_ended(mut c: Core, id: RequestId, how: Outcome, move output: s
         let told = if c.calls[at].ran_before { "$RAN_AGAIN$output" } else { output }
         c.end_call(at, how, move told)
         // Otherwise a save is under way, and the result takes its turn.
-        return if c.state is .Running { c.go_on() } else { [] }
+        return if c.state is .Running || c.state is .Talking { c.go_on() } else { [] }
     }
     []
 }
@@ -1151,7 +1244,8 @@ priv fn Core.save_failed(mut c: Core, move then: Next, move why: str) -> Vec<Out
             tell(.StartFailed { why })
         }
         .BeginTurn => tell(.MessageFailed { why }),
-        .AskFunction { .. } | .Ruled { .. } | .Run { .. } | .GoOn => c.stop_calls(move why),
+        .AskFunction { .. } | .Ruled { .. } | .Run { .. } | .GoOn => if c.in_live() { c.live_unsaved([], move why) } else { c.stop_calls(move why) },
+        .LiveResult { .. } => c.live_unsaved([], move why),
         // The store can't take an entry, so the ending is told and not saved.
         .Send { .. } | .Continue => c.tell_unsaved(.Failed, move why),
         .Replied { tokens } => {
@@ -1174,7 +1268,7 @@ priv fn Core.save_failed(mut c: Core, move then: Next, move why: str) -> Vec<Out
             if how == .Done { return c.tell_unsaved(.Failed, move why) }
             c.tell_unsaved(how, move first)
         }
-        .Settled | .LiveSettled => c.fail_waiting(move why),
+        .Settled | .LiveSettled | .ResultSettled => c.fail_waiting(move why),
         .LiveGoOn | .LiveConnect { .. } => c.live_unsaved([], move why),
         .LiveNoted { event } => c.live_unsaved([event], move why),
         .LiveEnded { event } => tell(move event),

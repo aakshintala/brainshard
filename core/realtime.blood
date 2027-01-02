@@ -41,7 +41,8 @@ priv enum LiveHeard {
     /// More of the words that the sound says. They can run ahead of it.
     Words { reply: str, item: str, text: str },
     /// The service has finished with a reply. Much of it can still be unheard.
-    ReplyEnded { reply: str, how: LiveEnding, used: Option<LiveUsage> },
+    /// It calls these functions. `damaged` tells of a call that can't be used or answered.
+    ReplyEnded { reply: str, how: LiveEnding, used: Option<LiveUsage>, calls: Vec<LiveCall>, damaged: Option<str> },
     /// The service now remembers only the first `ms` of this item.
     Shortened { item: str, ms: u64 },
     /// An error, mostly because the service refused a request. `code` is empty if it gave none, and `request`
@@ -141,7 +142,8 @@ priv fn find_meaning(data: [u8]) -> LiveHeard fails { std.json.Bad } {
         },
         "response.done" => {
             let response = message.field("response")?
-            .ReplyEnded { reply: id_in(response, "id")?, how: ending_of(response), used: usage_in(response) }
+            let (calls, damaged) = live_calls_in(response)
+            .ReplyEnded { reply: id_in(response, "id")?, how: ending_of(response), used: usage_in(response), calls, damaged }
         }
         "conversation.item.truncated" => .Shortened {
             item: id_in(message, "item_id")?,
@@ -164,6 +166,40 @@ priv fn up_to(from: std.json.Cursor, most: u64) -> u64 fails { std.json.Bad } {
     let n = from.as_u64()?
     if n > most { fail std.json.Bad { expected: "at most $most", found: .Number, at: from.offset() } }
     n
+}
+
+/// The function calls of a reply, and why one of them was left out. One without an id can't be answered, and the
+/// rest of the reply stands without it.
+priv fn live_calls_in(response: std.json.Cursor) -> (Vec<LiveCall>, Option<str>) {
+    let calls: Vec<LiveCall> = []
+    let damaged: Option<str> = .None
+    try {
+        let .Some(items) = response.opt_field("output")? else { return (calls, damaged) }
+        while items.next_elem()? is .Some(item) {
+            if word_in(item, "type") != "function_call" { continue }
+            let call_id = whole_word_in(item, "call_id")
+            if call_id.is_empty() {
+                damaged = .Some("the service sent a function call without an id: ${excerpt(std.text.from_utf8_lossy(item.raw()?))}")
+                continue
+            }
+            let status = word_in(item, "status")
+            calls.push(LiveCall {
+                call_id,
+                name: whole_word_in(item, "name"),
+                arguments: whole_word_in(item, "arguments"),
+                whole: status.is_empty() || status == "completed",
+            })
+        }
+    } catch {
+        bad => { damaged = .Some("the output of a reply can't be read: expected ${bad.expected} at byte ${bad.at}") }
+    }
+    (calls, damaged)
+}
+
+/// A text of any length. One that is missing or can't be read is empty.
+priv fn whole_word_in(from: std.json.Cursor, key: str) -> str {
+    let word = try { from.opt_str(key)? } catch { _ => .None }
+    word ?? ""
 }
 
 /// How a reply ended. It has ended even if this can't be read, and the core must not wait for it forever.
@@ -245,7 +281,7 @@ priv fn usage_in(from: std.json.Cursor) -> Option<LiveUsage> {
 
 /// The first message of a session: what the model is told, and how it listens and speaks. The service decides
 /// when a person has finished, and then begins a reply by itself.
-priv fn live_settings(instructions: str, voice: str) -> str {
+priv fn live_settings(instructions: str, functions: Vec<Function>, voice: str) -> str fails { std.json.Bad } {
     let w = std.json.Writer.new()
     w.begin_object()
     w.field_str("type", "session.update")
@@ -254,6 +290,7 @@ priv fn live_settings(instructions: str, voice: str) -> str {
     w.field_str("type", "realtime")
     w.field_str("instructions", instructions)
     w.field("output_modalities", ["audio".clone()].to_vec())
+    if !functions.is_empty() { write_tools(mut w, functions, .None)? }
     w.key("audio")
     w.begin_object()
     w.key("input")
@@ -311,6 +348,22 @@ priv fn news_message(name: str, text: str) -> str {
     w.field_str("text", text)
     w.end_object()
     w.end_array()
+    w.end_object()
+    w.end_object()
+    w.finish()
+}
+
+/// Hands over the result of function call `call_id`. An error about it gives `name`.
+priv fn result_message(name: str, call_id: str, output: str) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("type", "conversation.item.create")
+    w.field_str("event_id", name)
+    w.key("item")
+    w.begin_object()
+    w.field_str("type", "function_call_output")
+    w.field_str("call_id", call_id)
+    w.field_str("output", output)
     w.end_object()
     w.end_object()
     w.finish()

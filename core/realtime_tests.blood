@@ -23,7 +23,7 @@ fn person_said(move item: str, move text: str, seconds: u64) -> LiveHeard {
 
 fn ended(move reply: str, move how: LiveEnding, input: u64, output: u64) -> LiveHeard {
     let amount: LiveAmount = .Tokens { tokens: Tokens { input, output } }
-    .ReplyEnded { reply, how, used: .Some(LiveUsage { amount, given: "" }) }
+    .ReplyEnded { reply, how, used: .Some(LiveUsage { amount, given: "" }), calls: [], damaged: .None }
 }
 
 fn recordings() -> Vec<Recording> {
@@ -123,12 +123,33 @@ fn message(text: str) -> LiveInput { .Message { bytes: std.bytes.of_str(text) } 
 fn done(rest: str, move how: LiveEnding, move used: Option<LiveUsage> = .None) -> Readable {
     Readable {
         input: message("{\"type\":\"response.done\",\"response\":{\"id\":\"r\"$rest}}"),
-        means: .ReplyEnded { reply: "r", how, used },
+        means: .ReplyEnded { reply: "r", how, used, calls: [], damaged: .None },
+    }
+}
+
+/// The same with these items as its output. It says nothing of its usage.
+fn done_with(output: str, move calls: Vec<LiveCall>, move damaged: Option<str> = .None) -> Readable {
+    Readable {
+        input: message("{\"type\":\"response.done\",\"response\":{\"id\":\"r\",\"status\":\"completed\",\"output\":$output}}"),
+        means: .ReplyEnded { reply: "r", how: .Whole, used: .None, calls, damaged },
     }
 }
 
 fn readable() -> Vec<Readable> {
     [
+        done_with(
+            r#"[{"type":"message","role":"assistant"},{"type":"function_call","status":"completed","call_id":"a","name":"look","arguments":"{\"at\":1}"},{"type":"function_call","status":"incomplete","call_id":"b","name":"peek","arguments":"{"}]"#,
+            [
+                LiveCall { call_id: "a", name: "look", arguments: r#"{"at":1}"#, whole: true },
+                LiveCall { call_id: "b", name: "peek", arguments: "{", whole: false },
+            ],
+        ),
+        // A call without a name or arguments that can be read can still be answered, and one without an id can't.
+        done_with(
+            r#"[{"type":"function_call","name":"look"},{"type":"function_call","call_id":"a","name":7,"arguments":{}}]"#,
+            [LiveCall { call_id: "a", name: "", arguments: "", whole: true }],
+            .Some(r#"the service sent a function call without an id: {"type":"function_call","name":"look"}"#),
+        ),
         Readable { input: message(r#"{"type":"something.new","item_id":7}"#), means: .Nothing },
         // The service has not yet taken the settings.
         Readable { input: message(r#"{"type":"session.created","session":{}}"#), means: .Nothing },
@@ -259,7 +280,7 @@ test "recorded connections mean what was said, heard, refused and used, and when
                     .Sound { reply, item, bytes } => add_spoken(mut spoken, reply, item, bytes, ""),
                     .Words { reply, item, text } => add_spoken(mut spoken, reply, item, 0, text),
                     .PersonSaid { item, text, used } => heard.push(.PersonSaid { item, text, used: without_given(used) }),
-                    .ReplyEnded { reply, how, used } => heard.push(.ReplyEnded { reply, how, used: without_given(used) }),
+                    .ReplyEnded { reply, how, used, calls, damaged } => heard.push(.ReplyEnded { reply, how, used: without_given(used), calls, damaged }),
                     other => heard.push(other),
                 }
             }
