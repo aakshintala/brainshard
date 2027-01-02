@@ -76,9 +76,19 @@ How a turn ends:
 - **Failed** when the service reports an error or stops early, when its message can't be read, when the reply holds no message or something that was not asked for, when a part of the message lacks its text, when the history can't be fetched, or when a save fails. After a failed save, that ending may not be in the log (rule 3).
 - **Unknown** when the request was handed to the host and no whole reply came back. The core does not send it again.
 
-Text that came before a failure is not saved, with one exception: when the reply was saved and the ending could not be, the reply stays in the log. Either way the model is not sent it on later turns, also after the log is opened again, because a reply counts only once its turn has ended as done. The message does stay, so the model sees it on the next turn. An answer to a request the core is not waiting for is ignored, so a host may pass on the rest of a reply whose turn has ended, or close the connection.
+Text that came before a failure is not saved, with one exception: when the reply was saved and the ending could not be, the reply stays in the log. The model is not sent it on later turns, because a reply counts only once its turn has ended as done. The message does stay, so the model sees it on the next turn. An answer to a request the core is not waiting for is ignored, so a host may pass on the rest of a reply whose turn has ended, or close the connection.
 
-**Not built yet:** finishing a turn that a crash left open. For now the core opens such a log, and the next message begins a new turn. There is also no limit yet on the size of one message from a service.
+**When the log ends inside a turn,** because of a crash or an ending that could not be saved, opening it finishes that turn. The core says that the log is open, and refuses messages as "busy" until the turn has ended. The last entry decides:
+
+| Last entry | What the core does |
+|---|---|
+| `message` | Nothing was sent, so it goes on from step 2 |
+| `model_call` | The request may have been sent, so it is not sent again. The turn ends as unknown |
+| `reply` | The answer is safe, so the turn ends as done. The text is not told again; it is in the log |
+
+If the app was told that a turn failed and the store could not take that ending, opening the log tells it a second ending, which is the one that counts. If a later message follows such a turn in the log, the turn stays as it is, and only the last one is finished.
+
+**Not built yet:** a limit on the size of one message from a service.
 
 ## Three ways in
 
@@ -400,7 +410,7 @@ Every line of test code has to pay for itself many times over.
   1. *The core,* in a made-up world with its own clock, network, store and crashes. Most cases live here.
   2. *Each service connector:* recorded messages in, their meaning out, and damaged messages.
   3. *The finished library,* in Python and in a web page: a few of the core's cases, to prove the wiring.
-- **The harness does the multiplying.** The core's harness runs each case straight through, then again from every start of its log, as if the program had been killed there, and checks the rules each time. A new check in the harness covers every case already written.
+- **The harness does the multiplying.** The core's harness runs each case straight through, then again from every start of its log, as if the program had been killed there, and checks the rules each time: nothing is sent before its `model_call` is saved, or twice for one; each request holds what the log up to it leads to; every turn ends once; and answers from before the restart change nothing. What a restart should do follows from the last entry, so a case does not say it. A new check in the harness covers every case already written.
 - **Tests of the core go only through its outer door:** inputs in, requests and events out. They never look inside. If the door changes, the harness is adapted and the cases stay as they are.
 - **A harness grows when a case needs it.** It is not designed in full beforehand.
 - **The time to compile the tests is one of the figures measured on every merge.**

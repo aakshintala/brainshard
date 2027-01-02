@@ -59,7 +59,9 @@ pub enum Request {
 pub enum Event {
     /// The log has no instructions yet. Nothing else can be done before `Input.Start`.
     NeedsInstructions,
-    /// The conversation can go on. `items` is what the log holds for the model.
+    /// The log was read. `items` is what it holds for the model. If it ends inside a turn, the core
+    /// finishes that turn first, and `TurnEnded` follows. Text from before the restart is not told
+    /// again.
     Opened { items: Vec<Item> },
     /// A message is in the log.
     MessageSaved { entry: u64 },
@@ -275,8 +277,7 @@ priv fn Core.saved(mut c: Core, id: RequestId) -> Vec<Output> {
         .Open => c.opened(),
         .BeginTurn => {
             let outputs = tell(.MessageSaved { entry: c.entries })
-            let body = begin_request(c.model)
-            outputs.append_move(c.fetch(0, move body))
+            outputs.append_move(c.ask_model())
             outputs
         }
         .Send { body } => {
@@ -431,7 +432,23 @@ priv fn Core.read_on(mut c: Core) -> Vec<Output> {
 
 priv fn Core.opened(mut c: Core) -> Vec<Output> {
     c.state = .Ready
-    tell(.Opened { items: c.items.clone() })
+    let outputs = tell(.Opened { items: c.items.clone() })
+    if c.turn != 0 { outputs.append_move(c.finish_turn()) }
+    outputs
+}
+
+/// Carries on with the turn that the log leaves open.
+priv fn Core.finish_turn(mut c: Core) -> Vec<Output> {
+    if c.reply.is_some() { return c.end_turn(.Done, "") }
+    // The request may have been sent, and it must not be paid for twice.
+    if c.call != 0 { return c.end_turn(.Unknown, "the log was opened again before the reply was saved") }
+    c.ask_model()
+}
+
+/// Begins the request that answers the open turn. Nothing of it has been sent.
+priv fn Core.ask_model(mut c: Core) -> Vec<Output> {
+    let body = begin_request(c.model)
+    c.fetch(0, move body)
 }
 
 priv fn Core.save(mut c: Core, move entry: Entry, move then: Next) -> Vec<Output> {
