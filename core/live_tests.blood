@@ -3594,12 +3594,12 @@ test "all small orders of lost connections, restarts, news and a function call, 
     check_recovery(.None, 2, 2, 73000, [[], [1], [6], [7], [9], [10], [6, 7], [7, 7], [7, 8]])
 }
 
-@timeout(ms: 90000)
+@timeout(ms: 180000)
 test "all small orders of lost connections, restarts, news and a function call, with a service that starts empty and is told items" {
-    check_recovery(.Some(.Items), 2, 1, 15000, [[], [1], [6], [7], [9], [10], [6, 7], [7, 7], [7, 8]])
+    check_recovery(.Some(.Items), 2, 2, 80000, [[], [1], [6], [7], [9], [10], [6, 7], [7, 7], [7, 8]])
 }
 
-@timeout(ms: 90000)
+@timeout(ms: 180000)
 test "all small orders of lost connections, restarts, news and a function call, with a service that starts empty and is told one text" {
-    check_recovery(.Some(.Text), 2, 1, 15000, [[], [1], [6], [7], [9], [10], [6, 7], [7, 7], [7, 8]])
+    check_recovery(.Some(.Text), 2, 2, 80000, [[], [1], [6], [7], [9], [10], [6, 7], [7, 7], [7, 8]])
 }

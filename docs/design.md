@@ -923,7 +923,9 @@ The program can also crash once, at every one of these steps, when nothing is le
 | --- | --- | --- |
 | More goes wrong | 3 | 1 |
 | A slower store | 2 | 2 |
-| The service starts empty, for each form | 2 | 1 |
+| The service starts empty, for each form | 2 | 2 |
+
+With a bound of 1, only an answer, a failed save or a crash can come while a request waits. So only the bounds of 2 explore a connection that is lost during a save, such as the one of `live_ready`.
 
 If the session is still open once nothing is left to do, the app stops it. Each run ends with another session opened and closed. The harness checks that:
 
@@ -946,7 +948,7 @@ They leave this out:
 
 - More than these bounds, and a second crash or a second failed save in one run, apart from the one after a crash.
 - A crash before the handle is saved, a handle that changes, one that an empty service gives, and a session with neither a handle nor `history`. Cases cover these.
-- A history that needs more than one page. Cases cover this, with a loss and a crash between pages. An empty service with a slower store, or with three extra things in a run, is not explored.
+- A history that needs more than one page. Cases cover this, with a loss and a crash between pages. An empty service with three extra things in a run is not explored.
 - A policy, its limits and the clock, news that needs more than one page, `Interrupt`, `AskReply`, refusals and damaged messages. Cases cover these.
 - Sound and playback, so also what was heard of a reply that was cut off. Cases cover this.
 - More than one call, a function that fails, and a second piece of news.
