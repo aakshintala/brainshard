@@ -167,6 +167,23 @@ async function damaged() {
     if (tried < 1000) throw new Error(`only ${tried} damaged replies were tried`);
 }
 
+/** An app can keep a conversation that is over. Its instance, at least 192 KiB, must not stay with it. */
+async function freed() {
+    const { instantiate } = WebAssembly;
+    let instance;
+    WebAssembly.instantiate = async (...given) => {
+        const made = await instantiate(...given);
+        instance = new WeakRef(made.exports.memory);
+        return made;
+    };
+    let kept;
+    try { kept = await real.Conversation.open(1, "m"); } finally { WebAssembly.instantiate = instantiate; }
+    same([kept.step('{"kind":"open"}'), kept.free()], [1, 1], "step and free");
+    for (let i = 0; i < 10 && instance.deref(); i++) await gc({ type: "major", execution: "async" });
+    same(Boolean(instance.deref()), false, "the memory is still held");
+    same([kept.free(), kept.step('{"kind":"open"}'), kept.output()], [3, 3, ""], "calls after free");
+}
+
 /** The sample page, used as a person would. */
 async function sample() {
     const frame = document.createElement("iframe");
@@ -191,6 +208,7 @@ const tests = {
     "faults.txt, with a library that has a fault": () => boundary(faulty, "faults.txt"),
     "the page's functions": functions,
     "damaged replies": damaged,
+    "a freed conversation that is kept": freed,
     "the sample page": sample,
 };
 const lines = [];

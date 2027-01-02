@@ -82,11 +82,16 @@ export class Conversation {
         return text;
     }
 
+    /** Also lets the instance and its memory go, even if the app keeps this object. */
     free() {
-        if (this.#exports) return this.#take(() => this.#exports.brainshard_free(this.#handle));
-        const held = this.#handle !== 0n;
-        this.#handle = 0n;
-        return held ? Status.OK : Status.NO_CONVERSATION;
+        if (this.#handle === 0n) return Status.NO_CONVERSATION;
+        // After a fault the instance is gone already.
+        const status = this.#exports ? this.#take(() => this.#exports.brainshard_free(this.#handle)) : Status.OK;
+        if (status === Status.OK) {
+            this.#exports = undefined;
+            this.#handle = 0n;
+        }
+        return status;
     }
 
     /** In WebAssembly a fault ends the instance and arrives as an exception. Here it is a status, as in C. */

@@ -95,7 +95,7 @@ def main():
         threading.Thread(target=server.serve_forever, daemon=True).start()
         with open(tmp / "chrome.log", "w+") as log:
             process = subprocess.Popen(
-                [browser, "--headless", "--disable-gpu", "--no-first-run", "--disable-background-networking",
+                [browser, "--headless", "--disable-gpu", "--no-first-run", "--disable-background-networking", "--js-flags=--expose-gc",
                  "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1", f"--user-data-dir={tmp / 'profile'}",
                  *os.environ.get("CHROME_FLAGS", "").split(), f"http://127.0.0.1:{server.server_port}/tests/page.html"],
                 stdout=log, stderr=log)
