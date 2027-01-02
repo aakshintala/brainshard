@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>A shopping list with an agent</title>
+<style>
+    body { font: 1rem/1.5 system-ui, sans-serif; max-width: 40rem; margin: 2rem auto; padding: 0 1rem; }
+    #talk p { white-space: pre-wrap; }
+    #talk .person { font-weight: bold; }
+    #talk .error { color: #a00; }
+    form { display: flex; gap: .5rem; }
+    input { flex: 1; font: inherit; }
+</style>
+<h1>Shopping list</h1>
+<ul id="list"><li>bread</li></ul>
+<p id="which"></p>
+<div id="talk" aria-live="polite"></div>
+<form>
+    <input id="message" aria-label="Message" placeholder="add oat milk" autocomplete="off" required>
+    <button>Send</button>
+</form>
+<script type="module" src="page.js"></script>
+</html>

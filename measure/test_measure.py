@@ -16,16 +16,17 @@ class MeasurementCommand(unittest.TestCase):
         )
         rows = result.stdout.splitlines()
         self.assertEqual(rows[0], "Measurement                              Result")
-        self.assertEqual(len(rows), 8)
-        for row, name, unit in zip(rows[1:7], [
+        self.assertEqual(len(rows), 11)
+        for row, name, unit in zip(rows[1:10], [
             "Request total (host + core)", "Request longest core step",
             "Restore 30,000 entries (host + core)", "Retained allocations beyond log",
-            "Whole native library", "Cold test build, excluding test run",
-        ], ["ms", "ms", "ms", "MiB", "KiB", "ms"]):
+            "Whole native library", "Page library", "Page library, with Brotli",
+            "Memory a page instance starts with", "Cold test build, excluding test run",
+        ], ["ms", "ms", "ms", "MiB", "KiB", "KiB", "KiB", "KiB", "ms"]):
             found = re.fullmatch(re.escape(name) + r"\s+([\d.]+) " + unit, row)
             self.assertIsNotNone(found, row)
             self.assertGreater(float(found.group(1)), 0)
-        self.assertRegex(rows[7], r"^Core test / product lines\s+[1-9]\d* / [1-9]\d*$")
+        self.assertRegex(rows[10], r"^Core test / product lines\s+[1-9]\d* / [1-9]\d*$")
 
 
 if __name__ == "__main__":
