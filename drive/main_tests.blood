@@ -12,7 +12,7 @@ test "a turn from a file and from standard input, saved as a case that the harne
     // A committed case with a failure that the turn meets after its reply, and with `$$` in its texts.
     let session = Session.new()
     let last = Done {}
-    for step in ["open", "start Be brief.", "fail 5", "say pay $$amount, $${x} and $$$$", "reply Hi", "save a $$amount, and a failure after the reply"] {
+    for step in ["open", "start Be brief.", "fail 5", "say pay $$amount, $${x} and $$$$", "reply Hi", "say Again", "reply Hi", "save a $$amount, and a failure after the reply"] {
         last = session.step(step)
     }
     assert committed.contains(last.row ?? "no row was made")

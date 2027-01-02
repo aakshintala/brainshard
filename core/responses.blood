@@ -20,15 +20,41 @@ priv fn begin_request(model: Model) -> std.json.Writer {
 
 priv fn write_entry(mut w: std.json.Writer, entry: Entry, model: Model) fails { std.json.Bad } {
     match entry {
-        .Instructions { text, .. } => {
+        .Instructions { text, functions, .. } => {
             w.field_str("instructions", text)
+            if !functions.is_empty() { write_tools(mut w, functions)? }
             w.key("input")
             w.begin_array()
         }
         .Message { text, .. } => write_text(mut w, "user", text),
         .Reply { model: from, output, .. } => write_reply(mut w, output, from == model.name)?,
-        .Format { .. } | .ModelCall { .. } | .TurnEnded { .. } => {}
+        .FunctionResult { call_id, output, .. } => {
+            w.begin_object()
+            w.field_str("type", "function_call_output")
+            w.field_str("call_id", call_id)
+            w.field_str("output", output)
+            w.end_object()
+        }
+        .Format { .. } | .ModelCall { .. } | .FunctionRun { .. } | .TurnEnded { .. } => {}
     }
+}
+
+priv fn write_tools(mut w: std.json.Writer, functions: Vec<Function>) fails { std.json.Bad } {
+    w.key("tools")
+    w.begin_array()
+    for function in functions {
+        w.begin_object()
+        w.field_str("type", "function")
+        w.field_str("name", function.name)
+        w.field_str("description", function.description)
+        w.key("parameters")
+        w.raw(function.schema)?
+        // In its strict mode the service refuses schemas that the core takes, such as one with a property
+        // that is not required. The core checks the arguments itself.
+        w.field_bool("strict", false)
+        w.end_object()
+    }
+    w.end_array()
 }
 
 priv fn end_request(move w: std.json.Writer) -> str {
@@ -45,8 +71,9 @@ priv fn write_text(mut w: std.json.Writer, role: str, text: str) {
 }
 
 /// A reply goes back unchanged to the model that gave it. Another model must not see the private
-/// reasoning, and the service refuses reasoning that came without its encrypted text. The other
-/// items can't be sent without it as they are, so then only what the model said goes back.
+/// reasoning, and the service refuses reasoning that came without its encrypted text. Then
+/// what the model said goes back as plain text, without the reasoning. A function call is not private, and
+/// always goes back unchanged.
 priv fn write_reply(mut w: std.json.Writer, output: str, same_model: bool) fails { std.json.Bad } {
     let bytes = std.bytes.of_str(output)
     let unchanged = same_model
@@ -56,7 +83,7 @@ priv fn write_reply(mut w: std.json.Writer, output: str, same_model: bool) fails
     }
     let again = std.json.Cursor.new(bytes)
     while again.next_elem()? is .Some(item) {
-        if unchanged {
+        if unchanged || is_call(item)? {
             w.raw(std.text.from_utf8_lossy(item.raw()?))?
         } else if !is_reasoning(item)? {
             write_text(mut w, "assistant", said(item)?)
@@ -66,6 +93,30 @@ priv fn write_reply(mut w: std.json.Writer, output: str, same_model: bool) fails
 
 priv fn is_reasoning(item: std.json.Cursor) -> bool fails { std.json.Bad } {
     item.field("type")?.as_str()? == "reasoning"
+}
+
+priv fn is_call(item: std.json.Cursor) -> bool fails { std.json.Bad } {
+    item.field("type")?.as_str()? == "function_call"
+}
+
+/// The function calls in the output of a reply that `output_problem` has passed, in order.
+priv fn calls_of(output: str) -> Vec<Call> {
+    try { find_calls(std.bytes.of_str(output))? } catch { _ => [] }
+}
+
+priv fn find_calls(output: [u8]) -> Vec<Call> fails { std.json.Bad } {
+    let calls: Vec<Call> = []
+    let items = std.json.Cursor.new(output)
+    while items.next_elem()? is .Some(item) {
+        if !is_call(item)? { continue }
+        calls.push(Call {
+            call_id: item.field("call_id")?.as_str()?,
+            name: item.field("name")?.as_str()?,
+            arguments: item.field("arguments")?.as_str()?,
+            stage: .New,
+        })
+    }
+    calls
 }
 
 /// The text of a message, or of a refusal.
@@ -96,6 +147,7 @@ priv fn output_problem(output: str) -> Option<str> {
 
 priv fn find_problem(output: [u8]) -> Option<str> fails { std.json.Bad } {
     let messages = 0u64
+    let calls = Set<str>.new()
     let items = std.json.Cursor.new(output)
     while items.next_elem()? is .Some(item) {
         let kind = item.field("type")?.as_str()?
@@ -111,11 +163,18 @@ priv fn find_problem(output: [u8]) -> Option<str> fails { std.json.Bad } {
             messages = messages + 1
         } else if kind == "reasoning" {
             item.opt_str("encrypted_content")?
+        } else if kind == "function_call" {
+            item.field("name")?.as_str()?
+            item.field("arguments")?.as_str()?
+            // A result names its call by this id alone.
+            let call_id = item.field("call_id")?.as_str()?
+            if call_id.is_empty() { return .Some("the reply holds a function call without an id") }
+            if !calls.insert(call_id) { return .Some("the reply holds two function calls with one id") }
         } else {
             return .Some("the reply holds an item that was not asked for: ${excerpt(kind)}")
         }
     }
-    if messages == 0 { return .Some("the reply holds no message") }
+    if messages == 0 && calls.len() == 0 { return .Some("the reply holds no message and no function call") }
     .None
 }
 

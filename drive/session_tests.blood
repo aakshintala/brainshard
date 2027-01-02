@@ -41,6 +41,7 @@ fn cases() -> Vec<Case> {
                 "event: .TurnEnded { turn: 3, how: .Unknown, why: \"the log was opened again before the reply was saved\" }",
             ],
         },
+        Case { name: "the end of the turn could not be saved", steps: ["open", "start Be brief.", "fail 5", "say Hello", "reply Hi", "save x"], out: ["> save x"], problem: "the end of the last turn is not in the log; run another turn first" },
         Case { name: "an unknown step", steps: ["nonsense"], out: ["> nonsense"], problem: "unknown step `nonsense`; the steps are open, start, say, reply, cut, error, drop, hold, answer, fail, kill, log and save" },
         Case { name: "nothing to say", steps: ["say"], out: ["> say"], problem: "`say` needs something after it" },
         Case { name: "a status that is not an error", steps: ["error 200 fine"], out: ["> error 200 fine"], problem: "write `error STATUS MESSAGE`, with a status from 300 to 599" },

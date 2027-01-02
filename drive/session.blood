@@ -232,6 +232,8 @@ fn Session.answer(mut s: Session, mut done: Done) -> bool {
             s.tell_core(.Lines { id, lines }, mut done)
         }
         .Send { .. } => s.reply(id, mut done),
+        // No step declares a function, so the core has none to run.
+        .Run { .. } => s.tell_core(.Failed { id, why: "no function can run here" }, mut done),
     }
     true
 }
@@ -260,6 +262,9 @@ fn Session.save(s: Session, name: str, mut done: Done) {
         done.problem = "a `fail` has not happened yet"
     } else if s.asked.is_some() || s.turn != 0 {
         done.problem = "a case must end with every request answered and every turn over"
+    } else if open_turn(s.store) != 0 {
+        // The harness has a new core open each case's log, which must find nothing to finish.
+        done.problem = "the end of the last turn is not in the log; run another turn first"
     } else {
         done.row = .Some(
             "        Case {\n            name: ${quoted(name)},\n${field("steps", s.steps)}${field("replies", s.used)}${field("events", s.events)}${field("log", quoted_all(s.store))}        },\n",
@@ -316,6 +321,7 @@ fn shown_request(request: brainshard.Request) -> str {
             "fetch entries$list"
         }
         .Send { path, body } => "send to $path: $body",
+        .Run { name, arguments } => "run $name: $arguments",
     }
 }
 
@@ -331,6 +337,7 @@ fn shown_event(event: brainshard.Event) -> str {
                     .Instructions => ".Instructions",
                     .Message => ".Message",
                     .Reply => ".Reply",
+                    .FunctionResult => ".FunctionResult",
                 }
                 list.push("Item { entry: ${item.entry}, kind: $kind, bytes: ${item.bytes} }")
             }
