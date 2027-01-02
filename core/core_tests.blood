@@ -7,22 +7,38 @@ enum Step {
     Give { input: Input },
     /// The next request fails.
     FailNext,
+    /// The request after the next `n` fails.
+    FailAfter { n: u64 },
+    /// The store leaves out the last line of the next fetch.
+    LoseLine,
     /// Requests wait for their answer until `Answer`.
     Hold,
     Answer,
 }
 
+/// What the service does with a request.
+struct Reply {
+    /// 0 when the connection fails before anything comes back.
+    status: u64 = 200,
+    body: str = "",
+    /// The connection breaks after the body, where it would otherwise end.
+    breaks: bool = false,
+}
+
 struct Case {
     name: str,
+    model: Model = Model { name: "m" },
     /// What the log holds before the case begins.
     before: Vec<str> = [],
     steps: Vec<Step>,
+    /// One for each request to the model.
+    replies: Vec<Reply> = [],
+    /// Every request body, in order. None means that the case is not about them.
+    sent: Option<Vec<str>> = .None,
     /// Every event, in order.
     events: Vec<Event>,
     /// The whole log at the end.
     log: Vec<str>,
-    /// What the log then holds for the model.
-    items: Vec<Item> = [],
 }
 
 const FORMAT: str = r#"{"kind":"format","id":1,"version":1}"#
@@ -30,56 +46,356 @@ const BRIEF: str = r#"{"kind":"instructions","id":2,"text":"Be brief."}"#
 const HELLO: str = r#"{"kind":"message","id":3,"text":"Hello"}"#
 const BRIEF_ITEM: Item = Item { entry: 2, kind: .Instructions, bytes: 49 }
 const HELLO_ITEM: Item = Item { entry: 3, kind: .Message, bytes: 40 }
+const CALL: str = r#"{"kind":"model_call","id":4,"turn":3,"model":"m"}"#
+/// The reply that `hi()` streams. `ANSWER_ITEM` has the size of its entry.
+const ANSWER: str = r#"{"kind":"reply","id":5,"call":4,"model":"m","output":[{"type":"message","id":"msg_1","role":"assistant","content":[{"type":"output_text","text":"Hi"}]}]}"#
+const ANSWER_ITEM: Item = Item { entry: 5, kind: .Reply, bytes: 151 }
+const DONE: str = r#"{"kind":"turn_ended","id":6,"turn":3,"how":"done"}"#
 
 fn open() -> Step { .Give { input: .Open } }
 fn start() -> Step { .Give { input: .Start { instructions: "Be brief." } } }
 fn say(text: str) -> Step { .Give { input: .Message { text: text.clone() } } }
 
+/// A reply as the service streams it.
+fn hi() -> Reply {
+    Reply {
+        body: r#"event: response.created
+data: {"type":"response.created","response":{"output":[]}}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","delta":"Hi"}
+
+event: response.completed
+data: {"type":"response.completed","response":{"output":[{"type":"message","id":"msg_1","role":"assistant","content":[{"type":"output_text","text":"Hi"}]}]}}
+
+"#,
+    }
+}
+
+/// The lines of a turn that begins at entry `n` and is answered by `hi()`.
+fn turn_lines(n: u64, text: str) -> Vec<str> {
+    [
+        "{\"kind\":\"message\",\"id\":$n,\"text\":\"$text\"}",
+        "{\"kind\":\"model_call\",\"id\":${n + 1},\"turn\":$n,\"model\":\"m\"}",
+        "{\"kind\":\"reply\",\"id\":${n + 2},\"call\":${n + 1},\"model\":\"m\",\"output\":[{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Hi\"}]}]}",
+        "{\"kind\":\"turn_ended\",\"id\":${n + 3},\"turn\":$n,\"how\":\"done\"}",
+    ]
+}
+
+/// What the core says during that turn.
+fn turn_events(n: u64) -> Vec<Event> {
+    [.MessageSaved { entry: n }, .Text { text: "Hi" }, .TurnEnded { turn: n, how: .Done, why: "" }]
+}
+
+fn join<T>(move first: Vec<T>, move second: Vec<T>) -> Vec<T> {
+    first.append_move(second)
+    first
+}
+
+/// What a log holds for the model. A reply counts once its turn has ended as done.
+fn items_of(log: Vec<str>) -> Vec<Item> {
+    let items: Vec<Item> = []
+    for i in 0..log.len() {
+        let kind: ItemKind = if log[i].starts_with(r#"{"kind":"instructions""#) {
+            .Instructions
+        } else if log[i].starts_with(r#"{"kind":"message""#) {
+            .Message
+        } else if log[i].starts_with(r#"{"kind":"reply""#) && i + 1 < log.len() && log[i + 1].ends_with(r#""how":"done"}"#) {
+            .Reply
+        } else {
+            continue
+        }
+        items.push(Item { entry: i + 1, kind, bytes: log[i].len() })
+    }
+    items
+}
+
+/// A saved conversation whose one turn goes wrong, and then a turn that goes well.
+/// `log` is what the first turn adds after its message.
+fn goes_wrong(name: str, steps: Vec<Step>, replies: Vec<Reply>, events: Vec<Event>, log: Vec<str>) -> Case {
+    let all: Vec<str> = join([FORMAT.clone(), BRIEF.clone(), HELLO.clone()], log.clone())
+    let next = all.len() + 1
+    Case {
+        name: name.clone(),
+        before: [FORMAT, BRIEF],
+        steps: join(join([open()], steps.clone()), [say("Hello"), say("Again")]),
+        replies: join(replies.clone(), [hi()]),
+        events: join(
+            join([.Opened { items: [BRIEF_ITEM] }, .MessageSaved { entry: 3 }], events.clone()), turn_events(next),
+        ),
+        log: join(move all, turn_lines(next, "Again")),
+    }
+}
+
+/// A reply that can't be used. `text` is what the model said before that.
+struct BadReply { name: str, reply: Reply, text: str = "", how: Ending = .Failed, why: str }
+
+const DELTA: str = r#"data: {"type":"response.output_text.delta","delta":"Hal"}
+
+"#
+
+fn bad_replies() -> Vec<BadReply> {
+    [
+        BadReply {
+            name: "a wrong key",
+            reply: Reply { status: 401, body: r#"{"error":{"message":"Incorrect \"key\"","code":"invalid_api_key"}}"# },
+            why: r#"the service answered 401: Incorrect "key""#,
+        },
+        BadReply {
+            name: "an error that is not JSON, from something in between",
+            reply: Reply { status: 502, body: "<h1>Bad gateway</h1>", breaks: true },
+            why: "the service answered 502: <h1>Bad gateway</h1>",
+        },
+        BadReply {
+            name: "an error in the stream",
+            reply: Reply { body: "${DELTA}data: {\"type\":\"error\",\"code\":\"x\",\"message\":\"Overloaded\"}\n\n" },
+            text: "Hal",
+            why: "the service failed: Overloaded",
+        },
+        BadReply {
+            name: "an error inside an error",
+            reply: Reply { body: "data: {\"type\":\"error\",\"error\":{\"message\":\"Slow down\"}}\n\n" },
+            why: "the service failed: Slow down",
+        },
+        BadReply {
+            name: "a response that failed",
+            reply: Reply { body: "data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"message\":\"Oops\"}}}\n\n" },
+            why: "the service failed: Oops",
+        },
+        BadReply {
+            name: "a response that stopped early",
+            reply: Reply {
+                body: "${DELTA}data: {\"type\":\"response.incomplete\",\"response\":{\"incomplete_details\":{\"reason\":\"max_output_tokens\"}}}\n\n",
+            },
+            text: "Hal",
+            why: "the service stopped early: max_output_tokens",
+        },
+        BadReply {
+            name: "a message that is not JSON",
+            reply: Reply { body: "${DELTA}data: {\"type\":\n\n" },
+            text: "Hal",
+            why: "the service sent what can't be read: expected a JSON value at byte 10 of  {\"type\": ",
+        },
+        BadReply {
+            name: "a message without a type",
+            reply: Reply { body: "data: {}\n\n" },
+            why: "the service sent what can't be read: expected field at byte 2 of  {} ",
+        },
+        BadReply {
+            name: "a message nested too deep",
+            reply: Reply { body: "data: {\"type\":\"x\",\"a\":${"[".repeat(100000)}\n\n" },
+            why: "the service sent what can't be read: expected at most 128 levels of nesting at byte 144 of  {\"type\":\"x\",\"a\":${"[".repeat(483)}",
+        },
+        BadReply {
+            name: "a completed response without its output",
+            reply: Reply { body: "data: {\"type\":\"response.completed\",\"response\":{}}\n\n" },
+            why: "the service sent what can't be read: expected field at byte 42 of  {\"type\":\"response.completed\",\"response\":{}} ",
+        },
+        BadReply {
+            name: "a completed response that says nothing",
+            reply: Reply { body: "data: {\"type\":\"response.completed\",\"response\":{\"output\":[]}}\n\n" },
+            why: "the reply holds no message",
+        },
+        BadReply {
+            name: "a completed response whose text is missing",
+            reply: Reply {
+                body: "data: {\"type\":\"response.completed\",\"response\":{\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\"}]}]}}\n\n",
+            },
+            why: "the reply's output can't be read: expected field at byte 21 of it",
+        },
+        BadReply {
+            name: "a completed response with a kind of content nobody knows",
+            reply: Reply {
+                body: "data: {\"type\":\"response.completed\",\"response\":{\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"dream\",\"text\":\"Hi\"}]}]}}\n\n",
+            },
+            why: "the reply holds content that was not asked for: dream",
+        },
+        BadReply {
+            name: "a function call, though no function was offered",
+            reply: Reply {
+                body: "data: {\"type\":\"response.completed\",\"response\":{\"output\":[{\"type\":\"function_call\"}]}}\n\n",
+            },
+            why: "the reply holds an item that was not asked for: function_call",
+        },
+        BadReply {
+            name: "a stream that ends too soon",
+            reply: Reply { body: DELTA },
+            text: "Hal",
+            how: .Unknown,
+            why: "the reply was cut off",
+        },
+        BadReply {
+            name: "a connection lost in the last message",
+            reply: Reply { body: "data: {\"type\":\"response.completed\",\"response\":{\"output\":[", breaks: true },
+            how: .Unknown,
+            why: "connection lost",
+        },
+        BadReply {
+            name: "no connection",
+            reply: Reply { status: 0 },
+            how: .Unknown,
+            why: "connection lost",
+        },
+    ]
+}
+
+fn bad_reply_case(bad: BadReply) -> Case {
+    let events: Vec<Event> = []
+    if !bad.text.is_empty() { events.push(.Text { text: bad.text.clone() }) }
+    events.push(.TurnEnded { turn: 3, how: bad.how, why: bad.why.clone() })
+    let how = if bad.how == .Failed { "failed" } else { "unknown" }
+    let ended = "{\"kind\":\"turn_ended\",\"id\":5,\"turn\":3,\"how\":\"$how\",\"why\":${std.json.encode(bad.why)}}"
+    goes_wrong(bad.name, [], [bad.reply.clone()], events, [CALL.clone(), ended])
+}
+
+/// A turn that one failed request spoils.
+fn failure_cases() -> Vec<Case> {
+    let unended = goes_wrong(
+        "the end of the turn can't be saved, so the model is not sent the reply again", [.FailAfter { n: 5 }], [hi()],
+        [.Text { text: "Hi" }, .TurnEnded { turn: 3, how: .Failed, why: "disk full" }], [CALL.clone(), ANSWER.clone()],
+    )
+    unended.sent = .Some([
+        r#"{"model":"m","stream":true,"store":false,"instructions":"Be brief.","input":[{"role":"user","content":"Hello"}]}"#.clone(),
+        r#"{"model":"m","stream":true,"store":false,"instructions":"Be brief.","input":[{"role":"user","content":"Hello"},{"role":"user","content":"Again"}]}"#.clone(),
+    ])
+    let full: Event = .TurnEnded { turn: 3, how: .Failed, why: "disk full" }
+    let failed = r#"{"kind":"turn_ended","id":4,"turn":3,"how":"failed","why":"disk full"}"#
+    let short = "the store returned 1 of 2 entries"
+    [
+        goes_wrong("the history can't be fetched", [.FailAfter { n: 1 }], [], [full.clone()], [failed.clone()]),
+        goes_wrong(
+            "the store loses an entry", [.LoseLine], [], [.TurnEnded { turn: 3, how: .Failed, why: short.clone() }],
+            ["{\"kind\":\"turn_ended\",\"id\":4,\"turn\":3,\"how\":\"failed\",\"why\":\"$short\"}"],
+        ),
+        goes_wrong("the model call can't be saved, so it is not sent", [.FailAfter { n: 2 }], [], [full.clone()], []),
+        goes_wrong(
+            "the reply can't be saved", [.FailAfter { n: 4 }], [hi()],
+            [.Text { text: "Hi" }, full.clone()], [CALL.clone()],
+        ),
+        unended,
+    ]
+}
+
 fn cases() -> Vec<Case> {
+    let all = plain_cases()
+    all.append_move(failure_cases())
+    for bad in bad_replies() { all.push(bad_reply_case(bad)) }
+    all
+}
+
+fn plain_cases() -> Vec<Case> {
+    let long = "x".repeat(40000)
+    let lengthy: Vec<str> = [
+        FORMAT, BRIEF,
+        "{\"kind\":\"message\",\"id\":3,\"text\":\"$long\"}",
+        "{\"kind\":\"message\",\"id\":4,\"text\":\"$long$long\"}",
+        "{\"kind\":\"message\",\"id\":5,\"text\":\"$long\"}",
+    ]
+    let reasoned: Vec<str> = [
+        FORMAT, BRIEF, HELLO, CALL,
+        r#"{"kind":"reply","id":5,"call":4,"model":"m","output":[{"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":"abc"},{"type":"message","id":"msg_1","content":[{"type":"output_text","text":"One"}]}]}"#,
+        DONE,
+        r#"{"kind":"message","id":7,"text":"More"}"#,
+        r#"{"kind":"model_call","id":8,"turn":7,"model":"other"}"#,
+        r#"{"kind":"reply","id":9,"call":8,"model":"other","output":[{"type":"reasoning","id":"rs_2","summary":[],"encrypted_content":"def"},{"type":"message","id":"msg_2","content":[{"type":"output_text","text":"Two"}]}]}"#,
+        r#"{"kind":"turn_ended","id":10,"turn":7,"how":"done"}"#,
+        r#"{"kind":"message","id":11,"text":"More"}"#,
+        r#"{"kind":"model_call","id":12,"turn":11,"model":"m"}"#,
+        r#"{"kind":"reply","id":13,"call":12,"model":"m","output":[{"type":"reasoning","id":"rs_3","summary":[]},{"type":"message","id":"msg_3","content":[{"type":"output_text","text":"Thr"},{"type":"output_text","text":"ee"}]}]}"#,
+        r#"{"kind":"turn_ended","id":14,"turn":11,"how":"done"}"#,
+    ]
     [
         Case {
-            name: "a new conversation, and two messages",
+            name: "a new conversation, and two turns",
             steps: [open(), start(), say("Hello"), say("A \"quote\",\na line and ü")],
+            replies: [
+                hi(),
+                // Comments, other line ends, data in pieces, messages nobody knows, and a refusal.
+                Reply {
+                    status: 201,
+                    body: ": hello\r\n\r\nid: 1\rdata:{\"type\":\"response.output_text.delta\",\rdata: \"delta\":\"Ü\\n\"}\r\rdata: {\"type\":\"dream\"}\r\n\r\ndata: {\"type\":\"response.refusal.delta\",\"delta\":\"No\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"output\":[\r\ndata: {\"type\":\"message\",\"content\":[{\"type\":\"refusal\",\"refusal\":\"Ü\\nNo\"}]}]}}\r\n\r\ndata: [DONE]\r\n\r\n",
+                },
+            ],
+            sent: .Some([
+                r#"{"model":"m","stream":true,"store":false,"instructions":"Be brief.","input":[{"role":"user","content":"Hello"}]}"#,
+                r#"{"model":"m","stream":true,"store":false,"instructions":"Be brief.","input":[{"role":"user","content":"Hello"},{"type":"message","id":"msg_1","role":"assistant","content":[{"type":"output_text","text":"Hi"}]},{"role":"user","content":"A \"quote\",\na line and ü"}]}"#,
+            ]),
             events: [
                 .NeedsInstructions,
                 .Opened { items: [BRIEF_ITEM] },
                 .MessageSaved { entry: 3 },
-                .MessageSaved { entry: 4 },
+                .Text { text: "Hi" },
+                .TurnEnded { turn: 3, how: .Done, why: "" },
+                .MessageSaved { entry: 7 },
+                .Text { text: "Ü\n" },
+                .Text { text: "No" },
+                .TurnEnded { turn: 7, how: .Done, why: "" },
             ],
-            log: [FORMAT, BRIEF, HELLO, r#"{"kind":"message","id":4,"text":"A \"quote\",\na line and ü"}"#],
-            items: [BRIEF_ITEM, HELLO_ITEM, Item { entry: 4, kind: .Message, bytes: 62 }],
+            log: [
+                FORMAT, BRIEF, HELLO, CALL, ANSWER, DONE,
+                r#"{"kind":"message","id":7,"text":"A \"quote\",\na line and ü"}"#,
+                r#"{"kind":"model_call","id":8,"turn":7,"model":"m"}"#,
+                r#"{"kind":"reply","id":9,"call":8,"model":"m","output":[  {"type":"message","content":[{"type":"refusal","refusal":"Ü\nNo"}]}]}"#,
+                r#"{"kind":"turn_ended","id":10,"turn":7,"how":"done"}"#,
+            ],
+        },
+        Case {
+            name: "private reasoning goes back to the model that made it, and to no other",
+            model: Model { name: "m", reasons: true },
+            before: reasoned.clone(),
+            steps: [open(), say("Again")],
+            replies: [hi()],
+            sent: .Some([
+                r#"{"model":"m","stream":true,"store":false,"include":["reasoning.encrypted_content"],"instructions":"Be brief.","input":[{"role":"user","content":"Hello"},{"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":"abc"},{"type":"message","id":"msg_1","content":[{"type":"output_text","text":"One"}]},{"role":"user","content":"More"},{"role":"assistant","content":"Two"},{"role":"user","content":"More"},{"role":"assistant","content":"Three"},{"role":"user","content":"Again"}]}"#,
+            ]),
+            events: join([.Opened { items: items_of(reasoned) }], turn_events(15)),
+            log: join(reasoned.clone(), turn_lines(15, "Again")),
+        },
+        Case {
+            name: "a history too long for one page",
+            before: lengthy.clone(),
+            steps: [open(), say("Again")],
+            replies: [hi()],
+            sent: .Some([
+                "{\"model\":\"m\",\"stream\":true,\"store\":false,\"instructions\":\"Be brief.\",\"input\":[{\"role\":\"user\",\"content\":\"$long\"},{\"role\":\"user\",\"content\":\"$long$long\"},{\"role\":\"user\",\"content\":\"$long\"},{\"role\":\"user\",\"content\":\"Again\"}]}",
+            ]),
+            events: join([.Opened { items: items_of(lengthy) }], turn_events(6)),
+            log: join(lengthy.clone(), turn_lines(6, "Again")),
         },
         Case {
             name: "a saved conversation carries on with the instructions in its log",
             before: [FORMAT, BRIEF],
             steps: [open(), start(), open(), say("Hello")],
+            replies: [hi()],
             events: [
                 .Opened { items: [BRIEF_ITEM] },
                 .Refused { why: .AlreadyOpen },
                 .Refused { why: .AlreadyOpen },
                 .MessageSaved { entry: 3 },
+                .Text { text: "Hi" },
+                .TurnEnded { turn: 3, how: .Done, why: "" },
             ],
-            log: [FORMAT, BRIEF, HELLO],
-            items: [BRIEF_ITEM, HELLO_ITEM],
+            log: [FORMAT, BRIEF, HELLO, CALL, ANSWER, DONE],
         },
         Case {
             name: "a message whose save fails is not in the log, and can be given again",
             steps: [open(), start(), .FailNext, say("Lost"), say("Hello")],
+            replies: [hi()],
             events: [
                 .NeedsInstructions,
                 .Opened { items: [BRIEF_ITEM] },
                 .MessageFailed { why: "disk full" },
                 .MessageSaved { entry: 3 },
+                .Text { text: "Hi" },
+                .TurnEnded { turn: 3, how: .Done, why: "" },
             ],
-            log: [FORMAT, BRIEF, HELLO],
-            items: [BRIEF_ITEM, HELLO_ITEM],
+            log: [FORMAT, BRIEF, HELLO, CALL, ANSWER, DONE],
         },
         Case {
             name: "the format line can't be saved",
             steps: [open(), .FailNext, start(), start()],
             events: [.NeedsInstructions, .StartFailed { why: "disk full" }, .Opened { items: [BRIEF_ITEM] }],
             log: [FORMAT, BRIEF],
-            items: [BRIEF_ITEM],
         },
         Case {
             name: "the instructions can't be saved",
@@ -87,7 +403,6 @@ fn cases() -> Vec<Case> {
             steps: [open(), .FailNext, start(), start()],
             events: [.NeedsInstructions, .StartFailed { why: "disk full" }, .Opened { items: [BRIEF_ITEM] }],
             log: [FORMAT, BRIEF],
-            items: [BRIEF_ITEM],
         },
         Case {
             name: "the log can't be read at first",
@@ -99,7 +414,6 @@ fn cases() -> Vec<Case> {
                 .Opened { items: [BRIEF_ITEM, HELLO_ITEM] },
             ],
             log: [FORMAT, BRIEF, HELLO],
-            items: [BRIEF_ITEM, HELLO_ITEM],
         },
         Case {
             name: "input that comes too soon is refused and changes nothing",
@@ -107,6 +421,7 @@ fn cases() -> Vec<Case> {
                 say("No core"), start(), open(), say("No instructions"), start(),
                 .Hold, say("Hello"), say("Busy"), open(), .Answer,
             ],
+            replies: [hi()],
             events: [
                 .Refused { why: .NotOpen },
                 .Refused { why: .NotOpen },
@@ -116,9 +431,10 @@ fn cases() -> Vec<Case> {
                 .Refused { why: .Busy },
                 .Refused { why: .Busy },
                 .MessageSaved { entry: 3 },
+                .Text { text: "Hi" },
+                .TurnEnded { turn: 3, how: .Done, why: "" },
             ],
-            log: [FORMAT, BRIEF, HELLO],
-            items: [BRIEF_ITEM, HELLO_ITEM],
+            log: [FORMAT, BRIEF, HELLO, CALL, ANSWER, DONE],
         },
     ]
 }
@@ -135,27 +451,45 @@ fn damaged() -> Vec<Damaged> {
         Damaged { name: "no instructions", log: [FORMAT, r#"{"kind":"message","id":2,"text":"Hello"}"#], entry: 2 },
         Damaged { name: "an entry twice", log: [FORMAT, BRIEF, HELLO, HELLO], entry: 4 },
         Damaged { name: "a kind nobody knows", log: [FORMAT, BRIEF, r#"{"kind":"dream","id":3}"#], entry: 3 },
+        Damaged { name: "a model call outside a turn", log: [FORMAT, BRIEF, r#"{"kind":"model_call","id":3,"turn":2,"model":"m"}"#], entry: 3 },
+        Damaged { name: "a reply nobody asked for", log: [FORMAT, BRIEF, HELLO, r#"{"kind":"reply","id":4,"call":3,"model":"m","output":[{"type":"message","content":[]}]}"#], entry: 4 },
+        Damaged { name: "a reply that can't be sent again", log: [FORMAT, BRIEF, HELLO, CALL, r#"{"kind":"reply","id":5,"call":4,"model":"m","output":{}}"#], entry: 5 },
+        Damaged { name: "a turn that is done without a reply", log: [FORMAT, BRIEF, HELLO, r#"{"kind":"turn_ended","id":4,"turn":3,"how":"done"}"#], entry: 4 },
+        Damaged { name: "a turn that ends twice", log: [FORMAT, BRIEF, HELLO, CALL, ANSWER, DONE, r#"{"kind":"turn_ended","id":7,"turn":3,"how":"done"}"#], entry: 7 },
         Damaged { name: "an id too large for a number", log: [FORMAT, r#"{"kind":"instructions","id":99999999999999999999,"text":""}"#], entry: 2 },
     ]
 }
 
-/// The made-up host: a store that hands out `page` lines at a time, and what the core told it.
+/// The made-up host: a store that hands out `page` lines at a time, a service that plays back
+/// replies in pieces of `piece` bytes, and what the core told it.
 struct World {
     core: Core,
     run: u64,
     page: u64,
+    piece: u64,
     store: Vec<str>,
+    replies: Vec<Reply>,
+    sent: Vec<str> = [],
     asked: Option<Output> = .None,
     held: bool = false,
-    fail_next: bool = false,
+    /// How many requests go well before one fails.
+    fail_after: Option<u64> = .None,
+    lose_line: bool = false,
     /// The program dies when the store has taken this entry, before the core hears of it.
     dies_at: Option<u64> = .None,
     dead: bool = false,
     events: Vec<Event> = [],
 }
 
-fn World.new(run: u64, page: u64, move store: Vec<str>) -> World {
-    World { core: Core.new(run), run, page, store }
+/// A small page goes with the smallest pieces, so each reply is also cut at every byte.
+fn World.new(run: u64, page: u64, model: Model, move store: Vec<str>, move replies: Vec<Reply>) -> World {
+    let piece = if page == 1 { 1u64 } else { 1000000 }
+    World { core: Core.new(run, model.clone()), run, page, piece, store, replies }
+}
+
+fn World.give(mut w: World, move input: Input) {
+    let outputs = w.core.step(move input)
+    w.take(move outputs)
 }
 
 fn World.take(mut w: World, move outputs: Vec<Output>) {
@@ -179,6 +513,15 @@ fn World.ignores_answers_to(mut w: World, id: RequestId) {
     assert w.core.step(.Saved { id }).is_empty()
     assert w.core.step(.Failed { id, why: "late" }).is_empty()
     assert w.core.step(.Lines { id, lines: [] }).is_empty()
+    assert w.core.step(.Status { id, status: 500 }).is_empty()
+    assert w.core.step(.Bytes { id, bytes: std.bytes.of_str(DELTA) }).is_empty()
+    assert w.core.step(.End { id }).is_empty()
+}
+
+fn World.fails_now(mut w: World) -> bool {
+    let .Some(n) = w.fail_after else { return false }
+    w.fail_after = if n == 0 { .None } else { .Some(n - 1) }
+    n == 0
 }
 
 fn World.answer_all(mut w: World) {
@@ -186,15 +529,14 @@ fn World.answer_all(mut w: World) {
         let .Some(.Ask { id, request }) = std.mem.replace(mut w.asked, .None) else { return }
         // An answer from before a restart has the same number, and another run.
         w.ignores_answers_to(RequestId { run: w.run + 1, n: id.n })
-        let answer: Input = if w.fail_next {
-            w.fail_next = false
-            .Failed { id, why: "disk full" }
+        if w.fails_now() {
+            w.give(.Failed { id, why: "disk full" })
         } else {
             match move request {
                 .Read { from } => {
                     let first = std.num.min(from - 1, w.store.len())
                     let end = std.num.min(first + w.page, w.store.len())
-                    .Lines { id, lines: w.store.slice(first, end) }
+                    w.give(.Lines { id, lines: w.store.slice(first, end) })
                 }
                 .Save { entry, line } => {
                     assert entry == w.store.len() + 1
@@ -203,34 +545,79 @@ fn World.answer_all(mut w: World) {
                         w.dead = true
                         return
                     }
-                    .Saved { id }
+                    w.give(.Saved { id })
+                }
+                .Fetch { entries } => w.fetch(id, entries),
+                .Send { path, body } => {
+                    assert path == "/v1/responses"
+                    w.sent.push(body)
+                    w.reply(id)
                 }
             }
         }
-        let outputs = w.core.step(move answer)
-        w.take(move outputs)
         w.ignores_answers_to(id)
+    }
+}
+
+fn World.fetch(mut w: World, id: RequestId, entries: Vec<u64>) {
+    let lines: Vec<str> = []
+    let bytes = 0u64
+    for entry in entries {
+        bytes = bytes + w.store[entry - 1].len()
+        lines.push(w.store[entry - 1].clone())
+    }
+    // The core holds one page at a time. Only an entry that is larger by itself goes over.
+    assert lines.len() == 1 || bytes <= 65536
+    if w.lose_line {
+        w.lose_line = false
+        lines = lines.slice(0, lines.len() - 1)
+    }
+    w.give(.Lines { id, lines })
+}
+
+fn World.reply(mut w: World, id: RequestId) {
+    // Save first: the store holds the intent before anything is sent.
+    assert w.store[w.store.len() - 1].starts_with(r#"{"kind":"model_call""#)
+    assert !w.replies.is_empty()
+    let reply = w.replies.try_remove(0) ?? Reply {}
+    if reply.status != 0 { w.give(.Status { id, status: reply.status }) }
+    let bytes = std.bytes.of_str(reply.body)
+    let at = 0u64
+    while at < bytes.len() {
+        let end = std.num.min(at + w.piece, bytes.len())
+        w.give(.Bytes { id, bytes: bytes.slice(at, end) })
+        at = end
+    }
+    if reply.status == 0 || reply.breaks {
+        w.give(.Failed { id, why: "connection lost" })
+    } else {
+        w.give(.End { id })
     }
 }
 
 fn World.play(mut w: World, step: Step) {
     match step {
-        .Give { input } => {
-            let outputs = w.core.step(input.clone())
-            w.take(move outputs)
-        }
-        .FailNext => { w.fail_next = true }
+        .Give { input } => w.give(input.clone()),
+        .FailNext => { w.fail_after = .Some(0) }
+        .FailAfter { n } => { w.fail_after = .Some(n) }
+        .LoseLine => { w.lose_line = true }
         .Hold => { w.held = true }
         .Answer => { w.held = false }
     }
     w.answer_all()
 }
 
+/// Whether the log is between turns after entry `n`. A core can't yet finish a turn that a crash
+/// left open, so what it says after a crash there is not what the case expects.
+fn between_turns(log: Vec<str>, n: u64) -> bool {
+    n <= 2 || log[n - 1].starts_with(r#"{"kind":"turn_ended""#)
+}
+
 /// Plays the case until entry `n` is in the store and the program dies there. A new core then takes
 /// the rest of the case, and must do and say what the case expects.
 fn resume(case: Case, n: u64, page: u64) needs { std.test.Asserts } {
     let label = "${case.name}, resumed after entry $n"
-    let w = World.new(1, page, case.before.clone())
+    let w = World.new(1, page, case.model, case.before.clone(), case.replies.clone())
     w.dies_at = .Some(n)
     let next = 0u64
     while !w.dead {
@@ -240,7 +627,7 @@ fn resume(case: Case, n: u64, page: u64) needs { std.test.Asserts } {
     let told = w.events.len()
     std.test.assert_eq("$label: events before", w.events, case.events.slice(0, told))
 
-    let again = World.new(2, page, w.store.clone())
+    let again = World.new(2, page, case.model, w.store.clone(), w.replies.clone())
     again.play(open())
     let want: Vec<Event> = []
     if n < 2 {
@@ -249,7 +636,7 @@ fn resume(case: Case, n: u64, page: u64) needs { std.test.Asserts } {
         next = next - 1
     } else {
         // Reading the log takes the place of the one event that the crash swallowed.
-        want.push(.Opened { items: case.items.slice(0, n - 1) })
+        want.push(.Opened { items: items_of(case.log.slice(0, n)) })
         told = told + 1
     }
     for step in case.steps.slice(next, case.steps.len()) { again.play(step) }
@@ -258,9 +645,9 @@ fn resume(case: Case, n: u64, page: u64) needs { std.test.Asserts } {
     std.test.assert_eq("$label: log", again.store, case.log)
 }
 
-/// Starts from the first `n` entries, also those a case began with, and says something new.
+/// Starts from the first `n` entries, also those a case began with, and takes one more turn.
 fn restart(case: Case, n: u64, page: u64) needs { std.test.Asserts } {
-    let w = World.new(2, page, case.log.slice(0, n))
+    let w = World.new(2, page, case.model, case.log.slice(0, n), [hi()])
     let want: Vec<Event> = []
     w.play(open())
     if n < 2 {
@@ -268,25 +655,29 @@ fn restart(case: Case, n: u64, page: u64) needs { std.test.Asserts } {
         want.push(.NeedsInstructions)
         want.push(.Opened { items: [BRIEF_ITEM] })
     } else {
-        want.push(.Opened { items: case.items.slice(0, n - 1) })
+        want.push(.Opened { items: items_of(case.log.slice(0, n)) })
     }
     w.play(say("Again"))
     let entry = std.num.max(n, 2) + 1
-    want.push(.MessageSaved { entry })
+    want.append_move(turn_events(entry))
     std.test.assert_eq("${case.name}, from entry $n: events", w.events, want)
     let log: Vec<str> = if n < 2 { [FORMAT.clone(), BRIEF.clone()] } else { case.log.slice(0, n) }
-    log.push("{\"kind\":\"message\",\"id\":$entry,\"text\":\"Again\"}")
+    log.append_move(turn_lines(entry, "Again"))
     std.test.assert_eq("${case.name}, from entry $n: log", w.store, log)
 }
 
 test "the core's cases, straight through and from every start of the log" {
     for case in cases() {
         for page in [1u64, 3] {
-            let w = World.new(1, page, case.before.clone())
+            let w = World.new(1, page, case.model, case.before.clone(), case.replies.clone())
             for step in case.steps { w.play(step) }
             std.test.assert_eq("${case.name}: events", w.events, case.events)
             std.test.assert_eq("${case.name}: log", w.store, case.log)
-            for n in case.before.len() + 1..=case.log.len() { resume(case, n, page) }
+            std.test.assert_eq("${case.name}: replies left", w.replies.len(), 0)
+            if case.sent is .Some(sent) { std.test.assert_eq("${case.name}: sent", w.sent, sent) }
+            for n in case.before.len() + 1..=case.log.len() {
+                if between_turns(case.log, n) { resume(case, n, page) }
+            }
             for n in 0..=case.log.len() { restart(case, n, page) }
         }
     }
@@ -294,7 +685,7 @@ test "the core's cases, straight through and from every start of the log" {
 
 test "a damaged log is refused, and nothing is written to it" {
     for case in damaged() {
-        let w = World.new(1, 2, case.log.clone())
+        let w = World.new(1, 2, Model { name: "m" }, case.log.clone(), [])
         for step in [open(), say("Hello")] { w.play(step) }
         std.test.assert_eq("${case.name}: events", w.events.len(), 2)
         let blamed = if w.events[0] is .LogRefused { entry, .. } { entry } else { 0 }

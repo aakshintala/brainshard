@@ -7,6 +7,15 @@ namespace brainshard
 @derive(Copy, Eq, Show)
 pub struct RequestId { pub run: u64, pub n: u64 }
 
+/// The model that answers. The app knows its abilities; the core keeps no list of models.
+@derive(Eq, Show)
+pub struct Model {
+    pub name: str,
+    /// Ask for the private reasoning too, so that the model gets it back on the next turn. A model
+    /// that doesn't reason can refuse a request that asks for it.
+    pub reasons: bool = false,
+}
+
 /// What the host hands in, one at a time.
 @derive(Eq, Show)
 pub enum Input {
@@ -14,14 +23,22 @@ pub enum Input {
     Open,
     /// The instructions of a new conversation: the answer to `Event.NeedsInstructions`.
     Start { instructions: str },
-    /// Something for the model to read.
+    /// Something for the model to read. It begins a turn, which ends with `Event.TurnEnded`.
     Message { text: str },
-    /// Answers `Request.Read` with the next lines, as many as the host likes. None means the end.
+    /// Answers `Request.Read` with the next lines, as many as the host likes, where none means the
+    /// end. Answers `Request.Fetch` with exactly the lines it named.
     Lines { id: RequestId, lines: Vec<str> },
     /// Answers `Request.Save`: the line is safe.
     Saved { id: RequestId },
+    /// Answers `Request.Send`: the service replied with this HTTP status. The body follows.
+    Status { id: RequestId, status: u64 },
+    /// The next piece of the body, cut anywhere.
+    Bytes { id: RequestId, bytes: Vec<u8> },
+    /// The body is over.
+    End { id: RequestId },
     /// Answers any request. After a save it means that the line is not in the log. A host that can't
-    /// tell makes a new core and opens the log again.
+    /// tell makes a new core and opens the log again. After a send it means that the connection
+    /// failed, before or during the reply.
     Failed { id: RequestId, why: str },
 }
 
@@ -31,6 +48,11 @@ pub enum Request {
     Read { from: u64 },
     /// Append this line, which is entry `entry`, and say when it is safe.
     Save { entry: u64, line: str },
+    /// Return the lines of these entries, in this order.
+    Fetch { entries: Vec<u64> },
+    /// Post this JSON to the model's service, at most once. The host adds the address and the key.
+    /// Once the turn has ended, the rest of the reply is not needed.
+    Send { path: str, body: str },
 }
 
 @derive(Eq, Show)
@@ -43,6 +65,10 @@ pub enum Event {
     MessageSaved { entry: u64 },
     /// A message could not be saved, and is not in the log.
     MessageFailed { why: str },
+    /// The model said this. It is not in the log before the turn has ended as done.
+    Text { text: str },
+    /// The turn that message `turn` began is over. `why` is empty when it is done.
+    TurnEnded { turn: u64, how: Ending, why: str },
     /// The instructions could not be saved. `Input.Start` can be given again.
     StartFailed { why: str },
     /// The log could not be read. `Input.Open` can be given again.
@@ -55,7 +81,7 @@ pub enum Event {
 
 @derive(Copy, Eq, Show)
 pub enum Refusal {
-    /// A request is still unanswered. The app keeps its own queue.
+    /// A request is still unanswered, or a turn is under way. The app keeps its own queue.
     Busy,
     NotOpen,
     AlreadyOpen,
@@ -73,33 +99,55 @@ pub enum Output {
 pub struct Item { pub entry: u64, pub kind: ItemKind, pub bytes: u64 }
 
 @derive(Copy, Eq, Show)
-pub enum ItemKind { Instructions, Message }
+pub enum ItemKind { Instructions, Message, Reply }
+
+/// The most that one `Request.Fetch` asks for, unless a single entry is larger.
+priv const PAGE_BYTES: u64 = 65536
 
 priv enum State {
     Closed,
     Reading { request: RequestId },
     /// The log was read, and holds no instructions.
     Blank,
-    /// The format line is being saved. The instructions follow it.
-    SavingFormat { request: RequestId, instructions: str },
-    SavingItem { request: RequestId, item: Item },
+    Saving { request: RequestId, mark: Mark, bytes: u64, then: Next },
+    /// The request to the model is being written. `next` is the first item not asked for yet.
+    Fetching { request: RequestId, asked: Vec<u64>, next: u64, body: std.json.Writer },
+    Receiving { request: RequestId, reply: Incoming },
     Ready,
+}
+
+/// What follows a save.
+priv enum Next {
+    SaveInstructions { text: str },
+    Open,
+    BeginTurn,
+    Send { body: str },
+    EndTurn,
+    /// The turn is over, whether the line that says so was saved or not.
+    TellEnd { how: Ending, why: str },
 }
 
 /// One conversation.
 pub struct Core {
     priv run: u64,
+    priv model: Model,
     priv requests: u64,
     /// How many entries the log has.
     priv entries: u64,
+    /// The message that began the turn still open in the log, or 0.
+    priv turn: u64,
+    /// The model call still without a reply in the log, or 0.
+    priv call: u64,
+    /// The reply of the turn still open. The model is sent it only once the turn has ended as done.
+    priv reply: Option<Item>,
     priv items: Vec<Item>,
     priv state: State,
 }
 
 /// `run` must differ from that of every earlier core for the same log whose answers could still
 /// arrive. A counter will do. The core has no source of random numbers to choose one itself.
-pub fn Core.new(run: u64) -> Core {
-    Core { run, requests: 0, entries: 0, items: [], state: .Closed }
+pub fn Core.new(run: u64, move model: Model) -> Core {
+    Core { run, model, requests: 0, entries: 0, turn: 0, call: 0, reply: .None, items: [], state: .Closed }
 }
 
 /// Takes one input and returns what the host must do and what it may want to know, in order.
@@ -110,6 +158,15 @@ pub fn Core.step(mut c: Core, move input: Input) -> Vec<Output> {
         .Message { text } => c.message(move text),
         .Lines { id, lines } => c.lines_read(id, lines),
         .Saved { id } => c.saved(id),
+        .Status { id, status } => {
+            c.status(id, status)
+            []
+        }
+        .Bytes { id, bytes } => c.received(id, bytes),
+        .End { id } => {
+            if !(c.state is .Receiving { .. }) { return [] }
+            c.failed(id, "the reply was cut off")
+        }
         .Failed { id, why } => c.failed(id, move why),
     }
 }
@@ -118,6 +175,9 @@ priv fn Core.open(mut c: Core) -> Vec<Output> {
     if c.refusal() is .Some(why) && why != .NotOpen { return tell(.Refused { why }) }
     if c.state is .Ready { return tell(.Refused { why: .AlreadyOpen }) }
     c.entries = 0
+    c.turn = 0
+    c.call = 0
+    c.reply = .None
     c.items.clear()
     c.read_on()
 }
@@ -125,20 +185,23 @@ priv fn Core.open(mut c: Core) -> Vec<Output> {
 priv fn Core.start(mut c: Core, move instructions: str) -> Vec<Output> {
     if c.state is .Ready { return tell(.Refused { why: .AlreadyOpen }) }
     if c.refusal() is .Some(why) && why != .NeedsInstructions { return tell(.Refused { why }) }
-    if c.entries > 0 { return c.save_item(.Instructions, move instructions) }
-    let request = c.next_request()
-    c.state = .SavingFormat { request, instructions: move instructions }
-    let entry = c.entries + 1
-    [.Ask { id: request, request: .Save { entry, line: format_line(entry) } }]
+    if c.entries > 0 { return c.save_instructions(move instructions) }
+    c.save(.Format { id: 1, version: FORMAT_VERSION }, .SaveInstructions { text: move instructions })
+}
+
+priv fn Core.save_instructions(mut c: Core, move text: str) -> Vec<Output> {
+    c.save(.Instructions { id: c.entries + 1, text }, .Open)
 }
 
 priv fn Core.message(mut c: Core, move text: str) -> Vec<Output> {
     if c.refusal() is .Some(why) { return tell(.Refused { why }) }
-    c.save_item(.Message, move text)
+    c.save(.Message { id: c.entries + 1, text }, .BeginTurn)
 }
 
 priv fn Core.lines_read(mut c: Core, id: RequestId, lines: Vec<str>) -> Vec<Output> {
-    if !(c.state is .Reading { .. }) || !c.waits_for(id) { return [] }
+    if !c.waits_for(id) { return [] }
+    if c.state is .Fetching { .. } { return c.fetched(lines) }
+    if !(c.state is .Reading { .. }) { return [] }
     if lines.is_empty() {
         if c.items.is_empty() {
             c.state = .Blank
@@ -148,48 +211,193 @@ priv fn Core.lines_read(mut c: Core, id: RequestId, lines: Vec<str>) -> Vec<Outp
     }
     for line in lines {
         let entry = c.entries + 1
-        match read_line(line, entry) {
-            .Ok(found) => { if found is .Some(item) { c.items.push(item) } }
-            .Err(bad) => {
-                c.state = .Closed
-                return tell(.LogRefused { entry, why: bad.why.clone() })
+        let why = match read_entry(line, entry) {
+            .Ok(found) => {
+                if c.add(mark_of(found), line.len()) { continue }
+                "an entry of this kind can't be here"
             }
+            .Err(bad) => bad.why.clone(),
         }
-        c.entries = entry
+        c.state = .Closed
+        return tell(.LogRefused { entry, why })
     }
     c.read_on()
 }
 
-priv fn Core.saved(mut c: Core, id: RequestId) -> Vec<Output> {
-    if c.state is .Reading { .. } || !c.waits_for(id) { return [] }
-    c.entries = c.entries + 1
-    match move std.mem.replace(mut c.state, .Ready) {
-        .SavingFormat { instructions, .. } => c.save_item(.Instructions, move instructions),
-        .SavingItem { item, .. } => {
-            c.items.push(item)
-            match item.kind {
-                .Instructions => c.opened(),
-                .Message => tell(.MessageSaved { entry: item.entry }),
+/// Counts the next entry of the log, unless it can't stand there.
+priv fn Core.add(mut c: Core, mark: Mark, bytes: u64) -> bool {
+    let entry = c.entries + 1
+    // The format comes first, then the instructions, and neither comes again.
+    let in_place = match mark {
+        .Format => entry == 1,
+        .Item { kind } => if kind == .Instructions { entry == 2 } else { entry > 2 },
+        .Call { turn } => turn != 0 && turn == c.turn,
+        .Ended { turn, how } => turn != 0 && turn == c.turn && (how != .Done || c.reply.is_some()),
+        .Reply { call } => call != 0 && call == c.call,
+    }
+    if !in_place { return false }
+    c.entries = entry
+    match mark {
+        .Format => {}
+        .Item { kind } => {
+            c.items.push(Item { entry, kind, bytes })
+            if kind == .Message {
+                c.turn = entry
+                c.call = 0
+                c.reply = .None
             }
         }
-        .Closed | .Reading { .. } | .Blank | .Ready => [],
+        .Call { .. } => {
+            c.call = entry
+            c.reply = .None
+        }
+        .Reply { .. } => {
+            c.reply = .Some(Item { entry, kind: .Reply, bytes })
+            c.call = 0
+        }
+        .Ended { how, .. } => {
+            if how == .Done && c.reply is .Some(reply) { c.items.push(reply) }
+            c.reply = .None
+            c.turn = 0
+            c.call = 0
+        }
+    }
+    true
+}
+
+priv fn Core.saved(mut c: Core, id: RequestId) -> Vec<Output> {
+    if !c.waits_for(id) || !(c.state is .Saving { .. }) { return [] }
+    let .Saving { mark, bytes, then, .. } = move std.mem.replace(mut c.state, .Ready) else { return [] }
+    let turn = c.turn
+    c.add(mark, bytes)
+    match move then {
+        .SaveInstructions { text } => c.save_instructions(move text),
+        .Open => c.opened(),
+        .BeginTurn => {
+            let outputs = tell(.MessageSaved { entry: c.entries })
+            let body = begin_request(c.model)
+            outputs.append_move(c.fetch(0, move body))
+            outputs
+        }
+        .Send { body } => {
+            let request = c.next_request()
+            c.state = .Receiving { request, reply: Incoming.new() }
+            [.Ask { id: request, request: .Send { path: RESPONSES_PATH.clone(), body } }]
+        }
+        .EndTurn => c.end_turn(.Done, ""),
+        .TellEnd { how, why } => tell(.TurnEnded { turn, how, why }),
     }
 }
 
 priv fn Core.failed(mut c: Core, id: RequestId, move why: str) -> Vec<Output> {
     if !c.waits_for(id) { return [] }
-    match move std.mem.replace(mut c.state, .Closed) {
-        .Reading { .. } => tell(.OpenFailed { why }),
-        .SavingItem { item, .. } if item.kind == .Message => {
-            c.state = .Ready
-            tell(.MessageFailed { why })
+    match move std.mem.replace(mut c.state, .Ready) {
+        .Reading { .. } => {
+            c.state = .Closed
+            tell(.OpenFailed { why })
         }
-        .SavingFormat { .. } | .SavingItem { .. } => {
-            c.state = .Blank
-            tell(.StartFailed { why })
+        .Saving { then, .. } => c.save_failed(move then, move why),
+        .Fetching { .. } => c.end_turn(.Failed, move why),
+        .Receiving { reply, .. } => {
+            let (how, what) = reply.cut_off(why)
+            c.end_turn(how, move what)
         }
         .Closed | .Blank | .Ready => [],
     }
+}
+
+priv fn Core.save_failed(mut c: Core, move then: Next, move why: str) -> Vec<Output> {
+    let turn = c.turn
+    match move then {
+        .SaveInstructions { .. } | .Open => {
+            c.state = .Blank
+            tell(.StartFailed { why })
+        }
+        .BeginTurn => tell(.MessageFailed { why }),
+        // The store can't take an entry, so the ending is told and not saved.
+        .Send { .. } | .EndTurn => tell(.TurnEnded { turn, how: .Failed, why }),
+        .TellEnd { how, why: first } => {
+            if how == .Done { return tell(.TurnEnded { turn, how: .Failed, why }) }
+            tell(.TurnEnded { turn, how, why: first })
+        }
+    }
+}
+
+/// Asks for the next page of what the model is sent or, when there is none, saves the intent.
+priv fn Core.fetch(mut c: Core, from: u64, move body: std.json.Writer) -> Vec<Output> {
+    if from == c.items.len() {
+        let call: Entry = .ModelCall { id: c.entries + 1, turn: c.turn, model: c.model.name.clone() }
+        return c.save(move call, .Send { body: end_request(move body) })
+    }
+    let asked: Vec<u64> = []
+    let bytes = 0u64
+    let next = from
+    while next < c.items.len() && (next == from || bytes + c.items[next].bytes <= PAGE_BYTES) {
+        bytes = bytes + c.items[next].bytes
+        asked.push(c.items[next].entry)
+        next = next + 1
+    }
+    let request = c.next_request()
+    let entries = asked.clone()
+    c.state = .Fetching { request, asked, next, body }
+    [.Ask { id: request, request: .Fetch { entries } }]
+}
+
+priv fn Core.fetched(mut c: Core, lines: Vec<str>) -> Vec<Output> {
+    let .Fetching { asked, next, body, .. } = move std.mem.replace(mut c.state, .Ready) else { return [] }
+    if lines.len() != asked.len() {
+        return c.end_turn(.Failed, "the store returned ${lines.len()} of ${asked.len()} entries")
+    }
+    for i in 0..asked.len() {
+        let entry = asked[i]
+        let problem: Option<str> = match read_entry(lines[i], entry) {
+            .Ok(found) => try {
+                write_entry(mut body, found, c.model)?
+                Option<str>.None
+            } catch { bad => .Some("$bad") },
+            .Err(bad) => .Some(bad.why.clone()),
+        }
+        if problem is .Some(why) { return c.end_turn(.Failed, "entry $entry can't be read: $why") }
+    }
+    c.fetch(next, move body)
+}
+
+priv fn Core.status(mut c: Core, id: RequestId, status: u64) {
+    if !c.waits_for(id) || !(c.state is .Receiving { .. }) { return }
+    let .Receiving { request, reply } = move std.mem.replace(mut c.state, .Ready) else { return }
+    reply.status = status
+    c.state = .Receiving { request, reply }
+}
+
+priv fn Core.received(mut c: Core, id: RequestId, bytes: Vec<u8>) -> Vec<Output> {
+    if !c.waits_for(id) || !(c.state is .Receiving { .. }) { return [] }
+    let .Receiving { request, reply } = move std.mem.replace(mut c.state, .Ready) else { return [] }
+    let outputs: Vec<Output> = []
+    let at = 0u64
+    while at < bytes.len() {
+        match move reply.read(bytes, mut at) {
+            .Nothing => {}
+            .Text { text } => outputs.push(.Tell { event: .Text { text } }),
+            .Whole { output } => {
+                let entry: Entry = .Reply {
+                    id: c.entries + 1, call: c.call, model: c.model.name.clone(), output,
+                }
+                outputs.append_move(c.save(move entry, .EndTurn))
+                return outputs
+            }
+            .Failed { why } => {
+                outputs.append_move(c.end_turn(.Failed, move why))
+                return outputs
+            }
+        }
+    }
+    c.state = .Receiving { request, reply }
+    outputs
+}
+
+priv fn Core.end_turn(mut c: Core, how: Ending, move why: str) -> Vec<Output> {
+    let entry: Entry = .TurnEnded { id: c.entries + 1, turn: c.turn, how, why: why.clone() }
+    c.save(move entry, .TellEnd { how, why })
 }
 
 /// Why a message can't be taken now.
@@ -197,14 +405,15 @@ priv fn Core.refusal(c: Core) -> Option<Refusal> {
     match c.state {
         .Closed => .Some(.NotOpen),
         .Blank => .Some(.NeedsInstructions),
-        .Reading { .. } | .SavingFormat { .. } | .SavingItem { .. } => .Some(.Busy),
+        .Reading { .. } | .Saving { .. } | .Fetching { .. } | .Receiving { .. } => .Some(.Busy),
         .Ready => .None,
     }
 }
 
 priv fn Core.waits_for(c: Core, id: RequestId) -> bool {
     match c.state {
-        .Reading { request } | .SavingFormat { request, .. } | .SavingItem { request, .. } => request == id,
+        .Reading { request } | .Saving { request, .. } => request == id,
+        .Fetching { request, .. } | .Receiving { request, .. } => request == id,
         .Closed | .Blank | .Ready => false,
     }
 }
@@ -225,12 +434,11 @@ priv fn Core.opened(mut c: Core) -> Vec<Output> {
     tell(.Opened { items: c.items.clone() })
 }
 
-priv fn Core.save_item(mut c: Core, kind: ItemKind, move text: str) -> Vec<Output> {
+priv fn Core.save(mut c: Core, move entry: Entry, move then: Next) -> Vec<Output> {
     let request = c.next_request()
-    let entry = c.entries + 1
-    let line = item_line(entry, kind, move text)
-    c.state = .SavingItem { request, item: Item { entry, kind, bytes: line.len() } }
-    [.Ask { id: request, request: .Save { entry, line } }]
+    let line = std.json.encode(entry)
+    c.state = .Saving { request, mark: mark_of(entry), bytes: line.len(), then }
+    [.Ask { id: request, request: .Save { entry: c.entries + 1, line } }]
 }
 
 priv fn tell(move event: Event) -> Vec<Output> {
