@@ -36,3 +36,67 @@ jobs:
       - run: blood check
 
       - run: blood test --release
+
+  integration:
+    name: integration (${{ matrix.suite }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [c, python, web, samples]
+    env:
+      BLOOD_VERSION: 0.0.30
+      BLOOD_SHA256: 634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab
+      BLOOD_TOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Blood
+        run: |
+          set -euo pipefail
+          archive="blood-$BLOOD_VERSION-linux-x86_64.tar.gz"
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -O "https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION/$archive"
+          echo "$BLOOD_SHA256  $archive" | sha256sum -c -
+          mkdir blood
+          tar -xzf "$archive" -C blood
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+
+      - name: Install Python build dependency
+        if: matrix.suite == 'python' || matrix.suite == 'samples'
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/venv"
+          wheel=setuptools-80.9.0-py3-none-any.whl
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$wheel" "https://files.pythonhosted.org/packages/a3/dc/17031897dae0efacfea57dfd3a82fdd2a2aeb58e0ff71b77b87e44edc772/$wheel"
+          echo "062d34222ad13e0cc312a4c02d73f059e86a4acbfbdea8f8f76b28c99f306922  $RUNNER_TEMP/$wheel" | sha256sum -c -
+          "$RUNNER_TEMP/venv/bin/python" -m pip install --no-index --no-deps "$RUNNER_TEMP/$wheel"
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+
+      - name: C boundary tests
+        if: matrix.suite == 'c'
+        run: python3 native/boundary/run.py
+
+      - name: Python package tests
+        if: matrix.suite == 'python'
+        run: python3 python/tests/run.py --no-build-isolation
+
+      - name: Web page tests
+        if: matrix.suite == 'web'
+        env:
+          CHROME: google-chrome
+          CHROME_FLAGS: --no-sandbox
+        run: python3 web/tests/run.py
+
+      - name: Build and install wheel
+        if: matrix.suite == 'samples'
+        run: |
+          python3 -m pip wheel --no-build-isolation --no-deps -w "$RUNNER_TEMP/dist" ./python
+          python3 -m pip install --no-index --no-deps "$RUNNER_TEMP"/dist/*.whl
+
+      - name: Python sample tests
+        if: matrix.suite == 'samples'
+        run: python3 -m unittest discover -s samples -p test_samples.py
