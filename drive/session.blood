@@ -241,6 +241,8 @@ fn Session.answer(mut s: Session, mut done: Done) -> bool {
         .AskPolicy { .. } | .AskFunction { .. } | .Timer { .. } | .Clock => {
             s.tell_core(.Failed { id, why: "there is no policy here" }, mut done)
         }
+        // Only a single call asks for this.
+        .SendMedia { .. } => s.tell_core(.Failed { id, why: "there is no single call here" }, mut done),
         // No step opens a live session, so none of these comes either.
         .AskLive { .. } | .Connect { .. } | .Reconnect { .. } | .SendLive { .. } | .StopSound { .. } | .CloseLive { .. } => {
             s.tell_core(.Failed { id, why: "there is no live service here" }, mut done)
@@ -332,6 +334,8 @@ fn shown_request(request: brainshard.Request) -> str {
             "fetch entries$list"
         }
         .Send { path, body } => "send to $path: $body",
+        // Only a single call asks for this, and a session here is a conversation.
+        .SendMedia { path, .. } => "send media to $path",
         .Run { name, arguments } => "run $name: $arguments",
         .AskPolicy { question, model } => "ask the policy about entry $question: $model",
         .AskFunction { question, name, arguments, .. } => "ask the policy about entry $question: $name $arguments",

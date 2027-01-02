@@ -1,4 +1,4 @@
-/// One call to one model, with no loop: text goes in, and text comes out. It has a log of its own. See
+/// One call to one model, with no loop: text, an image or a sound comes out. It has a log of its own. See
 /// "Single calls, as built" in `docs/design.md`.
 namespace brainshard
 
@@ -10,7 +10,11 @@ pub struct SingleCall {
     pub model: str,
     @std.Json(omit_empty)
     pub instructions: str = "",
+    /// What the model reads.
     pub text: str,
+    /// What to make. Without it, the model answers `text` with text.
+    @std.Json(omit_empty)
+    pub makes: Option<MediaCall> = .None,
     /// What the app thinks that the call will cost. It stands until somebody gives a figure.
     @std.Json(omit_empty)
     pub estimate: Option<Figures> = .None,
@@ -50,13 +54,13 @@ pub enum Basis {
 @derive(Copy, Eq, Show, std.Json)
 @std.Json(rename_all: "snake_case")
 pub enum SingleEnding {
-    /// The text is in the log.
+    /// The text is in the log, or the ids of what was made.
     Done,
     /// The service reported a failure, the policy said no, or the request could not be sent.
     Failed,
     /// The app gave it up. If it had been sent, it can still cost money.
     Cancelled,
-    /// The service made the reply, and its text can no longer be had.
+    /// The service made the reply, and it can't be used or can no longer be had.
     Lost,
     /// The request was sent. Nobody here knows whether the reply was made or paid for.
     Unknown,
@@ -76,6 +80,11 @@ pub enum SingleInput {
     Status { id: RequestId, status: u64 },
     Bytes { id: RequestId, bytes: Vec<u8> },
     End { id: RequestId },
+    /// Part of the answer to `Request.SendMedia`: this came from the service, and the host has stored it safely. For
+    /// `Keep.Body` it ends the call, and no `End` is needed.
+    Stored { id: RequestId, media: Media },
+    /// The same, but the host could not store it.
+    NotStored { id: RequestId, why: str },
     Failed { id: RequestId, why: str },
     /// Give the call up. If it has been sent, the host should then close the connection.
     Cancel,
@@ -97,9 +106,10 @@ pub enum SingleEvent {
     Opened { name: str },
     /// The model said this. It is not in the log before the call has ended as done.
     Text { text: str },
-    /// The call is over. `text` is the whole reply if it is done, and otherwise `why` says what happened. If it is
-    /// not `saved`, the log lacks this, and opening it again can tell another ending, which then counts.
-    Ended { how: SingleEnding, why: str, text: str, saved: bool },
+    /// The call is over. `text` is the whole reply if it is done, and otherwise `why` says what happened. `media` is
+    /// what the host stored of it, also if it is not done. If it is not `saved`, the log lacks this, and opening it
+    /// again can tell another ending, which then counts.
+    Ended { how: SingleEnding, why: str, text: str, media: Vec<Media>, saved: bool },
     /// What is known of the cost. The last one counts. If it is not `saved`, the log lacks it, and a figure has to be
     /// given again after a restart.
     Cost { cost: Cost, saved: bool },
@@ -121,6 +131,14 @@ pub enum SingleRefusal {
     AlreadyMade,
     /// The call has no name.
     NoName,
+    /// Nothing here makes a video in a single call.
+    NoVideo,
+    /// Speech needs a voice.
+    NoVoice,
+    /// A transcript needs a sound with an id and a media type.
+    NoSound,
+    /// The service takes no instructions for an image or a transcript.
+    NoInstructions,
     /// It is too late to cancel: the call is over.
     TooLate,
     /// Nothing was sent, so there is no cost.
@@ -129,7 +147,8 @@ pub enum SingleRefusal {
     NoFigures,
 }
 
-/// The requests are those of `Core`: `Read`, `Save`, `AskPolicy`, `Timer` and `Send`, and no others.
+/// The requests are those of `Core`: `Read`, `Save`, `AskPolicy`, `Timer`, `Send` and `SendMedia`, and no
+/// others.
 @derive(Eq, Show)
 pub enum SingleOutput {
     Ask { id: RequestId, request: Request },
@@ -154,6 +173,7 @@ priv enum SingleEntry {
     SingleSending { id: u64, call: u64 },
     SingleEnded {
         id: u64, call: u64, how: SingleEnding, @std.Json(omit_empty) why: str, @std.Json(omit_empty) text: str,
+        @std.Json(omit_empty) media: Vec<Media>,
     },
     /// The last one counts.
     SingleCost { id: u64, call: u64, basis: Basis, @std.Json(omit_empty) figures: Option<Figures> },
@@ -198,6 +218,8 @@ pub struct Single {
     /// The request was sent, or may have been.
     priv sent: bool = false,
     priv end: Option<SingleEnd> = .None,
+    /// What the host has stored of the reply.
+    priv media: Vec<Media> = [],
     /// The log has `end`.
     priv end_saved: bool = false,
     /// What the log says of the cost.
@@ -248,7 +270,13 @@ pub fn Single.step(mut c: Single, move input: SingleInput) -> Vec<SingleOutput> 
             []
         }
         .Bytes { id, bytes } => if c.receives(id) { c.received(bytes) } else { [] },
-        .End { id } => if c.receives(id) { c.cut_off("the reply was cut off") } else { [] },
+        .End { id } => if c.receives(id) { c.body_over() } else { [] },
+        .Stored { id, media } => if c.receives(id) { c.stored(move media) } else { [] },
+        .NotStored { id, why } => if c.receives(id) && c.made_type().is_some() {
+            c.finish(.Lost, "the host could not store the result: $why")
+        } else {
+            []
+        },
         .Failed { id, why } => c.failed(id, move why),
         .Cancel => c.cancel(),
         .CostKnown { figures } => c.cost_known(move figures),
@@ -261,12 +289,25 @@ priv fn Single.make(mut c: Single, move call: SingleCall) -> Vec<SingleOutput> {
         .Blank => {}
         _ => { return refuse(.AlreadyMade) }
     }
-    if call.name.is_empty() { return refuse(.NoName) }
+    if call.problem() is .Some(why) { return refuse(why) }
     // An estimate without a figure is none.
     if call.estimate is .Some(estimate) && !estimate.any() { call.estimate = .None }
     c.call = .Some(call)
     if c.entries == 0 { return c.save(.Format { id: 1, version: FORMAT_VERSION }) }
     c.save_call()
+}
+
+/// Why this call can't be made, before anything is saved.
+priv fn SingleCall.problem(call: SingleCall) -> Option<SingleRefusal> {
+    if call.name.is_empty() { return .Some(.NoName) }
+    let .Some(makes) = call.makes else { return .None }
+    makes.problem(call.instructions)
+}
+
+/// How the media type of the result begins. None for a call that makes text.
+priv fn Single.made_type(c: Single) -> Option<str> {
+    let .Some(SingleCall { makes: .Some(makes), .. }) = c.call else { return .None }
+    makes.made_type()
 }
 
 priv fn Single.save_call(mut c: Single) -> Vec<SingleOutput> {
@@ -362,13 +403,14 @@ priv fn Single.add(mut c: Single, entry: SingleEntry) -> bool {
     let unsent = c.entries >= CALL_ENTRY && !c.sent && c.end.is_none()
     let fits = match entry {
         .Format { .. } => c.entries == 0,
-        .SingleCall { call, .. } => c.entries + 1 == CALL_ENTRY && !call.name.is_empty(),
+        .SingleCall { call, .. } => c.entries + 1 == CALL_ENTRY && call.problem().is_none(),
         .SingleQuestion { call, .. } => unsent && call == CALL_ENTRY && c.gate is .Unasked,
         .PolicyAnswer { question, .. } => unsent && c.gate is .Asked { question: open } && open == question,
         .SingleSending { call, .. } => unsent && call == CALL_ENTRY && (c.gate is .Unasked || c.gate is .Allowed { .. }),
-        .SingleEnded { call, how, .. } => {
-            let needs_sending = how == .Done || how == .Lost || how == .Unknown
-            call == CALL_ENTRY && c.entries >= CALL_ENTRY && !c.end_saved && (c.sent || !needs_sending)
+        .SingleEnded { call, how, media, .. } => {
+            let needs_sending = how == .Done || how == .Lost || how == .Unknown || !media.is_empty()
+            let media_fits = if c.made_type().is_some() { how != .Done || !media.is_empty() } else { media.is_empty() }
+            call == CALL_ENTRY && c.entries >= CALL_ENTRY && !c.end_saved && (c.sent || !needs_sending) && media_fits
         }
         .SingleCost { call, basis, figures, .. } => {
             let some = figures is .Some(all) && all.any()
@@ -390,7 +432,8 @@ priv fn Single.add(mut c: Single, entry: SingleEntry) -> bool {
             c.gate = if how == .Yes { .Allowed { limit: Limit { tokens, seconds } } } else { .Refused { why: why.clone() } }
         }
         .SingleSending { .. } => { c.sent = true }
-        .SingleEnded { how, why, text, .. } => {
+        .SingleEnded { how, why, text, media, .. } => {
+            c.media = media.clone()
             c.end = .Some(SingleEnd { how, why: why.clone(), text: text.clone() })
             c.end_saved = true
         }
@@ -414,12 +457,17 @@ priv fn Single.go_on(mut c: Single) -> Vec<SingleOutput> {
             return [.Ask { id: request, request: .AskPolicy { question, model } }]
         } else if c.policy && c.gate is .Unasked {
             return c.save(.SingleQuestion { id, call: CALL_ENTRY })
+        } else if c.gate is .Allowed { limit: Limit { tokens: .Some(_), .. } } && c.call is .Some(SingleCall { makes: .Some(_), .. }) {
+            // The service would spend more than the policy allowed.
+            c.end = .Some(SingleEnd { how: .Failed, why: "the policy's limit on tokens can't be kept for this kind of call" })
         } else {
             return c.save(.SingleSending { id, call: CALL_ENTRY })
         }
     }
     if !c.end_saved && c.end is .Some(end) {
-        let entry: SingleEntry = .SingleEnded { id, call: CALL_ENTRY, how: end.how, why: end.why.clone(), text: end.text.clone() }
+        let entry: SingleEntry = .SingleEnded {
+            id, call: CALL_ENTRY, how: end.how, why: end.why.clone(), text: end.text.clone(), media: c.media.clone(),
+        }
         return c.save(move entry)
     }
     if c.owed() is .Some(cost) {
@@ -471,13 +519,7 @@ priv fn Single.saved(mut c: Single, id: RequestId) -> Vec<SingleOutput> {
 priv fn Single.send(mut c: Single) -> Vec<SingleOutput> {
     let .Some(call) = c.call else { return [] }
     let limit = if c.gate is .Allowed { limit } { limit } else { Limit {} }
-    // The reply goes back to no model, so its private reasoning is not asked for.
-    let w = begin_request(Model { name: call.model.clone() }, limit.tokens)
-    if !call.instructions.is_empty() { w.field_str("instructions", call.instructions) }
-    w.key("input")
-    w.begin_array()
-    write_text(mut w, "user", call.text)
-    let body = end_request(move w)
+    let sending = if call.makes is .Some(makes) { media_request(call, makes) } else { text_request(call, limit.tokens) }
     let outputs: Vec<SingleOutput> = []
     let timer: Option<RequestId> = .None
     if limit.seconds is .Some(seconds) {
@@ -487,12 +529,60 @@ priv fn Single.send(mut c: Single) -> Vec<SingleOutput> {
     }
     let request = c.next_request()
     c.state = .Receiving { request, timer, reply: Incoming.new(limit.tokens) }
-    outputs.push(.Ask { id: request, request: .Send { path: RESPONSES_PATH.clone(), body } })
+    outputs.push(.Ask { id: request, request: sending })
     outputs
+}
+
+priv fn text_request(call: SingleCall, tokens: Option<u64>) -> Request {
+    // The reply goes back to no model, so its private reasoning is not asked for.
+    let w = begin_request(Model { name: call.model.clone() }, tokens)
+    if !call.instructions.is_empty() { w.field_str("instructions", call.instructions) }
+    w.key("input")
+    w.begin_array()
+    write_text(mut w, "user", call.text)
+    .Send { path: RESPONSES_PATH.clone(), body: end_request(move w) }
+}
+
+/// The host has stored something of the reply. What it stored stays in the ending, whatever that is.
+priv fn Single.stored(mut c: Single, move media: Media) -> Vec<SingleOutput> {
+    let .Some(start) = c.made_type() else { return [] }
+    if media.id.is_empty() { return c.finish(.Lost, "the host gave no id for what it stored") }
+    if c.state is .Receiving { reply, .. } && reply.refused() {
+        // It is the body of an error. Its end says what the service refused.
+        c.media.push(media)
+        return []
+    }
+    let whole = c.call is .Some(SingleCall { makes: .Some(.Speech { .. }), .. })
+    let why = if !media.media_type.starts_with(start) {
+        "the service sent ${excerpt(media.media_type)}, and not $start"
+    } else if media.bytes == 0 {
+        "the service sent nothing"
+    } else {
+        ""
+    }
+    c.media.push(media)
+    if !why.is_empty() { return c.finish(.Lost, why) }
+    if whole { c.finish(.Done, "") } else { [] }
+}
+
+/// The body is over. A text call ends before that, with the last message of its stream.
+priv fn Single.body_over(mut c: Single) -> Vec<SingleOutput> {
+    let .Some(SingleCall { makes: .Some(makes), .. }) = c.call.clone() else { return c.cut_off("the reply was cut off") }
+    let .Receiving { reply: open, .. } = c.state else { return [] }
+    if open.refused() { return c.cut_off("the reply was cut off") }
+    let .Receiving { reply, .. } = move std.mem.replace(mut c.state, .Over) else { return [] }
+    c.end = .Some(reply.media_end(makes, c.media.len()))
+    c.count(reply.tokens)
+    c.go_on()
 }
 
 priv fn Single.received(mut c: Single, bytes: Vec<u8>) -> Vec<SingleOutput> {
     let .Receiving { request, timer, reply } = move std.mem.replace(mut c.state, .Over) else { return [] }
+    if c.call is .Some(SingleCall { makes: .Some(_), .. }) {
+        reply.keep(bytes)
+        c.state = .Receiving { request, timer, reply }
+        return []
+    }
     let outputs: Vec<SingleOutput> = []
     let at = 0u64
     while at < bytes.len() {
@@ -611,7 +701,7 @@ priv fn Single.save_failed(mut c: Single, entry: SingleEntry, move why: str) -> 
 
 priv fn Single.tell_end(c: Single, saved: bool) -> Vec<SingleOutput> {
     let .Some(end) = c.end else { return [] }
-    told(.Ended { how: end.how, why: end.why.clone(), text: end.text.clone(), saved })
+    told(.Ended { how: end.how, why: end.why.clone(), text: end.text.clone(), media: c.media.clone(), saved })
 }
 
 priv fn Single.tell_owed(c: Single) -> Vec<SingleOutput> {

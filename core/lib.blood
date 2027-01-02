@@ -136,6 +136,9 @@ pub enum Request {
     /// Post this JSON to the model's service, at most once. The host adds the address and the key.
     /// Once the turn has ended, the rest of the reply is not needed.
     Send { path: str, body: str },
+    /// The same for a single call that sends or makes an image or a sound. The host reads `Media` in the body from its
+    /// own store, and stores what `keep` says before it hands that in as `SingleInput.Stored`. Only `Single` asks this.
+    SendMedia { path: str, body: MediaBody, keep: Keep },
     /// Run this function with these arguments, which are JSON and match its schema. Several can run
     /// side by side. The turn goes on once each of them has an answer.
     Run { name: str, arguments: str },

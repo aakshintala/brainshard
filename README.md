@@ -4,7 +4,7 @@
 
 Brainshard is an agent loop you put inside your own program: a coding agent, a web page, a live conversation that uses the computer. It is a library, written in [Blood](https://github.com/anomalyco/blood), and it ships no user interface.
 
-**It isn't usable yet.** The [design](docs/design.md) came first, and [throwaway experiments](https://github.com/brainshards/brainshard/issues/4) tested it. The real core is being built: so far it takes turns with a model over OpenAI's Responses API, asks the app's policy before each model call and each function call if there is one, asks its host to run the functions the model calls, and saves everything to a log. It can also hold a spoken conversation over OpenAI's Realtime API, and have functions run beside it, or make a single text call with no loop. Nothing sends its requests to a real service yet.
+**It isn't usable yet.** The [design](docs/design.md) came first, and [throwaway experiments](https://github.com/brainshards/brainshard/issues/4) tested it. The real core is being built: so far it takes turns with a model over OpenAI's Responses API, asks the app's policy before each model call and each function call if there is one, asks its host to run the functions the model calls, and saves everything to a log. It can also hold a spoken conversation over OpenAI's Realtime API, and have functions run beside it, or make a single call with no loop, for text, an image, speech or a transcript. Nothing sends its requests to a real service yet.
 
 ## Building
 
