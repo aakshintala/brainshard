@@ -1,4 +1,4 @@
-/// One call to one model, with no loop: text, an image or a sound comes out. It has a log of its own. See
+/// One call to one model, with no loop: text, an image, a sound or a video comes out. It has a log of its own. See
 /// "Single calls, as built" in `docs/design.md`.
 namespace brainshard
 
@@ -60,7 +60,7 @@ pub enum SingleEnding {
     Failed,
     /// The app gave it up. If it had been sent, it can still cost money.
     Cancelled,
-    /// The service made the reply, and it can't be used or can no longer be had.
+    /// The service made the reply, and it can't be used or can no longer be had. Or it no longer has the job.
     Lost,
     /// The request was sent. Nobody here knows whether the reply was made or paid for.
     Unknown,
@@ -80,14 +80,20 @@ pub enum SingleInput {
     Status { id: RequestId, status: u64 },
     Bytes { id: RequestId, bytes: Vec<u8> },
     End { id: RequestId },
-    /// Part of the answer to `Request.SendMedia`: this came from the service, and the host has stored it safely. For
-    /// `Keep.Body` it ends the call, and no `End` is needed.
+    /// Part of the answer to `Request.SendMedia` or `Request.Get`: this came from the service, and the host has stored
+    /// it safely. For `Keep.Body` it ends the call, and no `End` is needed.
     Stored { id: RequestId, media: Media },
     /// The same, but the host could not store it.
     NotStored { id: RequestId, why: str },
     Failed { id: RequestId, why: str },
-    /// Give the call up. If it has been sent, the host should then close the connection.
+    /// Give the call up. If it has been sent, the host should then close the connection. A job that was sent can't be
+    /// given up.
     Cancel,
+    /// Look at the job now, or try again what failed when it was last looked at. The host decides how often.
+    Check,
+    /// The service's webhook sent this message, and the host has checked its signature. It is taken only as a reason
+    /// to look at the job.
+    Told { message: str },
     /// What the call cost, from whoever knows it. It can come at any time after the request was sent, also after a
     /// restart. A figure that it lacks stays as it was given before.
     CostKnown { figures: Figures },
@@ -104,6 +110,16 @@ pub enum SingleEvent {
     /// The log was read, and holds this call. What it says of the ending and the cost follows. A call that was
     /// not sent yet goes on.
     Opened { name: str },
+    /// The service runs the call as this job. If it is not `saved`, the log lacks it: a restart before it is saved
+    /// can't find the job again. `SingleInput.Check` tries again to save it. After a restart it is told again.
+    Started { job: str, saved: bool },
+    /// The job is not over as far as anybody here knows, and nothing is under way. `progress` is the service's own
+    /// figure, in percent. `why` says what went wrong when it was last looked at, if something did. It goes on with
+    /// `SingleInput.Check` or `SingleInput.Told`.
+    Waiting { progress: Option<u64>, why: str },
+    /// The service has made the result, and the log says so. It is collected now. The service keeps it until `by`, in
+    /// seconds since 1970, if it named a time.
+    Ready { by: Option<u64> },
     /// The model said this. It is not in the log before the call has ended as done.
     Text { text: str },
     /// The call is over. `text` is the whole reply if it is done, and otherwise `why` says what happened. `media` is
@@ -131,24 +147,30 @@ pub enum SingleRefusal {
     AlreadyMade,
     /// The call has no name.
     NoName,
-    /// Nothing here makes a video in a single call.
-    NoVideo,
     /// Speech needs a voice.
     NoVoice,
     /// A transcript needs a sound with an id and a media type.
     NoSound,
-    /// The service takes no instructions for an image or a transcript.
+    /// The service takes no instructions for an image, a transcript or a video.
     NoInstructions,
     /// It is too late to cancel: the call is over.
     TooLate,
+    /// The job was sent, and nothing here can stop it.
+    JobStarted,
+    /// The call is no job, or the job was not sent yet.
+    NoJob,
+    /// The message is about another job.
+    OtherJob,
+    /// The message can't be read, or does not say that a job is over.
+    BadNotice,
     /// Nothing was sent, so there is no cost.
     NotSent,
     /// There is no figure in it.
     NoFigures,
 }
 
-/// The requests are those of `Core`: `Read`, `Save`, `AskPolicy`, `Timer`, `Send` and `SendMedia`, and no
-/// others.
+/// The requests are those of `Core`: `Read`, `Save`, `AskPolicy`, `Timer`, `Send`, `SendMedia` and `Get`,
+/// and no others.
 @derive(Eq, Show)
 pub enum SingleOutput {
     Ask { id: RequestId, request: Request },
@@ -171,6 +193,10 @@ priv enum SingleEntry {
     },
     /// The request is about to be sent.
     SingleSending { id: u64, call: u64 },
+    /// The service runs the call as `job`. Nothing has been asked about it yet.
+    SingleJob { id: u64, call: u64, job: str },
+    /// The service has made the result, which is about to be collected.
+    SingleReady { id: u64, call: u64, @std.Json(omit_empty) by: Option<u64> },
     SingleEnded {
         id: u64, call: u64, how: SingleEnding, @std.Json(omit_empty) why: str, @std.Json(omit_empty) text: str,
         @std.Json(omit_empty) media: Vec<Media>,
@@ -191,9 +217,15 @@ priv enum SingleState {
     /// There is no request once the policy has said that the answer comes later.
     Asking { request: Option<RequestId> },
     Receiving { request: RequestId, timer: Option<RequestId>, reply: Incoming },
+    /// The job runs at the service, and nothing is asked until the host says so.
+    Waiting,
     /// The call has ended, and nothing is being saved.
     Over,
 }
+
+/// What the request about a job is for.
+@derive(Copy, Eq)
+priv enum JobStep { Start, Check, Collect }
 
 priv enum SingleGate {
     Unasked,
@@ -218,6 +250,22 @@ pub struct Single {
     /// The request was sent, or may have been.
     priv sent: bool = false,
     priv end: Option<SingleEnd> = .None,
+    /// What the service calls the job, or "" before that is known.
+    priv job: str = "",
+    /// The log has `job`.
+    priv job_saved: bool = false,
+    /// The log has `single_ready`.
+    priv ready: bool = false,
+    /// The service said that the result is made, and has not taken that back.
+    priv made: bool = false,
+    priv by: Option<u64> = .None,
+    priv step: JobStep = .Start,
+    /// There is a reason to ask the service about the job, or to collect it, as soon as nothing else is under way.
+    priv again: bool = false,
+    /// The service refused to hand the result over, so the job was looked at once more.
+    priv renewed: bool = false,
+    /// The jobs that were said to be over before this one had an id.
+    priv heard: Vec<str> = [],
     /// What the host has stored of the reply.
     priv media: Vec<Media> = [],
     /// The log has `end`.
@@ -272,13 +320,20 @@ pub fn Single.step(mut c: Single, move input: SingleInput) -> Vec<SingleOutput> 
         .Bytes { id, bytes } => if c.receives(id) { c.received(bytes) } else { [] },
         .End { id } => if c.receives(id) { c.body_over() } else { [] },
         .Stored { id, media } => if c.receives(id) { c.stored(move media) } else { [] },
-        .NotStored { id, why } => if c.receives(id) && c.made_type().is_some() {
+        .NotStored { id, why } => if c.receives(id) && c.is_job() {
+            if c.step == .Collect { c.wait(.None, "the host could not store the result: $why") } else { [] }
+        } else if c.receives(id) && c.made_type().is_some() {
             c.finish(.Lost, "the host could not store the result: $why")
         } else {
             []
         },
         .Failed { id, why } => c.failed(id, move why),
         .Cancel => c.cancel(),
+        .Check => match c.no_check() {
+            .Some(why) => refuse(why),
+            .None => c.check(),
+        },
+        .Told { message } => c.notice(message),
         .CostKnown { figures } => c.cost_known(move figures),
     }
 }
@@ -310,6 +365,9 @@ priv fn Single.made_type(c: Single) -> Option<str> {
     makes.made_type()
 }
 
+/// Whether the service runs the call as a job.
+priv fn Single.is_job(c: Single) -> bool { c.call is .Some(SingleCall { makes: .Some(.Video { .. }), .. }) }
+
 priv fn Single.save_call(mut c: Single) -> Vec<SingleOutput> {
     let .Some(call) = c.call else { return [] }
     let entry: SingleEntry = .SingleCall { id: c.entries + 1, call: call.clone() }
@@ -317,12 +375,13 @@ priv fn Single.save_call(mut c: Single) -> Vec<SingleOutput> {
 }
 
 priv fn Single.cancel(mut c: Single) -> Vec<SingleOutput> {
+    if c.is_job() && c.sent && c.end.is_none() && !(c.state is .Reading { .. } || c.state is .Closed) { return refuse(.JobStarted) }
     match c.state {
         .Closed | .Reading { .. } => { return refuse(.NotOpen) }
         .Blank => { return refuse(.NoCall) }
         .Receiving { .. } => { return c.finish(.Cancelled, "the app cancelled the call") }
         .Over => { return refuse(.TooLate) }
-        .Saving { .. } | .Asking { .. } => {}
+        .Saving { .. } | .Asking { .. } | .Waiting => {}
     }
     if c.end.is_some() { return refuse(.TooLate) }
     c.cancelled = true
@@ -339,6 +398,8 @@ priv fn Single.cost_known(mut c: Single, move figures: Figures) -> Vec<SingleOut
     if !c.sent || c.cost is .Some(Cost { basis: .Nothing, .. }) { return refuse(.NotSent) }
     if !figures.any() { return refuse(.NoFigures) }
     c.given = .Some(figures.or(c.given))
+    // A job can run for long. The log gets its cost after its ending, and the app is told now.
+    if c.is_job() && c.end.is_none() { return c.tell_owed() }
     if c.state is .Over { c.go_on() } else { [] }
 }
 
@@ -363,8 +424,13 @@ priv fn Single.lines_read(mut c: Single, lines: Vec<str>) -> Vec<SingleOutput> {
         let outputs = told(.Opened { name: call.name.clone() })
         if c.end.is_some() { outputs.append_move(c.tell_end(true)) }
         if c.cost is .Some(cost) { outputs.push(.Tell { event: .Cost { cost: cost.clone(), saved: true } }) }
-        // It must not be paid for twice.
-        if c.sent && c.end.is_none() {
+        if c.job_saved && c.end.is_none() {
+            outputs.push(.Tell { event: .Started { job: c.job.clone(), saved: true } })
+            if c.ready { outputs.push(.Tell { event: .Ready { by: c.by } }) }
+            // It may have ended meanwhile.
+            c.again = true
+        } else if c.sent && c.end.is_none() {
+            // It must not be paid for twice.
             c.end = .Some(SingleEnd { how: .Unknown, why: "the log was opened again before the ending was saved" })
         }
         outputs.append_move(c.go_on())
@@ -390,6 +456,7 @@ priv fn read_single(line: str, want: u64) -> Result<SingleEntry, BadLine> {
     let id = match entry {
         .Format { id, .. } | .SingleCall { id, .. } | .SingleQuestion { id, .. } | .PolicyAnswer { id, .. } => id,
         .SingleSending { id, .. } | .SingleEnded { id, .. } | .SingleCost { id, .. } => id,
+        .SingleJob { id, .. } | .SingleReady { id, .. } => id,
     }
     if id != want { return .Err(BadLine { why: "the id is $id" }) }
     if entry is .Format { version, .. } && version != FORMAT_VERSION {
@@ -407,10 +474,17 @@ priv fn Single.add(mut c: Single, entry: SingleEntry) -> bool {
         .SingleQuestion { call, .. } => unsent && call == CALL_ENTRY && c.gate is .Unasked,
         .PolicyAnswer { question, .. } => unsent && c.gate is .Asked { question: open } && open == question,
         .SingleSending { call, .. } => unsent && call == CALL_ENTRY && (c.gate is .Unasked || c.gate is .Allowed { .. }),
+        .SingleJob { call, job, .. } => {
+            call == CALL_ENTRY && c.is_job() && c.sent && c.end.is_none() && !c.job_saved && is_job_id(job)
+        }
+        .SingleReady { call, .. } => call == CALL_ENTRY && c.job_saved && c.end.is_none() && !c.ready,
         .SingleEnded { call, how, media, .. } => {
+            // A job is collected only after the log says that it can be, and lost only if it was there.
+            let job_fits = !c.is_job() || (how != .Done || c.ready) && (how != .Lost || c.job_saved)
             let needs_sending = how == .Done || how == .Lost || how == .Unknown || !media.is_empty()
             let media_fits = if c.made_type().is_some() { how != .Done || !media.is_empty() } else { media.is_empty() }
             call == CALL_ENTRY && c.entries >= CALL_ENTRY && !c.end_saved && (c.sent || !needs_sending) && media_fits
+                && job_fits
         }
         .SingleCost { call, basis, figures, .. } => {
             let some = figures is .Some(all) && all.any()
@@ -432,6 +506,15 @@ priv fn Single.add(mut c: Single, entry: SingleEntry) -> bool {
             c.gate = if how == .Yes { .Allowed { limit: Limit { tokens, seconds } } } else { .Refused { why: why.clone() } }
         }
         .SingleSending { .. } => { c.sent = true }
+        .SingleJob { job, .. } => {
+            c.job = job.clone()
+            c.job_saved = true
+        }
+        .SingleReady { by, .. } => {
+            c.by = by
+            c.made = true
+            c.ready = true
+        }
         .SingleEnded { how, why, text, media, .. } => {
             c.media = media.clone()
             c.end = .Some(SingleEnd { how, why: why.clone(), text: text.clone() })
@@ -445,6 +528,7 @@ priv fn Single.add(mut c: Single, entry: SingleEntry) -> bool {
 /// The next step from what the log says and from what it still lacks.
 priv fn Single.go_on(mut c: Single) -> Vec<SingleOutput> {
     let id = c.entries + 1
+    if c.end.is_none() && c.sent { return c.job_on() }
     if c.end.is_none() {
         if c.cancelled {
             c.end = .Some(SingleEnd { how: .Cancelled, why: "the app cancelled the call" })
@@ -460,6 +544,9 @@ priv fn Single.go_on(mut c: Single) -> Vec<SingleOutput> {
         } else if c.gate is .Allowed { limit: Limit { tokens: .Some(_), .. } } && c.call is .Some(SingleCall { makes: .Some(_), .. }) {
             // The service would spend more than the policy allowed.
             c.end = .Some(SingleEnd { how: .Failed, why: "the policy's limit on tokens can't be kept for this kind of call" })
+        } else if c.gate is .Allowed { limit: Limit { seconds: .Some(_), .. } } && c.is_job() {
+            // A job goes on at the service after any time limit here.
+            c.end = .Some(SingleEnd { how: .Failed, why: "the policy's limit on seconds can't be kept for a job" })
         } else {
             return c.save(.SingleSending { id, call: CALL_ENTRY })
         }
@@ -505,6 +592,16 @@ priv fn Single.saved(mut c: Single, id: RequestId) -> Vec<SingleOutput> {
             if !c.cancelled { return c.send() }
             c.sent = false
         }
+        .SingleJob { job, .. } => {
+            outputs.push(.Tell { event: .Started { job: job.clone(), saved: true } })
+            for id in c.heard { if id == job { c.again = true } }
+            c.heard = []
+            if !c.again { outputs.push(.Tell { event: .Waiting { progress: .None, why: "" } }) }
+        }
+        .SingleReady { by, .. } => {
+            outputs.push(.Tell { event: .Ready { by } })
+            c.again = true
+        }
         .SingleEnded { .. } => outputs.append_move(c.tell_end(true)),
         .SingleCost { basis, figures, .. } => {
             outputs.push(.Tell { event: .Cost { cost: Cost { basis, figures: figures.clone() }, saved: true } })
@@ -546,13 +643,18 @@ priv fn text_request(call: SingleCall, tokens: Option<u64>) -> Request {
 /// The host has stored something of the reply. What it stored stays in the ending, whatever that is.
 priv fn Single.stored(mut c: Single, move media: Media) -> Vec<SingleOutput> {
     let .Some(start) = c.made_type() else { return [] }
+    if c.is_job() {
+        // The rest is the body of an error, or nobody asked for it.
+        let wanted = c.step == .Collect && c.state is .Receiving { reply, .. } && !reply.refused()
+        if !wanted { return [] }
+    }
     if media.id.is_empty() { return c.finish(.Lost, "the host gave no id for what it stored") }
     if c.state is .Receiving { reply, .. } && reply.refused() {
         // It is the body of an error. Its end says what the service refused.
         c.media.push(media)
         return []
     }
-    let whole = c.call is .Some(SingleCall { makes: .Some(.Speech { .. }), .. })
+    let whole = c.is_job() || c.call is .Some(SingleCall { makes: .Some(.Speech { .. }), .. })
     let why = if !media.media_type.starts_with(start) {
         "the service sent ${excerpt(media.media_type)}, and not $start"
     } else if media.bytes == 0 {
@@ -567,6 +669,7 @@ priv fn Single.stored(mut c: Single, move media: Media) -> Vec<SingleOutput> {
 
 /// The body is over. A text call ends before that, with the last message of its stream.
 priv fn Single.body_over(mut c: Single) -> Vec<SingleOutput> {
+    if c.is_job() { return c.job_heard("") }
     let .Some(SingleCall { makes: .Some(makes), .. }) = c.call.clone() else { return c.cut_off("the reply was cut off") }
     let .Receiving { reply: open, .. } = c.state else { return [] }
     if open.refused() { return c.cut_off("the reply was cut off") }
@@ -636,6 +739,7 @@ priv fn Single.count(mut c: Single, tokens: Option<Tokens>) {
 }
 
 priv fn Single.cut_off(mut c: Single, why: str) -> Vec<SingleOutput> {
+    if c.is_job() { return c.job_heard(why) }
     let .Receiving { reply, .. } = c.state else { return [] }
     let (how, what) = reply.cut_off(why)
     c.finish(if how == .Failed { .Failed } else { .Unknown }, move what)
@@ -682,9 +786,19 @@ priv fn Single.save_failed(mut c: Single, entry: SingleEntry, move why: str) -> 
                 SingleEnd { how: .Failed, why }
             })
         }
+        .SingleJob { job, .. } => {
+            // Trying again at once could go on for ever, so the host says when.
+            c.again = false
+            c.state = .Waiting
+            return [
+                .Tell { event: .Started { job: job.clone(), saved: false } },
+                .Tell { event: .Waiting { progress: .None, why: "the job's id could not be saved: $why" } },
+            ]
+        }
+        .SingleReady { .. } => { return c.wait(.None, "it could not be saved that the result is ready: $why") }
         .SingleEnded { .. } => {
-            // Opening the log says the same.
-            if c.sent { c.end = .Some(SingleEnd { how: .Unknown, why: "the ending could not be saved: $why" }) }
+            // Opening the log says the same. It finds a job again, so the ending of that stands.
+            if c.sent && !c.job_saved { c.end = .Some(SingleEnd { how: .Unknown, why: "the ending could not be saved: $why" }) }
         }
         .SingleCost { basis, figures, .. } => {
             // Newer figures may have come since.
@@ -697,6 +811,113 @@ priv fn Single.save_failed(mut c: Single, entry: SingleEntry, move why: str) -> 
     let outputs = c.tell_end(false)
     outputs.append_move(c.tell_owed())
     outputs
+}
+
+/// Why the job can't be looked at.
+priv fn Single.no_check(c: Single) -> Option<SingleRefusal> {
+    match c.state {
+        .Closed | .Reading { .. } => { return .Some(.NotOpen) }
+        .Blank => { return .Some(.NoCall) }
+        _ => {}
+    }
+    if !c.is_job() { return .Some(.NoJob) }
+    if c.end.is_some() { return .Some(.TooLate) }
+    if c.sent { .None } else { .Some(.NoJob) }
+}
+
+/// Looks at the job now, or once more as soon as the request or the save under way is over.
+priv fn Single.check(mut c: Single) -> Vec<SingleOutput> {
+    c.again = true
+    if c.state is .Waiting { c.go_on() } else { [] }
+}
+
+priv fn Single.notice(mut c: Single, message: str) -> Vec<SingleOutput> {
+    if c.no_check() is .Some(why) { return refuse(why) }
+    let .Some(job) = notice_job(message) else { return refuse(.BadNotice) }
+    if c.job.is_empty() {
+        // The service can be faster with this than with its reply to the start.
+        c.heard.push(job)
+        return []
+    }
+    if job != c.job { return refuse(.OtherJob) }
+    c.check()
+}
+
+/// The next step of a job that was started. What it learns is saved before the request that depends on it.
+priv fn Single.job_on(mut c: Single) -> Vec<SingleOutput> {
+    let id = c.entries + 1
+    if !c.job_saved { return c.save(.SingleJob { id, call: CALL_ENTRY, job: c.job.clone() }) }
+    if !c.again {
+        c.state = .Waiting
+        return []
+    }
+    c.again = false
+    if !c.made { return c.get(.Check, job_path(c.job), .Nothing) }
+    if !c.ready { return c.save(.SingleReady { id, call: CALL_ENTRY, by: c.by }) }
+    c.get(.Collect, job_content_path(c.job), .Body)
+}
+
+priv fn Single.get(mut c: Single, step: JobStep, move path: str, move keep: Keep) -> Vec<SingleOutput> {
+    let request = c.next_request()
+    c.step = step
+    c.state = .Receiving { request, timer: .None, reply: Incoming.new(.None) }
+    [.Ask { id: request, request: .Get { path, keep } }]
+}
+
+/// Nothing more can be done for the job now, unless the host has asked to look again meanwhile.
+priv fn Single.wait(mut c: Single, progress: Option<u64>, move why: str) -> Vec<SingleOutput> {
+    c.renewed = false
+    let outputs = told(.Waiting { progress, why })
+    outputs.append_move(c.go_on())
+    outputs
+}
+
+/// The reply to a request about the job is over. `broke` says why the connection was lost, or is "".
+priv fn Single.job_heard(mut c: Single, broke: str) -> Vec<SingleOutput> {
+    let .Receiving { reply, .. } = move std.mem.replace(mut c.state, .Over) else { return [] }
+    let status = reply.status
+    let refused = reply.refused()
+    let (_, why) = reply.cut_off(broke)
+    let gone = status == 404 || status == 410
+    // The service may have done what was asked, or may do it next time.
+    let passing = status == 408 || status == 429 || status >= 500
+    match c.step {
+        .Start => {
+            if refused { return c.finish(if passing && status != 429 { .Unknown } else { .Failed }, why) }
+            if started_job(reply.data.view_of()) is .Some(job) {
+                c.job = job
+                return c.go_on()
+            }
+            c.finish(.Unknown, if broke.is_empty() { "the service gave no id of a job that can be used" } else { why })
+        }
+        .Check => {
+            if gone { return c.finish(.Lost, "the service no longer has the job: $why") }
+            if refused || !broke.is_empty() { return c.wait(.None, why) }
+            match job_news(reply.data.view_of(), c.job) {
+                .Working { progress } => c.wait(progress, ""),
+                .Unclear { why: unclear } => c.wait(.None, unclear),
+                .Failed { why: failure } => c.finish(.Failed, failure),
+                .Made { by } => {
+                    c.made = true
+                    c.by = by
+                    c.again = true
+                    c.go_on()
+                }
+            }
+        }
+        .Collect => {
+            if !refused { return c.wait(.None, if broke.is_empty() { "the host stored no video" } else { why }) }
+            if passing { return c.wait(.None, why) }
+            if !c.renewed {
+                // The address may have run out, and the job knows whether the result is still there.
+                c.renewed = true
+                c.made = false
+                c.again = true
+                return c.go_on()
+            }
+            if gone { c.finish(.Lost, "the service no longer has the result: $why") } else { c.wait(.None, why) }
+        }
+    }
 }
 
 priv fn Single.tell_end(c: Single, saved: bool) -> Vec<SingleOutput> {

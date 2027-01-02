@@ -1,0 +1,87 @@
+/// OpenAI's video service, which makes a video as a job: writes the requests that start a job, look at it and collect
+/// what it made, and reads what the service says of it. `Single` decides what follows from that.
+namespace brainshard
+
+priv const VIDEOS_PATH: str = "/v1/videos"
+
+/// Longer than any id of the service. An id goes into a path and into the log.
+priv const MAX_JOB_ID: u64 = 200
+
+/// What the service says of a job.
+priv enum JobNews {
+    Working { progress: Option<u64> },
+    /// It can be collected, until `by` if the service named a time.
+    Made { by: Option<u64> },
+    Failed { why: str },
+    /// The answer can't be used. Asking again is safe.
+    Unclear { why: str },
+}
+
+fn job_request(call: SingleCall) -> Request {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("model", call.model)
+    w.field_str("prompt", call.text)
+    w.end_object()
+    .SendMedia { path: VIDEOS_PATH.clone(), body: .Json { body: w.finish() }, keep: .Nothing }
+}
+
+fn job_path(job: str) -> str { "$VIDEOS_PATH/$job" }
+
+/// The video has no link of its own: this address holds for as long as the service keeps the video.
+fn job_content_path(job: str) -> str { "$VIDEOS_PATH/$job/content" }
+
+/// Whether this can stand in a path as it is.
+fn is_job_id(id: str) -> bool {
+    if id.is_empty() || id.len() > MAX_JOB_ID { return false }
+    for b in std.bytes.of_str(id) {
+        let fits = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-'
+        if !fits { return false }
+    }
+    true
+}
+
+/// The id of a job that was just started. The job runs and costs money, so its id is taken also from a reply that is
+/// damaged or cut off after it.
+fn started_job(data: [u8]) -> Option<str> {
+    let id = try { std.json.Cursor.new(data).field("id")?.as_str()? } catch { _ => { return .None } }
+    if is_job_id(id) { .Some(id) } else { .None }
+}
+
+fn job_news(data: [u8], job: str) -> JobNews {
+    try {
+        std.json.Doc.parse_bytes(data)?
+        let all = std.json.Cursor.new(data)
+        if all.field("id")?.as_str()? != job { return .Unclear { why: "the service answered about another job" } }
+        let status = all.field("status")?.as_str()?
+        if status == "queued" || status == "in_progress" { return .Working { progress: number_in(all, "progress") } }
+        if status == "completed" { return .Made { by: number_in(all, "expires_at") } }
+        if status == "failed" {
+            let said = try { error_text(all.field("error")?)? } catch { _ => "it gave no reason" }
+            return .Failed { why: "the service failed: $said" }
+        }
+        .Unclear { why: "the service gave a status that is not known here: ${excerpt(status)}" }
+    } catch {
+        bad => .Unclear {
+            why: "the service sent what can't be read: expected ${bad.expected} at byte ${bad.at} of ${excerpt(std.text.from_utf8_lossy(data))}",
+        }
+    }
+}
+
+/// The job that a message of the service's webhook says is over. None if it says nothing like that.
+fn notice_job(message: str) -> Option<str> {
+    let data = std.bytes.of_str(message)
+    try {
+        std.json.Doc.parse_bytes(data)?
+        let all = std.json.Cursor.new(data)
+        let kind = all.field("type")?.as_str()?
+        if kind != "video.completed" && kind != "video.failed" { return .None }
+        let id = all.field("data")?.field("id")?.as_str()?
+        if is_job_id(id) { .Some(id) } else { .None }
+    } catch { _ => .None }
+}
+
+/// A number that is only good to know, so a missing or damaged one spoils nothing.
+priv fn number_in(from: std.json.Cursor, key: str) -> Option<u64> {
+    try { Option<u64>.Some(from.field(key)?.as_u64()?) } catch { _ => .None }
+}
