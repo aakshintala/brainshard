@@ -1,6 +1,7 @@
 """Cases of the core itself, through the installed package: single calls, jobs and live talk, without a key, a network
-or a socket. The cases are read from the core's own test files. To run one more here, add its name to CALLS or TALKS."""
-from base64 import b64encode
+or a socket. The cases are read from the core's own test files. To run one more here, add its name to
+CALLS, TALKS or RESTARTS."""
+from base64 import b64decode, b64encode
 from concurrent.futures import ThreadPoolExecutor
 import json
 import queue
@@ -9,6 +10,7 @@ import threading
 from types import SimpleNamespace
 import unittest
 from unittest import mock
+from zlib import crc32
 
 import blood
 import brainshard
@@ -36,6 +38,10 @@ TALKS = [
     "a lost connection closes the session, and what was under way is unknown",
     "a function runs beside the conversation, and its result is handed over once it is saved",
     "an empty service is told as items what was said, heard, called and returned",
+]
+#: Live talk that a crash cut off, and that goes on in a new program.
+RESTARTS = [
+    "an empty service is told the history from the beginning, also if the crash came while another was told it",
 ]
 TESTS = blood.Tests("single_tests.blood", "live_tests.blood", "core_tests.blood")
 #: How the data of a kind begins, and what the core's cases call the one of that kind.
@@ -163,10 +169,17 @@ class Line:
     """Stands in for the live service, for the app's player and for its functions, and does the steps of a case. Each
     connection of the case reads from it, one after another."""
 
-    def __init__(self):
+    def __init__(self, does=()):
+        #: What the case says is done.
+        self.expected = [one for one in does if one != "close"]
+        self.plays = []
+        #: While it is not set, the service takes no sound.
+        self.takes_sound = threading.Event()
+        self.takes_sound.set()
+        self.sounds = []
         self.does, self.coming, self.stops, self.returns = [], queue.Queue(), queue.Queue(), queue.Queue()
         self.changed = threading.Condition()
-        self.reads = self.handed = 0
+        self.reads = self.handed = self.opened = self.closed = 0
         self.over = False
 
     def until(self, true):
@@ -183,6 +196,7 @@ class Line:
     # What the package calls.
     def connect(self, model):
         self.does.append("connect")
+        self.note(opened=1)
         return self
 
     def recv(self):
@@ -195,6 +209,9 @@ class Line:
     def send(self, message):
         message = json.loads(message)
         match message["type"]:
+            case "input_audio_buffer.append":
+                self.takes_sound.wait(LONG)
+                self.sounds.append(b64decode(message["audio"]))
             case "conversation.item.create":
                 kind, _, rest = message["event_id"].partition("_")
                 item = message["item"]
@@ -209,12 +226,16 @@ class Line:
                 self.does.append(f"shorten {message['item_id']} to {message['audio_end_ms']}")
             case "response.create":
                 self.does.append("reply")
+        self.note()
 
     def close(self):
-        self.coming.put(HungUp(1000, ""))
+        # All connections read from one queue, and only the last one still does.
+        self.note(closed=1)
+        if self.closed == self.opened:
+            self.coming.put(HungUp(1000, ""))
 
     def play(self, reply, sound):
-        pass
+        self.plays.append((reply, len(sound), crc32(sound)))
 
     def stop(self, reply):
         self.does.append(f"stop {reply}")
@@ -227,6 +248,12 @@ class Line:
         """Looks."""
         return self.returns.get(timeout=LONG)
 
+    def wait_for_end(self):
+        """What is sent last is sent before the connection is closed."""
+        with self.changed:
+            if not self.changed.wait_for(lambda: self.closed >= self.opened, LONG):
+                raise TimeoutError("a connection stays open")
+
     # What the case does.
     def act(self, talk, steps):
         for step in steps:
@@ -236,8 +263,10 @@ class Line:
                 case {"kind": "hears", "message": message}:
                     self.come(with_sound(message))
                 case {"kind": "breaks", "why": why}:
+                    self.until_sent()
                     self.come(ConnectionError(why))
                 case {"kind": "hangs_up", "code": code, "reason": reason}:
+                    self.until_sent()
                     self.come(HungUp(code, reason))
                 case {"kind": "plays", "reply": reply, "ms": ms}:
                     talk.played(reply, ms)
@@ -257,6 +286,15 @@ class Line:
                 case _:
                     raise ValueError(f"a step that is not known here: {step}")
 
+    def until_sent(self, before="connect"):
+        """In a case a message is sent at once, and here by a thread. This waits for what the case sends before the
+        next connection, which is lost if the connection ends first, or before something else that it does."""
+        def sent(does):
+            return [one for one in does if one != "connect" and not one.startswith(("stop ", "run "))]
+        places = [at for at, one in enumerate(self.expected) if one == before] + [len(self.expected)]
+        due = len(sent(self.expected[:places[self.does.count(before)]]))
+        self.until(lambda: len(sent(self.does)) >= due)
+
     def come(self, message):
         """Returns once the package has taken it and wants the next."""
         self.until(lambda: self.reads > 0)
@@ -265,19 +303,32 @@ class Line:
         self.until(lambda: self.reads > reads)
 
 
+def sound_of(bytes: int) -> bytes:
+    return b"\1\2\3\4" * (bytes // 4)
+
+
 def with_sound(message: str) -> str:
     """The core's cases have the number of bytes where the service has the sound."""
-    return re.sub(r'\{"audio_bytes":(\d+)\}', lambda found: f'"{b64encode(bytes(int(found[1]))).decode()}"', message)
+    return re.sub(r'\{"audio_bytes":(\d+)\}', lambda found: f'"{b64encode(sound_of(int(found[1]))).decode()}"', message)
+
+
+def sounds_in(steps) -> list:
+    """Each piece of a reply that the service sends, as `play` notes it. No case here sends more of a stopped reply."""
+    heard = [json.loads(step["message"]) for step in steps if isinstance(step, dict) and step["kind"] == "hears"]
+    sounds = [(event["response_id"], sound_of(event["delta"]["audio_bytes"])) for event in heard
+              if event["type"] == "response.output_audio.delta"]
+    return [(reply, len(sound), crc32(sound)) for reply, sound in sounds]
 
 
 def play_talk(case):
     """What a case of live talk led to in Python, and what the case says."""
-    line, log, events, how = Line(), [], [], "stopped"
+    line, log, events, how = Line(case.get("does", [])), [], [], "stopped"
     opening, *steps = case["steps"]
     opening = {key: value for key, value in opening["input"].items() if key != "kind"}
 
     def look(at: str):
         """Looks."""
+        line.until_sent(before="run look for a")
         line.does.append("run look for a")
         return line.look(at)
 
@@ -295,11 +346,29 @@ def play_talk(case):
                 line.over = True
                 line.note()
                 acting.result()
+    line.wait_for_end()
     return (
-        {"does": line.does, "events": events, "log": log[before:], "how": how},
+        {"plays": line.plays, "does": line.does, "events": events, "log": log[before:], "how": how},
         # A connection is closed on a thread of its own, so when that was is not known here.
-        {"does": [does for does in case.get("does", []) if does != "close"], "events": case["events"], "log": case["log"],
+        {"plays": sounds_in(steps), "does": [does for does in case.get("does", []) if does != "close"], "events": case["events"], "log": case["log"],
          "how": case["events"][-1]["how"]},
+    )
+
+
+def play_restart(case):
+    """What a new program does with the log of a crash, and what the case says."""
+    line, log = Line(), [TESTS.constant("FORMAT"), TESTS.constant("BRIEF"), *case["log"]]
+    before = len(log)
+    with brainshard.Agent(model="m", instructions="Be brief.", log=log, service=line) as agent, ThreadPoolExecutor(1) as app:
+        with agent.resume_talk(connect=line.connect, player=line) as talk:
+            acting = app.submit(line.act, talk, case["then"])
+            events = [vars(next(talk)) for _ in case["events"]]
+            acting.result()
+    line.wait_for_end()
+    *added, last = log[before:]
+    return (
+        {"does": line.does, "events": events, "log": added, "how": json.loads(last)["how"]},
+        {"does": case["does"], "events": case["events"], "log": case["adds"], "how": "stopped"},
     )
 
 
@@ -315,6 +384,43 @@ class Core(unittest.TestCase):
         for name in TALKS:
             with self.subTest(name):
                 self.assertEqual(*play_talk(TESTS.row(name)))
+
+    def test_talks_after_a_restart(self):
+        for name in RESTARTS:
+            with self.subTest(name):
+                self.assertEqual(*play_restart(TESTS.row(name)))
+
+    def test_a_message_ends_a_talk_that_could_go_on(self):
+        reply = TESTS.row("a call that is done")["reply"]["body"]
+        log = [TESTS.constant("FORMAT"), TESTS.constant("BRIEF"), *TESTS.row(RESTARTS[0])["log"]]
+        before = len(log)
+
+        def service(path, body):
+            return 200, [reply.encode()]
+
+        with brainshard.Agent(model="m", instructions="Be brief.", log=log, service=service) as agent:
+            self.assertTrue(agent.can_resume_talk)
+            self.assertTrue(agent.ask("Hi"))
+            self.assertFalse(agent.can_resume_talk)
+        kinds = [json.loads(entry)["kind"] for entry in log[before:]]
+        self.assertLess(kinds.index("live_closed"), kinds.index("message"))
+
+    def test_the_microphone_does_not_wait_for_a_slow_connection(self):
+        line, second = Line(), 48_000
+        line.takes_sound.clear()
+        pieces = [bytes([n]) * second for n in range(3)]
+        with brainshard.Agent(model="m", instructions="Be brief.", service=line) as agent, ThreadPoolExecutor(1) as microphone:
+            try:
+                with agent.talk(model="live", voice="v", connect=line.connect) as talk:
+                    line.coming.put('{"type":"session.updated"}')
+                    self.assertEqual(next(talk).kind, "live_ready")
+                    taken = [microphone.submit(talk.send_audio, piece).result(timeout=5) for piece in pieces]
+                    self.assertEqual(taken, [True, True, False])
+                    line.takes_sound.set()
+                    line.until(lambda: len(line.sounds) == 2)
+                    self.assertEqual(line.sounds, pieces[:2])
+            finally:
+                line.takes_sound.set()
 
 
 if __name__ == "__main__":

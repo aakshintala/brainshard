@@ -12,10 +12,14 @@ from ._host import UNSUPPORTED, use_log, why
 
 #: How long to wait before each connection, in seconds. If all are lost before the session is ready, it ends.
 PAUSES = (0, 1, 2, 4, 8)
+#: How much sound of the microphone can wait to be sent, in bytes: two seconds. What comes on top of that is dropped.
+MOST_UNSENT = 2 * 24_000 * 2
+#: How long a connection that is to be closed has to send what waits, in seconds.
+LAST_WORDS = 1
 
 
 class Talk:
-    """A live session, from `Agent.talk`. Use it in a `with` block, and iterate over it for its events:
+    """A live session, from `Agent.talk` or `Agent.resume_talk`. Use it in a `with` block, and iterate over it for its events:
 
         with agent.talk(model="...", voice="...", connect=connect, player=player) as talk:
             for event in talk:
@@ -29,7 +33,7 @@ class Talk:
     from any thread, and return at once.
     """
 
-    def __init__(self, agent, opening: dict, connect, player):
+    def __init__(self, agent, opening: dict | None, connect, player):
         self._agent, self._opening, self._connect, self._player = agent, opening, connect, player
         #: Inputs for the core, and things to do on the thread that iterates.
         self._inbox = queue.SimpleQueue()
@@ -46,10 +50,11 @@ class Talk:
         self._entered = self._leaving = False
 
     def send_audio(self, sound: bytes) -> bool:
-        """Sends sound from the microphone: 16-bit PCM, 24,000 samples a second, one channel. Returns False if it was
-        dropped, because there is no connection that takes sound."""
+        """Sends sound from the microphone: 16-bit PCM, 24,000 samples a second, one channel. It is
+        sent on another thread, so this never waits for the network. Returns False if the sound was dropped, because
+        there is no connection that takes sound, or because two seconds of earlier sound still wait to be sent."""
         link = self._ready
-        return link is not None and link.send(json.dumps({"type": "input_audio_buffer.append", "audio": b64encode(sound).decode()}))
+        return link is not None and link.send(json.dumps({"type": "input_audio_buffer.append", "audio": b64encode(sound).decode()}), len(sound))
 
     def ask_reply(self):
         """Asks the model to speak, now or once its reply has ended."""
@@ -82,11 +87,24 @@ class Talk:
             if agent._core is None:
                 raise Error("the agent is closed; a new one can go on with the same log")
             self._entered = True
-            self._act({"kind": "open_live", **self._opening})
+            if self._opening is None:
+                self._resume()
+            else:
+                agent._end_open_talk()
+                self._act({"kind": "open_live", **self._opening})
         except BaseException:
             self._end()
             raise
         return self
+
+    def _resume(self):
+        """Takes over what the core asked for when the agent opened its log."""
+        request, events, calls = self._agent._take_open_talk()
+        self._events.extend(events)
+        self._requests += [request, *calls]
+        self._settle()
+        # The session was lost with the program, so this is a connection that is made again.
+        self._lost = 1
 
     def __exit__(self, *_):
         self._leaving = True
@@ -128,6 +146,9 @@ class Talk:
             given()
         else:
             self._give(given)
+        self._settle()
+
+    def _settle(self):
         while self._requests:
             self._do(self._requests.popleft())
 
@@ -230,35 +251,60 @@ class Talk:
 
 
 class _Link:
-    """One connection, and the thread that reads from it."""
+    """One connection, with a thread that reads from it and one that writes to it."""
 
     def __init__(self, talk: Talk, request: dict, pause: float):
         self.id = request["id"]
         self._talk, self._request, self._pause = talk, request, pause
-        self._connection, self._waiting, self._error = None, [request["first"]], None
+        self._connection, self._error = None, None
+        #: Messages to send, each with how many bytes of sound it holds, and the sum of those that were not sent yet.
+        self._waiting, self._unsent = deque([(request["first"], 0)]), 0
         self._closed = threading.Event()
-        self._sending, self._sound = threading.Lock(), threading.Lock()
+        #: Set while nobody writes.
+        self._written = threading.Event()
+        self._written.set()
+        self._changed, self._sound = threading.Condition(), threading.Lock()
         self._silenced = set()
         threading.Thread(target=self._read, daemon=True).start()
 
-    def send(self, message: str) -> bool:
-        with self._sending:
+    def send(self, message: str, sound: int = 0) -> bool:
+        """Leaves it to the thread that writes. `sound` is how many bytes of the microphone's sound it holds: that is
+        not taken while too much waits, and all else always is."""
+        with self._changed:
             if self._closed.is_set() or self._error:
                 return False
-            if self._connection is None:
-                self._waiting.append(message)
-                return True
-            return self._send(message)
-
-    def _send(self, message: str) -> bool:
-        try:
-            self._connection.send(message)
+            if sound and self._unsent and self._unsent + sound > MOST_UNSENT:
+                return False
+            self._waiting.append((message, sound))
+            self._unsent += sound
+            self._changed.notify_all()
             return True
+
+    def _write(self):
+        """Sends what waits, one after another. Once the connection is to be closed, sound is left out."""
+        try:
+            while True:
+                with self._changed:
+                    self._changed.wait_for(lambda: self._waiting or self._closed.is_set() or self._error)
+                    if self._error or not self._waiting:
+                        return
+                    message, sound = self._waiting.popleft()
+                if not (sound and self._closed.is_set()):
+                    self._connection.send(message)
+                with self._changed:
+                    self._unsent -= sound
         except Exception as error:
             # The reader tells of it, once it gets no more.
-            self._error = error
-            threading.Thread(target=self._hang_up, daemon=True).start()
-            return False
+            self._fail(error)
+            self._written.set()
+            self._hang_up()
+        finally:
+            self._written.set()
+
+    def _fail(self, error: Exception):
+        with self._changed:
+            self._error = self._error or error
+            self._changed.notify_all()
 
     def silence(self, reply: str) -> int:
         """Plays no more of it. Returns how much was heard."""
@@ -272,10 +318,14 @@ class _Link:
             if self._closed.is_set():
                 return
             self._closed.set()
-        if self._connection is not None:
+        with self._changed:
+            self._changed.notify_all()
+            connected = self._connection is not None
+        if connected:
             threading.Thread(target=self._hang_up, daemon=True).start()
 
     def _hang_up(self):
+        self._written.wait(LAST_WORDS)
         try:
             self._connection.close()
         except Exception:
@@ -287,23 +337,27 @@ class _Link:
             if self._closed.wait(self._pause):
                 return
             connection = self._talk._connect(self._request["model"])
-            with self._sending:
+            with self._changed:
+                late = self._closed.is_set()
                 self._connection = connection
-                for message in [] if self._closed.is_set() else self._waiting:
-                    if not self._send(message):
-                        break
+                if not late:
+                    self._written.clear()
+            if late:
+                self._hang_up()
+                return
+            threading.Thread(target=self._write, daemon=True).start()
             connected = True
             while not self._closed.is_set():
                 message = connection.recv()
                 if not message:
                     ending = {"kind": "live_closed", "code": 1006, "reason": ""}
+                    self._fail(EOFError())
                     break
                 self._hear(message if isinstance(message, str) else bytes(message).decode(errors="replace"))
         except Exception as error:
             ending = _ending(self._error or error, connected)
+            self._fail(error)
         if self._closed.is_set():
-            if self._connection is not None:
-                self._hang_up()
             return
         self._talk._inbox.put(lambda: self._talk._hang_up(self, ending))
 
