@@ -85,6 +85,8 @@ const LIVE_QUESTION: str = r#"{"kind":"live_question","id":3,"model":"live","voi
 const LIVE_YES: str = r#"{"kind":"policy_answer","id":4,"question":3,"how":"yes"}"#
 const LIVE_LIMITED: str = r#"{"kind":"policy_answer","id":4,"question":3,"how":"yes","tokens":80,"seconds":30}"#
 const ALLOWED_OPENING: str = r#"{"kind":"live_opening","id":5,"question":3,"model":"live","voice":"v"}"#
+/// The same if the yes had a limit in seconds, at the time that the world's clock shows.
+const TIMED_OPENING: str = r#"{"kind":"live_opening","id":5,"question":3,"model":"live","voice":"v","at":1000}"#
 const USED_LINE: str = r#"{"kind":"live_usage","id":5,"live":3,"tokens":{"input":30,"output":20},"given":{"input_tokens":30,"output_tokens":20}}"#
 const LIVE_TIME_UP: str = "the session was not over when the policy's time limit ran out"
 const REOPENED: str = "the log was opened again before the session was closed"
@@ -158,10 +160,10 @@ fn live_cases() -> Vec<LiveCase> {
             name: "the policy is asked once, and its yes is saved before the connection opens",
             policy: true, decisions: [limits.clone()],
             steps: [OPEN_SESSION, READY, BEGUN, OVER, .TimeUp],
-            does: ["ask 3", "timer 30", "connect", "close"],
+            does: ["ask 3", "clock", "timer 30", "connect", "close"],
             events: flat([[.LiveReady { live: 5 }], silent_events(5, "r"), [closed_event(5, .Limit, "", LIVE_TIME_UP, FIFTY, true)]]),
             log: flat([
-                [LIVE_QUESTION, LIVE_LIMITED, ALLOWED_OPENING, r#"{"kind":"live_ready","id":6,"live":5}"#], silent_lines(5, "r", 7),
+                [LIVE_QUESTION, LIVE_LIMITED, TIMED_OPENING, r#"{"kind":"live_ready","id":6,"live":5}"#], silent_lines(5, "r", 7),
                 ["{\"kind\":\"live_closed\",\"id\":11,\"live\":5,\"how\":\"limit\",\"why\":\"$LIVE_TIME_UP\",\"tokens\":{\"input\":30,\"output\":20},\"exact\":true}"],
             ]),
         },
@@ -169,13 +171,13 @@ fn live_cases() -> Vec<LiveCase> {
             name: "the limit in tokens covers all replies of the session together",
             policy: true, decisions: [limits.clone()],
             steps: [OPEN_SESSION, READY, BEGUN, OVER, BEGUN, OVER, BEGUN],
-            does: ["ask 3", "timer 30", "connect", "close"],
+            does: ["ask 3", "clock", "timer 30", "connect", "close"],
             events: flat([
                 [.LiveReady { live: 5 }], silent_events(5, "r"), silent_events(5, "r"),
                 [closed_event(5, .Limit, "", "the session used 100 tokens, and the policy's limit is 80", .Some(Tokens { input: 60, output: 40 }), true)],
             ]),
             log: flat([
-                [LIVE_QUESTION, LIVE_LIMITED, ALLOWED_OPENING, r#"{"kind":"live_ready","id":6,"live":5}"#], silent_lines(5, "r", 7), silent_lines(5, "r", 11),
+                [LIVE_QUESTION, LIVE_LIMITED, TIMED_OPENING, r#"{"kind":"live_ready","id":6,"live":5}"#], silent_lines(5, "r", 7), silent_lines(5, "r", 11),
                 [r#"{"kind":"live_closed","id":15,"live":5,"how":"limit","why":"the session used 100 tokens, and the policy's limit is 80","tokens":{"input":60,"output":40},"exact":true}"#],
             ]),
         },
@@ -200,11 +202,22 @@ fn live_cases() -> Vec<LiveCase> {
             name: "a host that can't keep the time closes the session",
             policy: true, decisions: [limits.clone()],
             steps: [OPEN_SESSION, .TimerBreaks { why: "no clock" }],
-            does: ["ask 3", "timer 30", "connect", "close"],
+            does: ["ask 3", "clock", "timer 30", "connect", "close"],
             events: [closed_event(5, .Failed, "", "the host could not keep the policy's time limit: no clock", ZERO, true)],
             log: [
-                LIVE_QUESTION, LIVE_LIMITED, ALLOWED_OPENING,
+                LIVE_QUESTION, LIVE_LIMITED, TIMED_OPENING,
                 r#"{"kind":"live_closed","id":6,"live":5,"how":"failed","why":"the host could not keep the policy's time limit: no clock","tokens":{"input":0,"output":0},"exact":true}"#,
+            ],
+        },
+        LiveCase {
+            name: "nothing opens if the host can't tell the time that the limit runs from",
+            policy: true, decisions: [limits.clone()],
+            steps: [.FailAfter { n: 3 }, OPEN_SESSION],
+            does: ["ask 3"],
+            events: [closed_event(3, .Failed, "", "the host could not keep the policy's time limit: disk full", ZERO, true)],
+            log: [
+                LIVE_QUESTION, LIVE_LIMITED,
+                r#"{"kind":"live_closed","id":5,"live":3,"how":"failed","why":"the host could not keep the policy's time limit: disk full","tokens":{"input":0,"output":0},"exact":true}"#,
             ],
         },
         LiveCase {
@@ -1401,7 +1414,7 @@ fn resumed_cases() -> Vec<LiveCase> {
         LiveCase {
             name: "news that does not fit one page is sent in order, and one reply is asked for",
             steps: up([DROP, .Give { input: .News { text: long_news("a") } }, .Give { input: .News { text: long_news("b") } }, READY, STOP]),
-            does: ["connect", "reconnect h", "news ${long_news("a")}", "reply", "news ${long_news("b")}", "close"],
+            does: ["connect", "reconnect h", "news ${long_news("a")}", "news ${long_news("b")}", "reply", "close"],
             events: up_events([
                 .LiveResuming { live: 3 }, .LiveNewsWaits { live: 3, text: long_news("a") }, .LiveNewsWaits { live: 3, text: long_news("b") },
                 .LiveReady { live: 3 }, .LiveSent { live: 3, entry: 7 }, .LiveSent { live: 3, entry: 8 }, stopped_event(.None),
@@ -1409,6 +1422,25 @@ fn resumed_cases() -> Vec<LiveCase> {
             log: up_log([
                 resuming_line(6), waiting_line(7, long_news("a")), waiting_line(8, long_news("b")), ready_line(9), sent_line(10, 7), sent_line(11, 8),
                 stopped_line(12, "null"),
+            ]),
+        },
+        LiveCase {
+            name: "a reply that the service begins and ends between two pages does not bring the request forward",
+            steps: up([
+                DROP, .Give { input: .News { text: long_news("a") } }, .Give { input: .News { text: long_news("b") } }, .Hold, READY, .Answer, .Answer,
+                began("s"), reply_done("s", "completed", ""), .GoOn, STOP,
+            ]),
+            does: ["connect", "reconnect h", "news ${long_news("a")}", "news ${long_news("b")}", "reply", "close"],
+            events: up_events([
+                .LiveResuming { live: 3 }, .LiveNewsWaits { live: 3, text: long_news("a") }, .LiveNewsWaits { live: 3, text: long_news("b") },
+                .LiveReady { live: 3 }, .LiveSent { live: 3, entry: 7 }, .LiveReplyBegan { live: 3, reply: "s" },
+                .LiveReplyFinished { live: 3, reply: "s", how: .Whole, why: "", ms: 0, text: "" }, .LiveReplyHeard { live: 3, reply: "s", ms: 0 }, used_event(3),
+                .LiveSent { live: 3, entry: 8 }, stopped_event(FIFTY),
+            ]),
+            log: up_log([
+                resuming_line(6), waiting_line(7, long_news("a")), waiting_line(8, long_news("b")), ready_line(9), sent_line(10, 7),
+                r#"{"kind":"live_reply","id":11,"live":3,"name":"s"}"#, r#"{"kind":"live_finished","id":12,"reply":11,"how":"whole","ms":0,"text":""}"#,
+                r#"{"kind":"live_heard","id":13,"reply":11,"ms":0}"#, USED_LINE.replace("\"id\":5", "\"id\":14"), sent_line(15, 8), stopped_line(16, FIFTY_TEXT),
             ]),
         },
         LiveCase {
@@ -1477,17 +1509,27 @@ fn resumed_cases() -> Vec<LiveCase> {
             ]),
         },
         LiveCase {
-            name: "a service that hangs up before the session goes on has ended it, and news stays unsent",
-            steps: up([DROP, RAIN, .Hears { message: "{" }, .HangsUp { code: 1008, reason: "expired" }]),
-            does: ["connect", "reconnect h"],
+            name: "a connection lost before the session goes on is made again until the host gives up, and news stays unsent",
+            steps: up([DROP, RAIN, .Hears { message: "{" }, .HangsUp { code: 1006, reason: "" }, .HangsUp { code: 1006, reason: "" }, .Breaks { why: "gave up" }]),
+            does: ["connect", "reconnect h", "reconnect h", "reconnect h"],
             events: up_events([
                 .LiveResuming { live: 3 }, .LiveNewsWaits { live: 3, text: "Rain" }, .LiveUnreadable { live: 3, why: "the service sent what can't be read: expected str at byte 1 of {" },
-                closed_event(3, .Lost, "1008", "expired", .None, false),
+                .LiveResuming { live: 3 }, .LiveResuming { live: 3 }, closed_event(3, .Lost, "", "gave up", .None, false),
             ]),
             log: up_log([
-                resuming_line(6), waiting_line(7, "Rain"),
-                r#"{"kind":"live_closed","id":8,"live":3,"how":"lost","code":"1008","why":"expired","tokens":null,"exact":false}"#,
+                resuming_line(6), waiting_line(7, "Rain"), resuming_line(8), resuming_line(9),
+                r#"{"kind":"live_closed","id":10,"live":3,"how":"lost","why":"gave up","tokens":null,"exact":false}"#,
             ]),
+        },
+        LiveCase {
+            name: "news goes out once over the first connection that the service takes up again",
+            steps: up([DROP, RAIN, .HangsUp { code: 1006, reason: "" }, READY, STOP]),
+            does: ["connect", "reconnect h", "reconnect h", "news Rain", "reply", "close"],
+            events: up_events([
+                .LiveResuming { live: 3 }, .LiveNewsWaits { live: 3, text: "Rain" }, .LiveResuming { live: 3 }, .LiveReady { live: 3 }, .LiveSent { live: 3, entry: 7 },
+                stopped_event(.None),
+            ]),
+            log: up_log([resuming_line(6), waiting_line(7, "Rain"), resuming_line(8), ready_line(9), sent_line(10, 7), stopped_line(11, "null")]),
         },
         LiveCase {
             name: "an error of the service before the session goes on ends it",
@@ -1545,13 +1587,13 @@ fn resumed_cases() -> Vec<LiveCase> {
             name: "the time limit goes on while there is no connection",
             policy: true, decisions: [.Yes { limit: Limit { tokens: .Some(80), seconds: .Some(30) } }],
             steps: up([DROP, .TimeUp]),
-            does: ["ask 3", "timer 30", "connect", "reconnect h", "close"],
+            does: ["ask 3", "clock", "timer 30", "connect", "reconnect h", "close"],
             events: [
                 .LiveReady { live: 5 }, .LiveResumable { live: 5, handle: "h" }, .LiveResuming { live: 5 },
                 closed_event(5, .Limit, "", LIVE_TIME_UP, .None, false),
             ],
             log: [
-                LIVE_QUESTION, LIVE_LIMITED, ALLOWED_OPENING, r#"{"kind":"live_ready","id":6,"live":5}"#,
+                LIVE_QUESTION, LIVE_LIMITED, TIMED_OPENING, r#"{"kind":"live_ready","id":6,"live":5}"#,
                 r#"{"kind":"live_handle","id":7,"live":5,"handle":"h"}"#, r#"{"kind":"live_resuming","id":8,"live":5}"#,
                 "{\"kind\":\"live_closed\",\"id\":9,\"live\":5,\"how\":\"limit\",\"why\":\"$LIVE_TIME_UP\",\"tokens\":null,\"exact\":false}",
             ],
@@ -1603,6 +1645,8 @@ struct LiveWorld {
     page: u64,
     decisions: Vec<Decision>,
     asked: Option<Output> = .None,
+    /// The requests that the core moved on from before they had an answer.
+    overtaken: Vec<RequestId> = [],
     held: bool = false,
     fail_after: Option<u64> = .None,
     question: u64 = 0,
@@ -1610,6 +1654,8 @@ struct LiveWorld {
     /// The connection is open.
     linked: bool = false,
     timer: Option<RequestId> = .None,
+    /// What its clock shows.
+    now: u64 = 1000,
     /// The requests to stop the sound that have no answer.
     stops: Vec<RequestId> = [],
     /// The name of the last request that has one.
@@ -1738,7 +1784,11 @@ fn LiveWorld.give(mut w: LiveWorld, move input: Input) needs { std.test.Asserts 
                 w.running.push(Running { id, call })
             }
             .Ask { id, request } => {
-                assert w.asked.is_none()
+                // A save is always waited for. The session can move on while the store or the clock is only read.
+                if w.asked is .Some(.Ask { id: old, request: waiting }) {
+                    assert waiting is .Fetch { .. } || waiting is .Clock
+                    w.overtaken.push(old)
+                }
                 w.asked = .Some(.Ask { id, request })
             }
         }
@@ -1788,6 +1838,8 @@ fn LiveWorld.end_function(mut w: LiveWorld, call: str, move how: Result<str, str
 }
 
 fn LiveWorld.answer(mut w: LiveWorld) needs { std.test.Asserts } {
+    // An answer that comes too late counts for nothing.
+    while w.overtaken.try_remove(0) is .Some(old) { w.give(.Failed { id: old, why: "too late" }) }
     let .Some(.Ask { id, request }) = std.mem.replace(mut w.asked, .None) else { return }
     if w.fail_after is .Some(n) {
         w.fail_after = if n == 0 { .None } else { .Some(n - 1) }
@@ -1819,6 +1871,10 @@ fn LiveWorld.answer(mut w: LiveWorld) needs { std.test.Asserts } {
             w.does.push("ask $question")
             let decision = w.decisions.try_remove(0) ?? yes()
             w.give(.Decided { question, decision })
+        }
+        .Clock => {
+            w.does.push("clock")
+            w.give(.TimeIs { id, seconds: w.now })
         }
         // A turn: its model is not in this world.
         _ => w.give(.Failed { id, why: "offline" }),
@@ -1883,13 +1939,14 @@ fn LiveWorld.finish(mut w: LiveWorld, label: str) needs { std.test.Asserts } {
     w.check_results(label)
 }
 
-/// Each call in the log has one result, was handed over once at most, and ran once at most.
+/// Each call in the log has one result and ran once at most, and the log notes the hand-over of its result once at
+/// most. The result itself can go out again after the session was resumed, as `check_handed` allows.
 fn LiveWorld.check_results(w: LiveWorld, label: str) needs { std.test.Asserts } {
     for at in 0..w.store.len() {
         let line = w.store[at]
         if is_kind(line, "function_result") {
             let handed = [n for n in 0..w.store.len() if is_kind(w.store[n], "live_handed") && number_after(w.store[n], "\"result\":") == "${at + 1}"]
-            std.test.assert_eq("$label: entry ${at + 1} is handed over once at most", handed.len() <= 1, true)
+            std.test.assert_eq("$label: entry ${at + 1} is noted as handed over once at most", handed.len() <= 1, true)
         }
         if !is_kind(line, "live_calls") { continue }
         for called in calls_in(line) {
@@ -1929,7 +1986,7 @@ fn lost_line(id: u64, tokens: str) -> str {
 }
 
 /// A log that a crash left behind, after its first two entries, and what opening it does, and what comes `then`.
-struct Crash { name: str, functions: bool = false, log: Vec<str>, decisions: Vec<Decision> = [], then: Vec<LiveStep> = [], does: Vec<str> = [], events: Vec<Event> = [], adds: Vec<str> = [] }
+struct Crash { name: str, functions: bool = false, now: u64 = 1000, log: Vec<str>, decisions: Vec<Decision> = [], then: Vec<LiveStep> = [], does: Vec<str> = [], events: Vec<Event> = [], adds: Vec<str> = [] }
 
 fn crashes() -> Vec<Crash> {
     [
@@ -1942,7 +1999,7 @@ fn crashes() -> Vec<Crash> {
         Crash { name: "a question that waits goes on waiting", log: [LIVE_QUESTION], decisions: [.Wait], does: ["ask 3"] },
         Crash {
             name: "a saved yes still holds, with its limits",
-            log: [LIVE_QUESTION, LIVE_LIMITED], does: ["timer 30", "connect"], adds: [ALLOWED_OPENING],
+            log: [LIVE_QUESTION, LIVE_LIMITED], does: ["clock", "timer 30", "connect"], adds: [TIMED_OPENING],
         },
         Crash {
             name: "a saved yes to nothing opens nothing",
@@ -2044,7 +2101,38 @@ fn crashes() -> Vec<Crash> {
             events: [.LiveResuming { live: 3 }, .LiveReady { live: 3 }], adds: [resuming_line(7), ready_line(8)],
         },
         Crash {
-            name: "one with a limit in seconds does not, for nobody knows how much is left",
+            name: "one with a limit in seconds goes on for what is left of it",
+            log: [
+                LIVE_QUESTION, LIVE_LIMITED, TIMED_OPENING, r#"{"kind":"live_ready","id":6,"live":5}"#,
+                r#"{"kind":"live_handle","id":7,"live":5,"handle":"h"}"#,
+            ],
+            now: 1012, then: [.TimeUp], does: ["clock", "timer 18", "reconnect h", "close"],
+            events: [.LiveResuming { live: 5 }, closed_event(5, .Limit, "", LIVE_TIME_UP, .None, false)],
+            adds: [
+                r#"{"kind":"live_resuming","id":8,"live":5}"#,
+                "{\"kind\":\"live_closed\",\"id\":9,\"live\":5,\"how\":\"limit\",\"why\":\"$LIVE_TIME_UP\",\"tokens\":null,\"exact\":false}",
+            ],
+        },
+        Crash {
+            name: "and is over if nothing is left",
+            log: [
+                LIVE_QUESTION, LIVE_LIMITED, TIMED_OPENING, r#"{"kind":"live_ready","id":6,"live":5}"#,
+                r#"{"kind":"live_handle","id":7,"live":5,"handle":"h"}"#,
+            ],
+            now: 1030, does: ["clock"], events: [closed_event(5, .Limit, "", LIVE_TIME_UP, .None, false)],
+            adds: ["{\"kind\":\"live_closed\",\"id\":8,\"live\":5,\"how\":\"limit\",\"why\":\"$LIVE_TIME_UP\",\"tokens\":null,\"exact\":false}"],
+        },
+        Crash {
+            name: "and if the clock was set back, for nobody knows how much is left",
+            log: [
+                LIVE_QUESTION, LIVE_LIMITED, TIMED_OPENING, r#"{"kind":"live_ready","id":6,"live":5}"#,
+                r#"{"kind":"live_handle","id":7,"live":5,"handle":"h"}"#,
+            ],
+            now: 999, does: ["clock"], events: [closed_event(5, .Unknown, "", "the clock was set back, so nobody knows how much of the time limit is left", .None, false)],
+            adds: [r#"{"kind":"live_closed","id":8,"live":5,"how":"unknown","why":"the clock was set back, so nobody knows how much of the time limit is left","tokens":null,"exact":false}"#],
+        },
+        Crash {
+            name: "and if the log does not say when it opened",
             log: [
                 LIVE_QUESTION, LIVE_LIMITED, ALLOWED_OPENING, r#"{"kind":"live_ready","id":6,"live":5}"#,
                 r#"{"kind":"live_handle","id":7,"live":5,"handle":"h"}"#,
@@ -2143,6 +2231,7 @@ test "live sessions after a crash" {
     for crash in crashes() {
         for policy in [false, true] {
             let w = LiveWorld.new(2, policy, 1, join([FORMAT, if crash.functions { TOOLS } else { BRIEF }], crash.log.clone()), crash.decisions.clone())
+            w.now = crash.now
             w.play(.Give { input: .Open })
             w.events.try_remove(0)
             for step in crash.then { w.play(step) }
@@ -2495,7 +2584,8 @@ test "all small orders of a live session with two replies, news and one thing mo
 }
 
 /// What the log must say about the two calls once all is settled. `kept` is how many entries it had at the crash.
-fn check_call_ends(w: LiveWorld, trace: Vec<u64>, kept: Option<u64>, label: str) needs { std.test.Asserts } {
+/// If the session `goes_on` after that, a call that had not started can still start.
+fn check_call_ends(w: LiveWorld, trace: Vec<u64>, kept: Option<u64>, goes_on: bool, label: str) needs { std.test.Asserts } {
     for (call, done) in [("a", 5u64), ("b", 7)] {
         let results = entries_for(w.store, "function_result", call)
         // The crash or the end came before the log had the calls.
@@ -2504,8 +2594,8 @@ fn check_call_ends(w: LiveWorld, trace: Vec<u64>, kept: Option<u64>, label: str)
         let questions = entries_for(w.store, "function_question", call)
         let answers: Vec<str> = if questions.is_empty() { [] } else { answers_to(w.store, questions[0]) }
         let refused = answers.contains("no")
-        let lost = kept is .Some(n) && results[0] > n
-        if kept is .Some(n) { for run in runs { std.test.assert_eq("$label: $call does not start after the crash", run <= n, true) } }
+        let lost = kept is .Some(n) && results[0] > n && !runs.is_empty() && runs[0] <= n
+        if kept is .Some(n) && !goes_on { for run in runs { std.test.assert_eq("$label: $call does not start after the crash", run <= n, true) } }
         if refused { std.test.assert_eq("$label: a no to $call runs nothing", runs.len(), 0) }
         let how = if runs.is_empty() {
             if refused { "refused" } else { "failed" }
@@ -2701,7 +2791,7 @@ fn explore_live_calls(start: Vec<u64>, policy: bool, most: u64, slack: u64, mut 
             run.w.held = false
             for step in [OPEN_SESSION, READY, STOP] { run.w.play(step) }
             check_live_log(run.w.store, label, true, run.failed)
-            check_call_ends(run.w, trace, run.kept, label)
+            check_call_ends(run.w, trace, run.kept, false, label)
             if !run.failed && run.kept.is_none() {
                 let noted = [line.len() for line in run.w.store if is_kind(line, "live_handed")].len()
                 std.test.assert_eq("$label: the log has each hand-over", noted, [one.len() for one in run.w.does if one.starts_with("result of ")].len())
@@ -2762,4 +2852,242 @@ test "all small orders of function calls, late results and news in a live sessio
         }
         std.test.assert_eq("enough complete schedules explored with $most extras and $slack waiting", count >= least, true)
     }
+}
+
+/// A world in which the service can take the session up again, and what an exploration has done in it so far.
+struct RecoveryRun {
+    w: LiveWorld,
+    /// The service said that the session is ready on the open connection.
+    ready: bool = true,
+    /// The reply that the service has begun on it and not ended.
+    speaks: str = "r",
+    /// The service was asked for a reply on it, and has not begun one since.
+    asked: bool = false,
+    /// What the service got on it since it last began a reply.
+    got: Vec<str> = [],
+    /// What it got before it began a reply, each with the name of that reply.
+    confirmed: Vec<(str, str)> = [],
+    /// How many replies it began after the first.
+    replies: u64 = 0,
+    /// The actions that went beside the usual course, in order.
+    extras: Vec<u64> = [],
+    /// What happened since the core last had nothing to save. The log may still lack it.
+    since: Vec<u64> = [],
+    /// How many entries the log had at the crash.
+    kept: Option<u64> = .None,
+    /// A save has failed.
+    failed: bool = false,
+}
+
+/// The news and results that the log has, as the world names their hand-overs.
+fn to_hand_over(store: Vec<str>) -> Vec<str> {
+    let items: Vec<str> = []
+    for line in store {
+        if is_kind(line, "live_news") { items.push("news ${quoted_after(line, "\"text\":\"")}") }
+        if is_kind(line, "function_result") { items.push("result of ${quoted_after(line, "\"call_id\":\"")}") }
+    }
+    items
+}
+
+/// The connection is gone, and the service forgets what it did not answer.
+fn RecoveryRun.cut(mut run: RecoveryRun) {
+    run.ready = false
+    run.speaks = ""
+    run.asked = false
+    run.got = []
+}
+
+/// The service begins a reply, which answers all that it got before.
+fn RecoveryRun.begin(mut run: RecoveryRun) needs { std.test.Asserts } {
+    run.replies = run.replies + 1
+    let name = "s${run.replies}"
+    for item in run.got { run.confirmed.push((item.clone(), name.clone())) }
+    run.got = []
+    run.asked = false
+    run.speaks = name.clone()
+    run.w.play(began(name))
+}
+
+/// Whether the service began a reply after it got this.
+fn RecoveryRun.was_answered(run: RecoveryRun, item: str) -> bool { ![one.1.len() for one in run.confirmed if one.0 == item].is_empty() }
+
+/// Whether the service has something to say.
+fn RecoveryRun.has_word(run: RecoveryRun) -> bool { run.w.linked && (!run.ready || !run.speaks.is_empty() || run.asked) }
+
+/// Does one of the actions that `explore_recovery` lists, and checks what the service sees of it. `trace` ends with it.
+fn RecoveryRun.act(mut run: RecoveryRun, trace: Vec<u64>, action: u64) needs { std.test.Asserts } {
+    let label = "recovery schedule ${std.json.encode(trace)}"
+    if action == 1 || action > 5 { run.extras.push(action) }
+    if action != 0 { run.since.push(action) }
+    let did = run.w.does.len()
+    match action {
+        0 => run.w.answer(),
+        1 => {
+            run.w.fail_after = .Some(0)
+            run.w.answer()
+            run.failed = true
+        }
+        2 | 3 => {
+            if action == 3 {
+                let .Some(.Ask { request: .Save { line, .. }, .. }) = run.w.asked else { assert false; return }
+                let saved = line.clone()
+                run.w.store.push(saved)
+            }
+            run.kept = .Some(run.w.store.len())
+            run.cut()
+            // A new core knows of a reply only if the log has it.
+            let store = run.w.store.clone()
+            run.confirmed = [one.clone() for one in run.confirmed if ![line.len() for line in store if is_kind(line, "live_reply") && line.contains("\"name\":\"${one.1}\"")].is_empty()]
+            run.since = []
+            run.w = LiveWorld.new(2, false, 1000, move store, [])
+            run.w.held = true
+            did = 0
+            run.w.play(.Give { input: .Open })
+        }
+        4 => {
+            if !run.ready {
+                run.ready = true
+                run.w.play(READY)
+            } else if run.speaks.is_empty() {
+                run.begin()
+            } else {
+                let name = std.mem.replace(mut run.speaks, "")
+                run.w.play(if name == "r" { calls([see("a")]) } else { reply_done(name, "completed", "") })
+            }
+        }
+        5 => run.w.play(.Returns { call: "a", output: "from a" }),
+        6 => run.w.play(RAIN),
+        7 => {
+            run.cut()
+            run.w.play(.HangsUp { code: 1006, reason: "" })
+        }
+        8 => {
+            run.cut()
+            run.w.play(DROP)
+        }
+        9 => run.begin(),
+        _ => {
+            run.w.play(STOP)
+            std.test.assert_eq("$label: the connection closes at once", run.w.linked, false)
+        }
+    }
+    for at in did..run.w.does.len() {
+        let done = run.w.does[at].clone()
+        if done == "reply" {
+            std.test.assert_eq("$label: no reply is asked for during another", run.speaks.is_empty() && !run.asked, true)
+            for item in to_hand_over(run.w.store) {
+                std.test.assert_eq("$label: $item comes before the request for a reply", run.got.contains(item) || run.was_answered(item), true)
+            }
+            run.asked = true
+        }
+        if done.starts_with("news ") || done.starts_with("result of ") {
+            std.test.assert_eq("$label: $done goes to a session that is ready", run.ready, true)
+            std.test.assert_eq("$label: $done was not sent on this connection or answered", run.got.contains(done) || run.was_answered(done), false)
+            run.got.push(done)
+        }
+    }
+    if run.w.asked.is_none() { run.since = [] }
+}
+
+/// Follows every order from this schedule on, from a session that the service can take up again and whose first
+/// reply is under way. It goes on with one choice in the same world, and replays the schedule for each of the others.
+/// 0 answers a request, and 1 fails a save. 2 crashes, and 3 crashes after writing a save.
+/// 4 is what the service says next: that the session is ready, the end of its reply, or the reply it was asked for.
+/// The first reply ends with the call "a", and 5 is its function that returns.
+/// 6 is news, 7 loses the connection, also before the session is ready on it, and 8 is the host that gives up then.
+/// 9 is a reply that the service begins by itself, and 10 stops the session.
+/// 1 and 6 to 10 are extras: each comes once, but for 7, which comes twice. A run has at most `most`, and one failed
+/// save more after a crash. One crash can come at every step beside these. At most `slack` happenings wait for the store.
+/// "Model checking" in `docs/design.md` says what this leaves out.
+fn explore_recovery(start: Vec<u64>, most: u64, slack: u64, mut seen: Set<str>) -> u64 needs { std.test.Asserts } {
+    let run = RecoveryRun { w: LiveWorld.new(1, false, 1000, [FORMAT, TOOLS], []) }
+    run.w.play(.Give { input: .Open })
+    for step in up([BEGUN]) { run.w.play(step) }
+    run.w.held = true
+    run.w.does.clear()
+    let trace: Vec<u64> = []
+    for action in start {
+        trace.push(action)
+        run.act(trace, action)
+    }
+    let count = 0u64
+    while true {
+        let label = "recovery schedule ${std.json.encode(trace)}"
+        let extras = run.extras.clone()
+        extras.sort()
+        let log = std.text.join(run.w.store, "\n")
+        let told = "$extras ${run.failed} ${trace.contains(5)} ${run.confirmed}"
+        let state = "$told ${run.since} ${run.kept} ${run.w.asked} ${run.w.linked} ${run.w.running.len()} ${run.ready} ${run.speaks} ${run.asked} ${run.got}"
+        if !seen.insert("$state\n$log") { return count }
+        let saves = run.w.asked is .Some(.Ask { request: .Save { .. }, .. })
+        let behind = run.since.len() >= slack
+        let spare = run.extras.len() < most
+        // A new core knows only the log, so a crash comes once for each log and what came before it. It comes also
+        // when nothing is left to do.
+        if run.kept.is_none() && seen.insert("crash $told\n$log") {
+            let next = trace.clone()
+            next.push(2)
+            count = count + explore_recovery(next, most, slack, mut seen)
+        }
+        let choices: Vec<u64> = []
+        if run.w.asked.is_some() { choices.push(0) }
+        if !behind {
+            if run.has_word() { choices.push(4) }
+            if !run.w.running.is_empty() { choices.push(5) }
+        }
+        if choices.is_empty() {
+            let over = run.failed || run.extras.contains(8) || run.extras.contains(10)
+            std.test.assert_eq("$label: the session goes on", run.w.linked || over, true)
+            if run.w.linked {
+                for item in to_hand_over(run.w.store) {
+                    std.test.assert_eq("$label: a reply answers $item", run.was_answered(item), true)
+                }
+            }
+            run.w.held = false
+            if run.w.linked { run.w.play(STOP) }
+            for step in [OPEN_SESSION, READY, STOP] { run.w.play(step) }
+            check_live_log(run.w.store, label, true, run.failed)
+            check_call_ends(run.w, trace, run.kept, true, label)
+            run.w.finish(label)
+            return count + 1
+        }
+        if run.kept.is_none() && run.w.asked is .Some(.Ask { request: .Save { line, .. }, .. }) && seen.insert("crash $told\n$log\n$line") { choices.push(3) }
+        if saves && !run.failed && (spare || run.kept.is_some()) { choices.push(1) }
+        if spare && run.w.linked && !behind {
+            if !extras.contains(6) { choices.push(6) }
+            if [one for one in extras if one == 7].len() < 2 { choices.push(7) }
+            if !run.ready { choices.push(8) }
+            if run.ready && !run.has_word() && !extras.contains(9) { choices.push(9) }
+            choices.push(10)
+        }
+        assert trace.len() < 120
+        for other in choices.slice(1, choices.len()) {
+            let next = trace.clone()
+            next.push(other)
+            count = count + explore_recovery(next, most, slack, mut seen)
+        }
+        trace.push(choices[0])
+        run.act(trace, choices[0])
+    }
+    count
+}
+
+/// Explores within these bounds, and checks that a crash comes after each of these sets of extras.
+fn check_recovery(most: u64, slack: u64, least: u64, before: Vec<Vec<u64>>) needs { std.test.Asserts } {
+    let seen = Set<str>.new()
+    let count = explore_recovery([], most, slack, mut seen)
+    for extras in before {
+        std.test.assert_eq("a crash comes after $extras", [state.len() for state in seen.items_view() if state.starts_with("crash $extras ")].is_empty(), false)
+    }
+    std.test.assert_eq("enough complete schedules explored: $count", count >= least, true)
+}
+
+@timeout(ms: 90000)
+test "all small orders of lost connections, restarts, news and a function call, with more that goes wrong" {
+    check_recovery(3, 1, 88000, [[], [1], [6], [7], [9], [10], [6, 7, 7], [7, 7, 8], [6, 7, 9]])
+}
+
+@timeout(ms: 90000)
+test "all small orders of lost connections, restarts, news and a function call, with a slower store" {
+    check_recovery(2, 2, 73000, [[], [1], [6], [7], [9], [10], [6, 7], [7, 7], [7, 8]])
 }

@@ -201,7 +201,7 @@ A reply with no function call ends the turn. **Proposed:** before it ends, the c
 
 1. The app gives `OpenLive` with a model and a voice, when no turn and no other session is open.
 2. With a policy, the core saves a `live_question`, asks the app with `AskLive`, and saves the answer, which comes with `Decided`.
-3. It fetches the instructions and saves the `live_opening`. Only then does it ask for a connection with `Connect`, which also holds the first message to send: the settings, with the instructions, the functions and the voice. If the yes had a limit in seconds, `Timer` comes just before.
+3. It fetches the instructions and saves the `live_opening`. Only then does it ask for a connection with `Connect`, which also holds the first message to send: the settings, with the instructions, the functions and the voice. If the yes had a limit in seconds, the core first asks what time it is with `Clock`, the host answers with `TimeIs`, and the opening holds that time. `Timer` then comes just before `Connect`.
 4. The host gives each message with `Live`, under the number of the `Connect`. When the service has taken the settings, the core saves `live_ready` and tells the app.
 5. Each reply is followed from its beginning until it was heard or interrupted, as "What was heard" says. Each usage report is saved as `live_usage` and told.
 6. The session ends. The core asks the host to close the connection with `CloseLive`, saves `live_closed` and tells the app. If functions still run, those last two wait for their results.
@@ -211,7 +211,7 @@ A reply with no function call ends the turn. **Proposed:** before it ends, the c
 - **Wait** leaves the question open, also over a restart. Opening the log asks it again under the same number, even if the app no longer has a policy. No message and no other session can begin meanwhile, but the app can stop it.
 - **A policy that fails to answer has said no.**
 - **The limit in tokens** counts the input and output of all reports together. When they reach it, the session closes. Reports come after the fact, so it can go over. Usage that is unknown, or that the service gives in seconds, can't be counted.
-- **The limit in seconds** runs from just before the connection is asked for. If the host can't keep the time, the session closes as failed.
+- **The limit in seconds** runs from just before the connection is asked for. If the host can't keep the time, or can't say what time it is, the session closes as failed.
 - **A limit of 0** tokens or seconds is reached at once, so the session closes without being opened.
 - **The first reason to end counts,** and what comes later on that connection is ignored. Closing the connection does not wait for the log.
 
@@ -273,16 +273,16 @@ The app can also be told `refused`, when the policy said no. The log then has th
 **Going on after a lost connection.** A service can let a session be taken up again by whoever shows it a *handle*. The host gives the core each handle with `LiveHandle`, and the last one counts. The core saves it as `live_handle` and tells it with `LiveResumable`. A session goes on only if the log has a handle and a `live_ready`. Any other ends as `lost` or `unknown`. OpenAI's Realtime API gives no handle, so `core/realtime.blood` reads none, and its sessions end that way.
 
 1. The connection is lost, or the log is opened again and the session has no end. Each reply that is not over is logged as interrupted, by `lost` or `crash`. Functions that run go on over a lost connection. After a restart, a function that may have run gets the result `unknown`, and does not run again even if it is safe to repeat. A call that had not started goes on: its check and the policy's answer hold, and an open question is asked again.
-2. The core fetches the instructions, saves `live_resuming`, and only then tells the app with `LiveResuming` and asks for the connection with `Reconnect`. That holds the handle and the same first message as `Connect`. The policy is not asked again, and its limit in tokens goes on. If that is used up, the session closes instead.
+2. The core fetches the instructions, saves `live_resuming`, and only then tells the app with `LiveResuming` and asks for the connection with `Reconnect`. That holds the handle and the same first message as `Connect`. The policy is not asked again, and its limits go on. If one is used up, the session closes instead.
 3. When the service has taken the settings, `live_ready` is saved and told again. The host sends no sound between `LiveResuming` and that.
-4. The core fetches, in pages and in the order of the log, each result and piece of news that was not sent, or was sent with no `live_reply` in the log since. It sends them, and notes each after that: a result that the log does not have as handed over as `live_handed`, all else as `live_sent`. Then it asks for a reply, by the same rules as for news.
+4. The core fetches, in pages and in the order of the log, each result and piece of news that was not sent, or was sent with no `live_reply` in the log since. It sends them, and notes each after that: a result that the log does not have as handed over as `live_handed`, all else as `live_sent`. After the last page it asks for one reply, by the same rules as for news. It does not ask between two pages, because the service could then answer without having all of it.
 
 - **While there is no connection,** the app can go on. News is saved with `waits`, and told with `LiveNewsWaits`. Results are saved, and questions to the policy are asked. `AskReply` waits for the connection. "Stop now" and `StopLive` hold at once.
 - **Another loss, or a crash at any point,** leads to the same steps again. What was sent and not followed by a reply is then sent once more.
 - **The same text or result can reach the model twice,** for instance after a crash between sending it and noting that. And a reply that began for another reason can hide that something was lost.
-- **The host decides how long to wait** before it connects, and how often it tries, all within one `Reconnect`. To give up it answers with `Failed`. If that connection fails or closes before the service has taken the settings, the session ends as `lost`. So a service that turns the session down is not asked forever.
+- **The host decides how long to wait** before it connects, and how often it tries. If a new connection closes before the service has taken the settings, the host says so with `LiveClosed`, and the core saves `live_resuming` and asks for the next with `Reconnect`. The core sets no bound, so the host counts the connections that were lost this way. To give up it answers with `Failed`, and the session ends as `lost`. An error that the service sends before it has taken the settings is final and ends the session too, so a service that turns the session down is not asked forever.
 - **A reply that the service goes on with by itself** comes as a new reply. If one was cut off, and the first reply after that begins with no request of ours open and nobody having talked, the core takes it for the rest. It logs a `live_gap` and tells `LiveReplyGoesOn`. That is a guess. If a person or the app had stopped the reply that was cut off, the new one is stopped and cancelled at once.
-- **A limit in seconds** goes on over a lost connection. After a restart nobody knows how much of it is left, so a session with one is closed as `unknown`.
+- **A limit in seconds** goes on over a lost connection, with the same `Timer`. After a restart the core asks for the time with `Clock`, before it reconnects, and takes what passed since the time in the `live_opening` from the limit. So the time in which the program did not run counts too. `Timer` gets what is left. If nothing is left, the session closes as `limit`. If the clock shows a time before the opening, it was set back, and the session closes as `unknown`. So does one whose opening has no time, from a log written before this was saved. A clock that was set back by less can't be noticed, and then the session can last longer by as much.
 - **Only the log counts after a restart.** If the app was told that a session closed, but its end could not be saved before the program stopped, a session with a handle goes on. The app can stop it.
 - **The handle is in the log in plain text.** Whoever can read the log can perhaps take up the session while the service keeps it.
 
@@ -298,7 +298,7 @@ The same goes for functions: calls whose `live_calls` could not be saved never r
 | --- | --- |
 | `live_question` | it is asked again |
 | a yes to it | the session opens, with the limits of that yes, and the policy is not asked again. If a limit is 0, it closes instead |
-| any later entry of a session that has a `live_ready`, a handle and no limit in seconds | the session goes on, as "Going on after a lost connection" says. If its limit in tokens is used up, it is closed as `limit` instead. Each reply that was neither heard nor interrupted is logged as interrupted by `crash` first, as in the row below |
+| any later entry of a session that has a `live_ready` and a handle, and the time of its opening if it has a limit in seconds | the session goes on, as "Going on after a lost connection" says. If one of its limits is used up, it is closed as `limit` instead. Each reply that was neither heard nor interrupted is logged as interrupted by `crash` first, as in the row below |
 | `live_opening`, or any later entry of any other session | the session is closed as `unknown`, with the usage that the log has and `exact` false. It is not opened again. Before that, each reply that was neither heard nor interrupted is logged as interrupted by `crash`, at the last time in the log and not as exact. Its words are known only if its `live_finished` is in the log, and are `null` otherwise. Each function call without a result gets one first, by the table below |
 
 For a session that is closed, the calls end like this. In one that goes on, only the last three rows hold, and the other calls carry on.
@@ -478,7 +478,7 @@ Each line is one flat JSON object with its `kind` and its `id`. The ids count up
 | `function_result` | `reply`, `call_id`; `how`: `done`, `failed` (also when a failed save or the end of a live session kept it from starting), `refused` (it failed a check or the policy said no, and it did not run) or `unknown`; `output`: the exact text the model is sent, also when it says what went wrong. Exactly one for each call |
 | `turn_ended` | `turn`; `how`: `done`, which needs a `reply` before it, `failed` or `unknown`; `why`, unless it is done |
 | `live_question` | `model`, `voice`. The policy is about to be asked whether this live session may open |
-| `live_opening` | `question`: the `live_question` with its yes, if there was a policy; `model`, `voice`. The connection is about to be asked for. The session is named by this entry's id |
+| `live_opening` | `question`: the `live_question` with its yes, if there was a policy; `model`, `voice`; `at`: the time in seconds since 1970, only if the yes had a limit in seconds. The connection is about to be asked for. The session is named by this entry's id |
 | `live_ready` | `live`: the session. The service has taken the settings. One for each session, and one more after each `live_resuming` |
 | `live_handle` | `live`; `handle`: what the service takes the session up again for. The last one counts |
 | `live_resuming` | `live`. The connection was lost, or went with the program, and another is about to be asked for. Needs a `live_ready` and a `live_handle` before it, and comes after the end of every reply |
@@ -547,7 +547,7 @@ A live session under a policy, with one reply that a person interrupts after the
 ```json
 {"kind":"live_question","id":3,"model":"live","voice":"v"}
 {"kind":"policy_answer","id":4,"question":3,"how":"yes","tokens":80,"seconds":30}
-{"kind":"live_opening","id":5,"question":3,"model":"live","voice":"v"}
+{"kind":"live_opening","id":5,"question":3,"model":"live","voice":"v","at":1767225600}
 {"kind":"live_ready","id":6,"live":5}
 {"kind":"live_reply","id":7,"live":5,"name":"resp_1"}
 {"kind":"live_finished","id":8,"reply":7,"how":"whole","ms":2000,"text":"One two"}
@@ -782,7 +782,7 @@ Every line of test code has to pay for itself many times over.
   2. *Each service connector:* recorded messages in, their meaning out, and damaged messages. For OpenAI's Realtime API it is `core/realtime_tests.blood`. It cuts one recorded message of each type at every byte and puts wrong bytes at every place. The recordings are in `core/recordings`: a talk with an interruption and three refusals, and a talk whose connection was lost and replaced. Each connection is a case of its own, and its recorded end is given to the connector like its messages. They are unchanged, and only those that a test uses are there. Tests may read files for this; the core itself may not.
   3. *The finished library,* in Python and in a web page: a few of the core's cases, to prove the wiring.
 - **The harness does the multiplying.** The core's harness runs each case straight through, then again from every start of its log, as if the program had been killed there, and checks the rules each time: nothing is sent before its `model_call` is saved, or twice for one; each request holds what the log up to it leads to; every turn ends once; no function starts before its `function_run` is saved, or twice unless it is safe to repeat; each call has one result; a log that the core wrote opens again; and late, repeated or older answers change nothing. What a restart should do follows from the last entry, so a case does not say it. A case with functions says what each one returns and in which order. After a restart a safe function may run again and results may come in another order, so those logs are compared without their `function_run` entries and numbers. A case about the policy says what the policy answers. It is restarted from every start of its log with each answer, for an app with and without a policy; the harness works out how the turn must end, and does not compare the rest of the log. It also checks that each question is saved before it is asked, that a model call or a function has its saved yes, that the question about a function call names the right earlier call, that the limits reach the service and the host, that each allowed call has its usage, and that each turn has its ending in the log before the next message. A new check in the harness covers every case already written.
-- **Live sessions have their own harness for the core,** in `core/live_tests.blood`, because their connection stays open while other requests come and go. A case says what happens and lists what the host did, the events and the log. The harness checks that the opening and a yes are saved before the connection is asked for, and that nothing is sent on a closed one. It starts again from every start of each case's log, with the saves and answers after that failing in turn, and another session must then open and close. With functions, it also checks that none starts before its run is saved, that no call runs or is handed over twice, and that each call in the log has exactly one result at the end. Cases about going on after a lost connection cover it while nothing happens, during replies and while functions run, with failed saves, refusals and damaged messages. They too start again from every start of their logs. A table of logs says exactly what opening each of them does. The orders of playback, interruptions, function calls, news, saves and crashes are explored too ("Model checking").
+- **Live sessions have their own harness for the core,** in `core/live_tests.blood`, because their connection stays open while other requests come and go. A case says what happens and lists what the host did, the events and the log. The harness checks that the opening and a yes are saved before the connection is asked for, and that nothing is sent on a closed one. It starts again from every start of each case's log, with the saves and answers after that failing in turn, and another session must then open and close. With functions, it also checks that none starts before its run is saved, that no call runs twice, and that each call in the log has exactly one result at the end, with one `live_handed` at most. The same result may still be sent more than once: the harness allows that only after the session was ready again on a new connection, and the explorations of recovery check that no reply has begun since it was last sent. Cases about going on after a lost connection cover it while nothing happens, during replies and while functions run, with failed saves, refusals and damaged messages. They too start again from every start of their logs. A table of logs says exactly what opening each of them does. The orders of playback, interruptions, function calls, news, saves, lost connections, restarts and crashes are explored too ("Model checking").
 - **Tests of the core go only through its outer door:** inputs in, requests and events out. They never look inside. If the door changes, the harness is adapted and the cases stay as they are.
 - **A harness grows when a case needs it.** It is not designed in full beforehand. Cases saved from a session driven by hand are rows of the same table, in `core/saved_tests.blood`.
 - **The time to compile the tests is one of the figures measured on every merge.**
@@ -832,7 +832,7 @@ To stay small, the third exploration leaves out what the other two cover, and so
 
 In these three a time limit that runs out does so after the first piece of text and before the end of the reply. A time limit that runs out after the end is an answer to a request that is over: the harness gives it after every reply and checks that nothing changes.
 
-Run `blood test core/live_tests.blood` for five explorations of a live session. Three are about playback, and two about functions. The first three start from a session that is ready, without a policy. The service begins a reply, gives its words and 6 seconds of sound in one spoken part, and finishes it with its usage, always in that order. In the second and third, a reply without sound begins after that and ends. In between, in every order:
+Run `blood test core/live_tests.blood` for seven explorations of a live session. Three are about playback, two about functions, and two about going on after a lost connection or a restart. The first three start from a session that is ready, without a policy. The service begins a reply, gives its words and 6 seconds of sound in one spoken part, and finishes it with its usage, always in that order. In the second and third, a reply without sound begins after that and ends. In between, in every order:
 
 - The store answers the save that is waiting.
 - The host reports that 5 seconds were heard, or all 6. It answers a request to stop the sound with half a second more than it last reported, but no more than 6.
@@ -852,14 +852,14 @@ These three leave this out:
 
 - The opening, the policy, its limits and the timer, `AskReply`, a refusal by the service, and what a person said. Cases cover these. Functions have the two explorations below.
 - A second piece of news, and news with two more things in a session of two replies.
-- Going on after a lost connection or a crash. No service in the five explorations gives a handle, so there a lost connection ends the session. Cases cover the rest.
+- Going on after a lost connection or a crash. No service in these three or in the two about functions gives a handle, so there a lost connection ends the session. The last two explorations are about that.
 - Two replies with sound, a reply of several spoken parts, messages of the service in another order, and replies after the second.
 - More than three things happening before the store has caught up.
 - A second crash or a second failed save in one run. After a crash, one save can still fail.
 
 Two schedules that lead to the same state are followed once, as in the third exploration. The state is the log, the pending save, what the host has done, and what happened since the core last had nothing to save.
 
-The other two explore function calls, late results and news, one without a policy and one with. Both start from a session that is ready and has begun a reply. The service ends that reply with two calls, one to a function that is safe to repeat and one to a function that is not. It then begins a second reply and ends it, and the app stops the session. In between, in every order:
+Two more explore function calls, late results and news, one without a policy and one with. Both start from a session that is ready and has begun a reply. The service ends that reply with two calls, one to a function that is safe to repeat and one to a function that is not. It then begins a second reply and ends it, and the app stops the session. In between, in every order:
 
 - The store answers the save that is waiting.
 - Each function that runs returns, also after the session is over.
@@ -897,6 +897,39 @@ They leave this out:
 - A second crash or a second failed save in one run.
 
 They too follow each state once. Here the state is the log, the pending save, the open connection, the running functions, the open questions, which extra things happened, how many results were handed over, whether a reply is owed or asked for, and what happened since the core last had nothing to save. After the connection is closed, only the number of extra things counts, with whether a save failed and why the session ended. After a crash only the log and the pending save count, with whether a save failed and which functions returned before it, because a new core knows nothing else. A crash at the same log, after the same extra things and returns, is made once. If the core kept something else, these explorations could miss it.
+
+The last two explore lost connections and restarts. They start from a session that is ready, has a handle and has begun a reply, without a policy. The service ends that reply with one call, to a function that is not run again after a crash. On each new connection it says that the session is ready, and it begins and ends a reply whenever it is asked for one. In between, in every order:
+
+- The store answers the request that is waiting, and the function returns.
+- Extra things happen: a save fails; the app gives news; the connection is lost, at most twice, also before the session is ready on it; the host gives up on a new connection; the service begins a reply by itself; the app stops the session. Each but the lost connection comes at most once.
+
+The program can also crash once, at every one of these steps, when nothing is left to do, and after a save reached the store but before the answer. The log is then opened again, and the same goes on. As above, a crash is not an extra thing, and one save can still fail after it. The bounds are:
+
+| | Extra things in a run | Things that happen before the store has caught up |
+| --- | --- | --- |
+| More goes wrong | 3 | 1 |
+| A slower store | 2 | 2 |
+
+If the session is still open once nothing is left to do, the app stops it. Each run ends with another session opened and closed. The harness checks that:
+
+- the session goes on, unless a save failed, the host gave up or the app stopped it;
+- `live_resuming` is saved before a connection is asked for again, and there are never two connections;
+- news and results are sent only to a session that is ready, and not again on the same connection, or after a later reply that the log has;
+- when a reply is asked for, the service has all the news and results in the log, or has answered them, and no reply is under way or asked for;
+- at the end a reply has begun after each piece of news and each result;
+- the call runs at most once, also over the crash, and has exactly one result, which says how it ended. A run that the crash cut off is `unknown`, and a call that had not started can start after it;
+- an answer to a request that the core has moved on from changes nothing;
+- each session has one end, and the log opens again unchanged.
+
+They leave this out:
+
+- More than these bounds, and a second crash or a second failed save in one run, apart from the one after a crash.
+- A crash before the handle is saved, a handle that changes, and a service that gives none. Cases cover these.
+- A policy, its limits and the clock, news that needs more than one page, `Interrupt`, `AskReply`, refusals and damaged messages. Cases cover these.
+- Sound and playback, so also what was heard of a reply that was cut off. Cases cover this.
+- More than one call, a function that fails, and a second piece of news.
+
+They follow each state once. The state is the log, the pending request, whether the connection is open and ready, the reply that the service has begun or was asked for, what it got and what it answered, whether the function runs or has returned, which extra things happened, whether a save failed, where the log ended at the crash, and what happened since the core last had nothing to save. A crash at the same log, after the same extra things, return and answers, is made once.
 
 ### CI
 

@@ -238,7 +238,7 @@ fn Session.answer(mut s: Session, mut done: Done) -> bool {
         // No step declares a function, so the core has none to run.
         .Run { .. } => s.tell_core(.Failed { id, why: "no function can run here" }, mut done),
         // The core here has no policy, so it asks for none of these.
-        .AskPolicy { .. } | .AskFunction { .. } | .Timer { .. } => {
+        .AskPolicy { .. } | .AskFunction { .. } | .Timer { .. } | .Clock => {
             s.tell_core(.Failed { id, why: "there is no policy here" }, mut done)
         }
         // No step opens a live session, so none of these comes either.
@@ -336,6 +336,7 @@ fn shown_request(request: brainshard.Request) -> str {
         .AskPolicy { question, model } => "ask the policy about entry $question: $model",
         .AskFunction { question, name, arguments, .. } => "ask the policy about entry $question: $name $arguments",
         .Timer { seconds } => "say when $seconds seconds are over",
+        .Clock => "say what time it is",
         .AskLive { question, model } => "ask the policy about entry $question: a live session with $model",
         .Connect { model, first } => "connect to $model: $first",
         .Reconnect { model, first, .. } => "connect to $model again: $first",

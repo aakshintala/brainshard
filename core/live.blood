@@ -10,6 +10,8 @@ priv struct Live {
     /// The `live_opening`, or the `live_question` before that, or 0.
     entry: u64 = 0,
     limit: Limit = Limit {},
+    /// When the session opened, in seconds since 1970 began, if it has a limit in seconds.
+    opened: Option<u64> = .None,
     /// The request that opened the connection, until the session is over.
     link: Option<RequestId> = .None,
     timer: Option<RequestId> = .None,
@@ -129,6 +131,9 @@ priv const SHORTEN: str = "shorten_"
 /// The names of our requests for a reply begin with this.
 priv const REPLY_ASK: str = "ask_"
 
+/// Why a session ends at its limit in seconds.
+const TIME_OVER: str = "the session was not over when the policy's time limit ran out"
+
 /// The names of our messages with news begin with this.
 priv const NEWS: str = "news_"
 
@@ -232,8 +237,8 @@ fn Core.live_on(mut c: Core) -> Vec<Output> {
     // The log was opened again, and the connection went with the program that stopped.
     if c.live.stage is .Opened && c.live.link.is_none() && c.live.end.is_none() && !c.live.away {
         c.live.exact = false
-        // Nobody knows how much of a limit in seconds is left.
-        if !c.live.can_resume() || c.live.limit.seconds.is_some() {
+        // Without the time of the opening, nobody knows how much of a limit in seconds is left.
+        if !c.live.can_resume() || c.live.limit.seconds.is_some() && c.live.opened.is_none() {
             return c.end_live(.Unknown, "", "the log was opened again before the session was closed")
         }
         c.leave(.Crash)
@@ -251,11 +256,13 @@ fn Core.live_on(mut c: Core) -> Vec<Output> {
     }
     if c.live.end.is_none() && c.live.away && c.live.link.is_none() {
         if c.over_limit() is .Some(why) { return c.end_live(.Limit, "", why) }
+        // After a restart nothing keeps the time. Over a lost connection the timer runs on.
+        if c.live.limit.seconds.is_some() && c.live.timer.is_none() { return c.ask_time() }
         return c.fetch_settings()
     }
     if c.live.end.is_none() && c.live.away && c.live.told {
         if !c.live.unhanded.is_empty() { return c.fetch_owed() }
-        // The session goes on as if nothing had happened.
+        // All of it was sent, so one reply can answer it all. The session goes on as if nothing had happened.
         let outputs: Vec<Output> = if c.live.ask is .Owed { open: false } && c.live.reply.is_none() { c.send_ask() } else { [] }
         c.live.away = false
         outputs.append_move(c.live_on())
@@ -277,6 +284,7 @@ fn Core.live_on(mut c: Core) -> Vec<Output> {
         // A limit of nothing is reached before anything is opened.
         if c.over_limit() is .Some(why) { return c.end_live(.Limit, "", why) }
         if c.live.limit.seconds == .Some(0) { return c.end_live(.Limit, "", "the policy's limit is 0 seconds") }
+        if c.live.limit.seconds.is_some() && c.live.opened.is_none() { return c.ask_time() }
     }
     match c.live.stage {
         .New if c.policy => c.save(
@@ -290,6 +298,29 @@ fn Core.live_on(mut c: Core) -> Vec<Output> {
         }
         .Opened | .None => [],
     }
+}
+
+priv fn Core.ask_time(mut c: Core) -> Vec<Output> {
+    let request = c.next_request()
+    c.state = .LiveClock { request }
+    [.Ask { id: request, request: .Clock }]
+}
+
+/// Takes the time of day, for the opening or for what is left of the limit since then.
+fn Core.time_told(mut c: Core, now: u64) -> Vec<Output> {
+    c.state = .Talking
+    let .Some(opened) = c.live.opened else {
+        c.live.opened = .Some(now)
+        return c.live_on()
+    }
+    let .Some(seconds) = c.live.limit.seconds else { return c.live_on() }
+    if now < opened { return c.end_live(.Unknown, "", "the clock was set back, so nobody knows how much of the time limit is left") }
+    if now - opened >= seconds { return c.end_live(.Limit, "", TIME_OVER.clone()) }
+    let id = c.next_request()
+    c.live.timer = .Some(id)
+    let outputs: Vec<Output> = [.Ask { id, request: .Timer { seconds: seconds - (now - opened) } }]
+    outputs.append_move(c.live_on())
+    outputs
 }
 
 priv fn Core.fetch_settings(mut c: Core) -> Vec<Output> {
@@ -362,7 +393,7 @@ fn Core.live_fetched(mut c: Core, lines: Vec<str>) -> Vec<Output> {
         return c.save(.LiveResuming { id: c.entries + 1, live: c.live.entry }, .LiveReconnect { first })
     }
     let question: Option<u64> = if c.live.stage is .Allowed { .Some(c.live.entry) } else { .None }
-    let entry: Entry = .LiveOpening { id: c.entries + 1, question, model: c.live.model.clone(), voice: c.live.voice.clone() }
+    let entry: Entry = .LiveOpening { id: c.entries + 1, question, model: c.live.model.clone(), voice: c.live.voice.clone(), at: c.live.opened }
     c.save(move entry, .LiveConnect { first })
 }
 
@@ -422,7 +453,7 @@ priv fn Core.fetch_owed(mut c: Core) -> Vec<Output> {
     [.Ask { id: request, request: .Fetch { entries } }]
 }
 
-/// Sends what these lines hold. The log notes it after that, and a reply is asked for.
+/// Sends what these lines hold. The log notes it after that. A reply is asked for once all that is owed was sent.
 fn Core.send_again(mut c: Core, lines: Vec<str>) -> Vec<Output> {
     let .LiveResending { entries, .. } = move std.mem.replace(mut c.state, .Talking) else { return [] }
     if lines.len() != entries.len() { return c.end_live(.Failed, "", "the store returned ${lines.len()} of ${entries.len()} entries") }
@@ -455,8 +486,7 @@ fn Core.send_again(mut c: Core, lines: Vec<str>) -> Vec<Output> {
     }
     // After "stop now" the model keeps them, and says nothing.
     if !c.live.unwanted || c.live.ask is .Owed { .. } {
-        let free = c.live.ask is .None || c.live.ask is .Owed { open: false }
-        if free && c.live.reply.is_none() { outputs.append_move(c.send_ask()) } else { c.owe_ask() }
+        c.owe_ask()
     }
     outputs.append_move(c.live_on())
     outputs
@@ -541,7 +571,8 @@ fn Core.hear(mut c: Core, move heard: LiveHeard) -> Vec<Output> {
                 outputs.append_move(c.end_live(.Limit, "", why))
                 return outputs
             }
-            if c.live.ask is .Owed { .. } { outputs.append_move(c.send_ask()) }
+            // A reply asked for now could not answer what is still to be sent again.
+            if c.live.ask is .Owed { .. } && !c.live.away { outputs.append_move(c.send_ask()) }
         }
         .PersonSaid { text, used, .. } => {
             if !text.is_empty() { c.live.facts.push(.LivePersonSaid { live, text }) }
@@ -571,14 +602,14 @@ fn Core.hear(mut c: Core, move heard: LiveHeard) -> Vec<Output> {
             // No reply is known that the next request could wait for. After a refusal as busy there is one that the
             // core never heard begin, unless it has ended already.
             let free = c.live.reply.is_none() && (!busy || c.live.ended)
-            if free && c.live.ask is .Owed { .. } { outputs.append_move(c.send_ask()) }
+            if free && c.live.ask is .Owed { .. } && !c.live.away { outputs.append_move(c.send_ask()) }
         }
         .Unreadable { why } => {
             // It may have been a usage report.
             c.live.exact = false
             outputs.push(.Tell { event: .LiveUnreadable { live, why } })
         }
-        .Closed { code, why } => { return c.lose_link("$code", move why) }
+        .Closed { code, why } => { return c.lose_link("$code", move why, true) }
         .PersonBegan { .. } => {
             // The next reply answers that.
             c.live.cut_off = 0
@@ -714,12 +745,12 @@ fn Core.stop_live(mut c: Core) -> Vec<Output> {
 }
 
 /// The connection ended by itself. What was under way on a session that had begun is unknown. The session goes on over
-/// another one if the service can take it up again. One that is lost before it was ready ends it, so that a service
-/// that turns the session down is not asked again and again.
-fn Core.lose_link(mut c: Core, move code: str, move why: str) -> Vec<Output> {
+/// another one if the service can take it up again. Before a new connection is ready, the host may give up instead:
+/// then the connection was not `closed`, and that ends the session.
+fn Core.lose_link(mut c: Core, move code: str, move why: str, closed: bool) -> Vec<Output> {
     c.live.link = .None
     if c.live.ready { c.live.exact = false }
-    if c.live.ready && c.live.end.is_none() && c.live.can_resume() {
+    if (c.live.ready || c.live.away && closed) && c.live.end.is_none() && c.live.can_resume() {
         c.leave(.Lost)
         if c.state is .LiveResending { .. } { c.state = .Talking }
         return if c.state is .Talking { c.live_on() } else { [] }
@@ -732,7 +763,7 @@ fn Core.lose_link(mut c: Core, move code: str, move why: str) -> Vec<Output> {
 fn Core.end_live(mut c: Core, how: LiveEnd, move code: str, move why: str) -> Vec<Output> {
     let outputs = c.cut_live(how, move code, move why)
     // Otherwise a save is under way, and the end is saved after it.
-    if c.state is .Talking || c.state is .Asking { .. } || c.state is .LiveFetching { .. } || c.state is .LiveResending { .. } { outputs.append_move(c.live_on()) }
+    if c.state is .Talking || c.state is .Asking { .. } || c.state is .LiveClock { .. } || c.state is .LiveFetching { .. } || c.state is .LiveResending { .. } { outputs.append_move(c.live_on()) }
     outputs
 }
 

@@ -61,6 +61,8 @@ pub enum Input {
     Decided { question: u64, decision: Decision },
     /// Answers `Request.Timer`.
     TimeUp { id: RequestId },
+    /// Answers `Request.Clock` with the time of day, in whole seconds since 1970 began.
+    TimeIs { id: RequestId, seconds: u64 },
     /// Answers `Request.Run` with what the function returned, as the model will read it. The answers can
     /// come in any order, and while another request is unanswered.
     Result { id: RequestId, output: str },
@@ -74,14 +76,17 @@ pub enum Input {
     /// host can't run it, and the model is told why. After a question to the policy it counts as a no,
     /// and after a timer as the end of the time. After `Request.Connect` it means that the connection could
     /// not be made or was lost, which closes the live session unless the service can take it up again. After
-    /// `Request.Reconnect` it also means that the host gives up, and the session closes.
+    /// `Request.Reconnect`, and before the service has taken the settings again, it means that the host gives up, and
+    /// the session closes.
     Failed { id: RequestId, why: str },
     /// Open a live session. It ends with `Event.LiveClosed`, and no turn can begin before that.
     OpenLive { model: str, voice: str },
     /// One whole message on the connection that `Request.Connect` opened. The host has put
     /// `{"audio_bytes":N}` in the place of any sound in it.
     Live { id: RequestId, message: Vec<u8> },
-    /// That connection is over, with the code and reason of the WebSocket.
+    /// That connection is over, with the code and reason of the WebSocket, or with 1006 if none came. A session that
+    /// the service can take up again goes on with another `Request.Reconnect`, also if the one before it got no further
+    /// than this.
     LiveClosed { id: RequestId, code: u64, reason: str },
     /// The service on that connection will take the session up again for whoever shows it this handle, which takes the
     /// place of any earlier one. A session without one ends with its connection. The log keeps it.
@@ -122,6 +127,9 @@ pub enum Request {
     /// Say when this many seconds have passed. It comes just before the `Send` whose reply it limits, and
     /// is not needed any more once that reply has ended.
     Timer { seconds: u64 },
+    /// Say what time it is. Only a live session with a limit in seconds needs it, so that the limit still holds
+    /// after a restart.
+    Clock,
     /// Post this JSON to the model's service, at most once. The host adds the address and the key.
     /// Once the turn has ended, the rest of the reply is not needed.
     Send { path: str, body: str },
@@ -135,8 +143,9 @@ pub enum Request {
     /// microphone is sent before `Event.LiveReady`.
     Connect { model: str, first: str },
     /// The same for a session that lost its connection: show the service `handle`, so that it goes on with that
-    /// session. The host decides how long to wait before it connects. To give up, it answers with `Input.Failed`, and it
-    /// should if the service's last error was final, such as a wrong key.
+    /// session. The host decides how long to wait before it connects, and counts the connections that were lost before
+    /// `Event.LiveReady`, because the core asks again after each. To give up, it answers with `Input.Failed`, and it
+    /// should after too many of those, or if the service's last error was final, such as a wrong key.
     Reconnect { model: str, handle: str, first: str },
     /// Send this message on the connection that request `on` opened. It needs no answer.
     SendLive { on: RequestId, message: str },
@@ -289,6 +298,8 @@ priv enum State {
     Receiving { request: RequestId, timer: Option<RequestId>, reply: Incoming },
     /// Only functions, and the policy's answers about them, are still to come. `Core.calls` says which.
     Running,
+    /// The host is asked the time, for a live session with a limit in seconds.
+    LiveClock { request: RequestId },
     /// The instructions for a live session are being fetched.
     LiveFetching { request: RequestId },
     /// So is what a session that goes on has to send.
@@ -480,11 +491,12 @@ pub fn Core.step(mut c: Core, move input: Input) -> Vec<Output> {
         .Decided { question, decision } => c.decided(question, move decision),
         .TimeUp { id } => {
             if c.live.timer == .Some(id) {
-                return c.end_live(.Limit, "", "the session was not over when the policy's time limit ran out")
+                return c.end_live(.Limit, "", TIME_OVER.clone())
             }
             if !c.times(id) { return [] }
             c.out_of_time()
         }
+        .TimeIs { id, seconds } => if c.state is .LiveClock { .. } && c.waits_for(id) { c.time_told(seconds) } else { [] },
         .Result { id, output } => c.call_ended(id, .Done, move output),
         .Failed { id, why } => {
             if c.runs(id) { return c.call_ended(id, .Failed, "The function failed: $why") }
@@ -494,7 +506,7 @@ pub fn Core.step(mut c: Core, move input: Input) -> Vec<Output> {
             if c.live.timer == .Some(id) {
                 return c.end_live(.Failed, "", "the host could not keep the policy's time limit: $why")
             }
-            if c.live.link == .Some(id) { return c.lose_link("", move why) }
+            if c.live.link == .Some(id) { return c.lose_link("", move why, false) }
             if c.live.silenced(id).is_some() { return c.sound_stopped(id, .None) }
             if c.times(id) { return c.lose_reply(.Unknown, "the host could not keep the policy's time limit: $why", .None) }
             c.failed(id, move why)
@@ -782,8 +794,9 @@ priv fn Core.add(mut c: Core, move mark: Mark, bytes: u64) -> bool {
             c.live.model = model
             c.live.voice = voice
         }
-        .LiveOpening { model, voice, .. } => {
+        .LiveOpening { model, voice, at, .. } => {
             c.live.stage = .Opened
+            c.live.opened = at
             c.live.entry = entry
             c.live.model = model
             c.live.voice = voice
@@ -1026,6 +1039,10 @@ priv fn Core.failed(mut c: Core, id: RequestId, move why: str) -> Vec<Output> {
         } else {
             c.answer_policy(question, .No, Limit {}, "the policy could not answer: $why")
         },
+        .LiveClock { .. } => {
+            c.state = .Talking
+            c.end_live(.Failed, "", "the host could not keep the policy's time limit: $why")
+        }
         .LiveFetching { .. } | .LiveResending { .. } => {
             c.state = .Talking
             c.end_live(.Failed, "", move why)
@@ -1082,7 +1099,7 @@ priv fn Core.answer_policy(mut c: Core, question: u64, how: Ruling, limit: Limit
 /// Takes an answer about a function call, unless the question has one. It is saved at once or, if a save is
 /// under way, after that.
 priv fn Core.call_decided(mut c: Core, question: u64, move decision: Decision) -> Vec<Output> {
-    let busy = c.state is .Saving { .. } || c.state is .LiveFetching { .. } || c.state is .LiveResending { .. }
+    let busy = c.state is .Saving { .. } || c.state is .LiveClock { .. } || c.state is .LiveFetching { .. } || c.state is .LiveResending { .. }
     if !(busy || c.state is .Running || c.state is .Talking) { return [] }
     let .Some(at) = c.asked_call(question) else { return [] }
     if !c.calls[at].pending() || !(c.calls[at].ask is .Open { said: .None, .. }) { return [] }
@@ -1417,7 +1434,7 @@ priv fn Core.refusal(c: Core) -> Option<Refusal> {
         .Closed => .Some(.NotOpen),
         .Blank => .Some(.NeedsInstructions),
         .Reading { .. } | .Saving { .. } | .Fetching { .. } | .Receiving { .. } | .Asking { .. } | .Running => .Some(.Busy),
-        .LiveFetching { .. } | .LiveResending { .. } | .Talking => .Some(.Busy),
+        .LiveClock { .. } | .LiveFetching { .. } | .LiveResending { .. } | .Talking => .Some(.Busy),
         .Ready => .None,
     }
 }
@@ -1427,7 +1444,7 @@ priv fn Core.waits_for(c: Core, id: RequestId) -> bool {
         .Reading { request } | .Saving { request, .. } => request == id,
         .Fetching { request, .. } | .Receiving { request, .. } => request == id,
         .Asking { request, .. } => request == .Some(id),
-        .LiveFetching { request } | .LiveResending { request, .. } => request == id,
+        .LiveClock { request } | .LiveFetching { request } | .LiveResending { request, .. } => request == id,
         .Closed | .Blank | .Running | .Talking | .Ready => false,
     }
 }

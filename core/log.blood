@@ -52,8 +52,9 @@ priv enum Entry {
     TurnEnded { id: u64, turn: u64, how: Ending, @std.Json(omit_empty) why: str },
     /// The policy is about to be asked whether a live session may open. A `policy_answer` answers it.
     LiveQuestion { id: u64, model: str, voice: str },
-    /// The connection is about to be opened. `question` is the one that the policy said yes to.
-    LiveOpening { id: u64, @std.Json(omit_empty) question: Option<u64>, model: str, voice: str },
+    /// The connection is about to be opened. `question` is the one that the policy said yes to. `at` is the time, in
+    /// seconds since 1970 began, if that yes had a limit in seconds.
+    LiveOpening { id: u64, @std.Json(omit_empty) question: Option<u64>, model: str, voice: str, @std.Json(omit_empty) at: Option<u64> },
     /// The service took the settings of session `live`, which is its `live_opening`.
     LiveReady { id: u64, live: u64 },
     /// The service will take the session up again for whoever shows it this handle. The last one counts.
@@ -205,7 +206,7 @@ priv enum Mark {
     Result { reply: u64, call_id: str, how: Outcome },
     Ended { turn: u64, how: Ending },
     LiveQuestion { model: str, voice: str },
-    LiveOpening { question: Option<u64>, model: str, voice: str },
+    LiveOpening { question: Option<u64>, model: str, voice: str, at: Option<u64> },
     LiveReady { live: u64 },
     LiveHandle { live: u64, handle: str },
     LiveResuming { live: u64 },
@@ -276,7 +277,7 @@ priv fn mark_of(entry: Entry) -> Mark {
         .FunctionResult { reply, call_id, how, .. } => .Result { reply, call_id: call_id.clone(), how },
         .TurnEnded { turn, how, .. } => .Ended { turn, how },
         .LiveQuestion { model, voice, .. } => .LiveQuestion { model: model.clone(), voice: voice.clone() },
-        .LiveOpening { question, model, voice, .. } => .LiveOpening { question, model: model.clone(), voice: voice.clone() },
+        .LiveOpening { question, model, voice, at, .. } => .LiveOpening { question, model: model.clone(), voice: voice.clone(), at },
         .LiveReady { live, .. } => .LiveReady { live },
         .LiveHandle { live, handle, .. } => .LiveHandle { live, handle: handle.clone() },
         .LiveResuming { live, .. } => .LiveResuming { live },
