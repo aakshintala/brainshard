@@ -35,7 +35,7 @@ priv enum Mark {
     Item { kind: ItemKind },
     Call { turn: u64 },
     Reply { call: u64 },
-    Ended { turn: u64 },
+    Ended { turn: u64, how: Ending },
 }
 
 /// Why a line can't be read.
@@ -65,6 +65,6 @@ priv fn mark_of(entry: Entry) -> Mark {
         .Message { .. } => .Item { kind: .Message },
         .ModelCall { turn, .. } => .Call { turn },
         .Reply { call, .. } => .Reply { call },
-        .TurnEnded { turn, .. } => .Ended { turn },
+        .TurnEnded { turn, how, .. } => .Ended { turn, how },
     }
 }

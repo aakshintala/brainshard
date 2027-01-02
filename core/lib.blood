@@ -138,6 +138,8 @@ pub struct Core {
     priv turn: u64,
     /// The model call still without a reply in the log, or 0.
     priv call: u64,
+    /// The reply of the turn still open. The model is sent it only once the turn has ended as done.
+    priv reply: Option<Item>,
     priv items: Vec<Item>,
     priv state: State,
 }
@@ -145,7 +147,7 @@ pub struct Core {
 /// `run` must differ from that of every earlier core for the same log whose answers could still
 /// arrive. A counter will do. The core has no source of random numbers to choose one itself.
 pub fn Core.new(run: u64, move model: Model) -> Core {
-    Core { run, model, requests: 0, entries: 0, turn: 0, call: 0, items: [], state: .Closed }
+    Core { run, model, requests: 0, entries: 0, turn: 0, call: 0, reply: .None, items: [], state: .Closed }
 }
 
 /// Takes one input and returns what the host must do and what it may want to know, in order.
@@ -175,6 +177,7 @@ priv fn Core.open(mut c: Core) -> Vec<Output> {
     c.entries = 0
     c.turn = 0
     c.call = 0
+    c.reply = .None
     c.items.clear()
     c.read_on()
 }
@@ -228,7 +231,8 @@ priv fn Core.add(mut c: Core, mark: Mark, bytes: u64) -> bool {
     let in_place = match mark {
         .Format => entry == 1,
         .Item { kind } => if kind == .Instructions { entry == 2 } else { entry > 2 },
-        .Call { turn } | .Ended { turn } => turn != 0 && turn == c.turn,
+        .Call { turn } => turn != 0 && turn == c.turn,
+        .Ended { turn, how } => turn != 0 && turn == c.turn && (how != .Done || c.reply.is_some()),
         .Reply { call } => call != 0 && call == c.call,
     }
     if !in_place { return false }
@@ -240,14 +244,20 @@ priv fn Core.add(mut c: Core, mark: Mark, bytes: u64) -> bool {
             if kind == .Message {
                 c.turn = entry
                 c.call = 0
+                c.reply = .None
             }
         }
-        .Call { .. } => { c.call = entry }
+        .Call { .. } => {
+            c.call = entry
+            c.reply = .None
+        }
         .Reply { .. } => {
-            c.items.push(Item { entry, kind: .Reply, bytes })
+            c.reply = .Some(Item { entry, kind: .Reply, bytes })
             c.call = 0
         }
-        .Ended { .. } => {
+        .Ended { how, .. } => {
+            if how == .Done && c.reply is .Some(reply) { c.items.push(reply) }
+            c.reply = .None
             c.turn = 0
             c.call = 0
         }

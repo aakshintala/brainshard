@@ -92,7 +92,7 @@ fn join<T>(move first: Vec<T>, move second: Vec<T>) -> Vec<T> {
     first
 }
 
-/// What a log holds for the model.
+/// What a log holds for the model. A reply counts once its turn has ended as done.
 fn items_of(log: Vec<str>) -> Vec<Item> {
     let items: Vec<Item> = []
     for i in 0..log.len() {
@@ -100,7 +100,7 @@ fn items_of(log: Vec<str>) -> Vec<Item> {
             .Instructions
         } else if log[i].starts_with(r#"{"kind":"message""#) {
             .Message
-        } else if log[i].starts_with(r#"{"kind":"reply""#) {
+        } else if log[i].starts_with(r#"{"kind":"reply""#) && i + 1 < log.len() && log[i + 1].ends_with(r#""how":"done"}"#) {
             .Reply
         } else {
             continue
@@ -197,6 +197,20 @@ fn bad_replies() -> Vec<BadReply> {
             why: "the reply holds no message",
         },
         BadReply {
+            name: "a completed response whose text is missing",
+            reply: Reply {
+                body: "data: {\"type\":\"response.completed\",\"response\":{\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\"}]}]}}\n\n",
+            },
+            why: "the reply's output can't be read: expected field at byte 21 of it",
+        },
+        BadReply {
+            name: "a completed response with a kind of content nobody knows",
+            reply: Reply {
+                body: "data: {\"type\":\"response.completed\",\"response\":{\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"dream\",\"text\":\"Hi\"}]}]}}\n\n",
+            },
+            why: "the reply holds content that was not asked for: dream",
+        },
+        BadReply {
             name: "a function call, though no function was offered",
             reply: Reply {
                 body: "data: {\"type\":\"response.completed\",\"response\":{\"output\":[{\"type\":\"function_call\"}]}}\n\n",
@@ -236,6 +250,14 @@ fn bad_reply_case(bad: BadReply) -> Case {
 
 /// A turn that one failed request spoils.
 fn failure_cases() -> Vec<Case> {
+    let unended = goes_wrong(
+        "the end of the turn can't be saved, so the model is not sent the reply again", [.FailAfter { n: 5 }], [hi()],
+        [.Text { text: "Hi" }, .TurnEnded { turn: 3, how: .Failed, why: "disk full" }], [CALL.clone(), ANSWER.clone()],
+    )
+    unended.sent = .Some([
+        r#"{"model":"m","stream":true,"store":false,"instructions":"Be brief.","input":[{"role":"user","content":"Hello"}]}"#.clone(),
+        r#"{"model":"m","stream":true,"store":false,"instructions":"Be brief.","input":[{"role":"user","content":"Hello"},{"role":"user","content":"Again"}]}"#.clone(),
+    ])
     let full: Event = .TurnEnded { turn: 3, how: .Failed, why: "disk full" }
     let failed = r#"{"kind":"turn_ended","id":4,"turn":3,"how":"failed","why":"disk full"}"#
     let short = "the store returned 1 of 2 entries"
@@ -250,10 +272,7 @@ fn failure_cases() -> Vec<Case> {
             "the reply can't be saved", [.FailAfter { n: 4 }], [hi()],
             [.Text { text: "Hi" }, full.clone()], [CALL.clone()],
         ),
-        goes_wrong(
-            "the end of the turn can't be saved", [.FailAfter { n: 5 }], [hi()],
-            [.Text { text: "Hi" }, full.clone()], [CALL.clone(), ANSWER.clone()],
-        ),
+        unended,
     ]
 }
 
@@ -435,6 +454,7 @@ fn damaged() -> Vec<Damaged> {
         Damaged { name: "a model call outside a turn", log: [FORMAT, BRIEF, r#"{"kind":"model_call","id":3,"turn":2,"model":"m"}"#], entry: 3 },
         Damaged { name: "a reply nobody asked for", log: [FORMAT, BRIEF, HELLO, r#"{"kind":"reply","id":4,"call":3,"model":"m","output":[{"type":"message","content":[]}]}"#], entry: 4 },
         Damaged { name: "a reply that can't be sent again", log: [FORMAT, BRIEF, HELLO, CALL, r#"{"kind":"reply","id":5,"call":4,"model":"m","output":{}}"#], entry: 5 },
+        Damaged { name: "a turn that is done without a reply", log: [FORMAT, BRIEF, HELLO, r#"{"kind":"turn_ended","id":4,"turn":3,"how":"done"}"#], entry: 4 },
         Damaged { name: "a turn that ends twice", log: [FORMAT, BRIEF, HELLO, CALL, ANSWER, DONE, r#"{"kind":"turn_ended","id":7,"turn":3,"how":"done"}"#], entry: 7 },
         Damaged { name: "an id too large for a number", log: [FORMAT, r#"{"kind":"instructions","id":99999999999999999999,"text":""}"#], entry: 2 },
     ]

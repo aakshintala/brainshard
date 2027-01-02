@@ -73,10 +73,10 @@ A message begins a turn. Each step waits for the one before it:
 How a turn ends:
 
 - **Done** when the whole reply and the ending are saved.
-- **Failed** when the service reports an error or stops early, when its message can't be read, when the reply holds no message or something that was not asked for, when the history can't be fetched, or when a save fails. After a failed save, that ending may not be in the log (rule 3).
+- **Failed** when the service reports an error or stops early, when its message can't be read, when the reply holds no message or something that was not asked for, when a part of the message lacks its text, when the history can't be fetched, or when a save fails. After a failed save, that ending may not be in the log (rule 3).
 - **Unknown** when the request was handed to the host and no whole reply came back. The core does not send it again.
 
-Text that came before a failure is not saved. The message stays, so the model sees it on the next turn. An answer to a request the core is not waiting for is ignored, so a host may pass on the rest of a reply whose turn has ended, or close the connection.
+Text that came before a failure is not saved, with one exception: when the reply was saved and the ending could not be, the reply stays in the log. Either way the model is not sent it on later turns, also after the log is opened again, because a reply counts only once its turn has ended as done. The message does stay, so the model sees it on the next turn. An answer to a request the core is not waiting for is ignored, so a host may pass on the rest of a reply whose turn has ended, or close the connection.
 
 **Not built yet:** finishing a turn that a crash left open. For now the core opens such a log, and the next message begins a new turn. There is also no limit yet on the size of one message from a service.
 
@@ -195,7 +195,7 @@ Each line is one flat JSON object with its `kind` and its `id`. The ids count up
 | `message` | `text`: something the app gave the model to read. It begins a turn, which is named by this entry's id |
 | `model_call` | `turn`, `model`. The request is about to be sent |
 | `reply` | `call`: the `model_call` it answers; `model`; `output`: the service's own items, private reasoning included |
-| `turn_ended` | `turn`; `how`: `done`, `failed` or `unknown`; `why`, unless it is done |
+| `turn_ended` | `turn`; `how`: `done`, which needs a `reply` before it, `failed` or `unknown`; `why`, unless it is done |
 
 ```json
 {"kind":"format","id":1,"version":1}
