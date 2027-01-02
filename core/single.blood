@@ -312,6 +312,9 @@ pub struct Single {
     priv latest: u64 = 0,
     /// The log has a `single_restart`.
     priv restarted: bool = false,
+    /// It had one when it was opened. The clock may have been read after that, and the log doesn't say what it showed. So
+    /// nobody can tell whether it has gone back since, and the key is not trusted again.
+    priv clock_lost: bool = false,
     /// Why nobody knows what became of the start.
     priv lost: str = "",
     priv giving_up: GivingUp = .No,
@@ -545,6 +548,7 @@ priv fn Single.lines_read(mut c: Single, lines: Vec<str>) -> Vec<SingleOutput> {
             c.state = .Blank
             return told(.NeedsCall)
         }
+        c.clock_lost = c.restarted
         let outputs = told(.Opened { name: call.name.clone() })
         if c.end.is_some() { outputs.append_move(c.tell_end(true)) }
         if c.cost is .Some(cost) { outputs.push(.Tell { event: .Cost { cost: cost.clone(), saved: true } }) }
@@ -676,7 +680,7 @@ priv fn Single.never_sent(c: Single) -> bool { !c.job_saved && !c.restarted && !
 priv fn Single.guard(c: Single) -> Option<Safeguard> {
     let rules = c.rules()
     if rules.finds { return if rules.refuses_used_names { .Some(.Name) } else { .None } }
-    if rules.same_key_seconds.is_some() && c.sent_at.is_some() { .Some(.Key) } else { .None }
+    if rules.same_key_seconds.is_some() && c.sent_at.is_some() && !c.clock_lost { .Some(.Key) } else { .None }
 }
 
 /// The next step from what the log says and from what it still lacks.
@@ -1133,8 +1137,9 @@ priv fn Single.job_heard(mut c: Single, broke: str) -> Vec<SingleOutput> {
             }
         }
         .Cancel => {
-            // Nobody knows whether it was taken. The next look says whether it has to be asked again.
-            if passing || status == 0 { return c.wait(.None, "the service may not have been asked to cancel: $why") }
+            // Nobody knows whether it was taken, also if the connection was lost after a good status. The next look says
+            // whether it has to be asked again.
+            if passing || status == 0 || !broke.is_empty() { return c.wait(.None, "the service may not have been asked to cancel: $why") }
             c.giving_up = .Answered
             let outputs = told(.CancelAnswered {
                 how: if refused { .Refused } else { .Accepted }, why: if refused { why } else { "" },

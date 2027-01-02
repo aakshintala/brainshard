@@ -1027,6 +1027,12 @@ fn lost_start_cases() -> Vec<SingleCase> {
             log: ruled_log(KEYED_JSON, SENDING_AT, join([again_line(4, "key")], over_lines(5, "unknown", gone_back))), ..keyed.clone()
         },
         SingleCase {
+            name: "the clock may have gone back since a second start before the crash",
+            before: ruled_log(KEYED_JSON, SENDING_AT, [again_line(4, "key")]), clocks: [], starts: [], acts: [], gets: [],
+            events: opened([ends(.Unknown, NEVER_SAVED), costs(.Unknown)]),
+            log: ruled_log(KEYED_JSON, SENDING_AT, join([again_line(4, "key")], over_lines(5, "unknown", NEVER_SAVED))), ..keyed.clone()
+        },
+        SingleCase {
             name: "the time can't be told before the second start", clocks: [.None, .Some(1000)], acts: [check(), check()],
             events: opened(join_events([waits("the host could not tell the time: no clock"), STARTED.clone(), waits("")], video_made())),
             log: ruled_log(KEYED_JSON, SENDING_AT, join([again_line(4, "key"), again_line(5, "key"), job_line(6)], made_lines(7))),
@@ -1095,6 +1101,18 @@ fn give_up_cases() -> Vec<SingleCase> {
                 waits("the service may not have been asked to cancel: the service answered 503: No such video"), cancel_heard(.Accepted, ""),
             ], video_made())),
             ..made_anyway.clone()
+        },
+        SingleCase {
+            name: "a cancel whose connection is lost after a good status is asked again after a look",
+            looks: [
+                looks(JOB_WORKING), Look { reply: Reply { body: "{}", breaks: true } }, looks(JOB_WORKING), looks("{}"), looks(JOB_STOPPED),
+            ],
+            acts: [cancel.clone(), check()], gets: [LOOK.clone(), JOB_STOP.clone(), LOOK.clone(), JOB_STOP.clone(), LOOK.clone()],
+            events: made([
+                STARTED.clone(), waits(""), GIVEN_UP.clone(), waits("the service may not have been asked to cancel: connection lost"),
+                cancel_heard(.Accepted, ""), ends(.Cancelled, stopped), costs(.Unknown),
+            ]),
+            log: ruled_log(STOPS_JSON, SENDING, join([job_line(4), cancel_line(5)], over_lines(6, "cancelled", stopped))), ..made_anyway.clone()
         },
         SingleCase {
             name: "a cancel that comes too late, while the service says that the video is made", looks: [],
@@ -1424,9 +1442,10 @@ fn restart_single(case: SingleCase, n: u64, page: u64) needs { std.test.Asserts 
     }
     let rules = case.call.jobs ?? JobRules {}
     let lost = sending && !known && !ended
-    // The made-up service finds every job by its name, if it can. The clock says that a key is still valid.
+    // The made-up service finds every job by its name, if it can. The clock says that a key is still valid,
+    // which is not enough once the log has a second start: a later time may have been read before the crash.
     let resends = lost && !rules.finds && rules.same_key_seconds.is_some() && start[2].contains("\"at\":")
-        && count(start, "single_cancel") == 0
+        && count(start, "single_cancel") == 0 && count(start, "single_restart") == 0
     // A job that is started only now waits until somebody asks for it.
     let first = if is_job && (resends || !sending && !ended && !refused) { SingleCase { acts: [check()], ..again.clone() } } else { again.clone() }
     let w = play_single(first, 2, page, start)
