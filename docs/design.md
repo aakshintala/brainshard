@@ -1,6 +1,6 @@
 # Design of the core
 
-This is how the core of Brainshard is meant to work. So far the core can begin a conversation, take turns with a model over OpenAI's Responses API, have the host run the functions the model calls, and rebuild from its log. There is no policy yet, and no host sends its requests to a real service. What surrounds it is in [around-the-core.md](around-the-core.md): the *kit*, which is the ready-made parts, and the *bindings*, which make both feel natural in each language.
+This is how the core of Brainshard is meant to work. So far the core can begin a conversation, take turns with a model over OpenAI's Responses API, have the host run the functions the model calls, and rebuild from its log. An app can have a policy for model calls. There is no policy for functions yet, and no host sends its requests to a real service. What surrounds it is in [around-the-core.md](around-the-core.md): the *kit*, which is the ready-made parts, and the *bindings*, which make both feel natural in each language.
 
 A statement with no mark is settled, and can still be reopened with a reason. **Proposed** marks what has been suggested but not agreed. "Open" at the end lists what nobody has decided.
 
@@ -89,6 +89,8 @@ Text that came before a failure is not saved, with one exception: when the reply
 
 If the app was told that a turn failed and the store could not take that ending, opening the log tells it a second ending, which is the one that counts. If a later message follows such a turn in the log, the turn stays as it is, and only the last one is finished.
 
+An app with a policy has more steps in such a turn. "Model calls, as built" gives them.
+
 **Not built yet:** a limit on the size of one message from a service.
 
 ### A round with functions, as built
@@ -100,7 +102,7 @@ When a saved reply calls functions, the turn goes on until a reply calls none:
 3. **Take the answers in any order.** `Result` carries the text for the model. `Failed` means that the function failed, or that the host can't run it, and the model is told so. Each is saved as a `function_result`. Only the first answer to a run counts.
 4. **Once every result is saved, ask the model again.** It is sent the reply's own function calls unchanged, and then the results in the order of the calls.
 
-There is no event for a function that starts or ends, since the host sees both. There is no policy, timeout, cancelling or limit on rounds yet, so a function that never answers holds its turn open.
+There is no event for a function that starts or ends, since the host sees both. There is no policy, timeout or cancelling for functions yet, so a function that never answers holds its turn open. Nothing limits the rounds except a policy, which is asked before each model call.
 
 **After a crash,** the log says which calls have no result:
 
@@ -143,7 +145,7 @@ Each is a first-class interface. Work that takes minutes runs as a job: the core
 5. Ask the policy about every call, then run the approved ones side by side.
 6. Return every result to the model in the order the calls were made.
 
-Steps 3, 4 and 6 are built, and so is step 5 without the policy. "A round with functions, as built" says how.
+Steps 2, 3, 4 and 6 are built, and so is step 5 without the policy. "Model calls, as built" and "A round with functions, as built" say how.
 
 A reply with no function call ends the turn. **Proposed:** before it ends, the core asks once more for anything to add, and asks the policy whether to accept "done".
 
@@ -184,6 +186,36 @@ The core asks:
 - when the model says it is done.
 
 The answer to a function call is yes, no or wait. **Proposed:** "wait" parks the question under a number that is part of the saved state, so the answer can come minutes later or after a restart.
+
+### Model calls, as built
+
+An app that has a policy makes its core with `Core.with_policy`. With `Core.new` nothing is asked, and the log and the events are the same as without this section. With a policy, each model call goes like this:
+
+1. Save the question, which names the model.
+2. Ask the app with `AskPolicy`. It gives the question's number in the log and the model.
+3. Save the answer, which the app gives with `Decided` and the question's number. Only the first yes or no counts.
+4. After a yes, fetch the entries, save the `model_call` and send the request, as in any turn. After a no, nothing is sent, and the turn ends as failed with the policy's reason.
+5. Save the reply, if a whole one came, and then what the call used. Tell the app with `Usage`. Then the functions run, or the turn ends.
+
+**This adds three saves to each model call:** the question, the answer and the usage. A no costs two.
+
+- **A yes is good for one call to the model it names.** After a restart it still holds, with its limits, and is not asked for again. If the app has since changed the model, the core asks a new question.
+- **Wait. Proposed:** the question stays open, and so does its turn. The app gives the answer whenever it has one. Opening the log asks an open question again under the same number, even if the app no longer has a policy.
+- **A policy that fails to answer has said no.** The reason says that it could not answer.
+- **A limit in tokens** goes to the service as `max_output_tokens`, which also counts private reasoning. When the service stops there, the turn ends as failed and the reason names the limit.
+- **A limit in seconds** is kept by the host. The core asks for it with `Timer` just before `Send`, and the host answers `TimeUp`. If the reply is not over by then, the turn ends as unknown, and the rest of the reply is ignored. The same happens if the host can't keep the time.
+- **Usage is logged and told for every call that the policy allowed,** also when the reply failed. When the service gives no figure, or one that can't be read, the usage is unknown, never zero.
+
+When a save fails, the turn ends as failed, as in any turn. A question or an answer that is not in the log does not count, and the next message asks a new question. Usage that could not be saved is still told.
+
+When the log ends inside such a turn, opening it goes on from the last entry:
+
+| Last entry | What the core does |
+|---|---|
+| `policy_question` | It asks the same question again |
+| `policy_answer` | After a yes it goes on to the call. After a no it ends the turn |
+| `model_call`, or a `reply` to a call that the policy allowed | It saves the usage as unknown, because only the stopped program could have heard it, and tells the app. Then it goes on as for any turn |
+| `usage` | It goes on as if the entry before it were the last |
 
 ### Functions
 
@@ -235,9 +267,9 @@ Any other keyword is refused, such as `anyOf`, `$ref`, `pattern`, `format` or `m
 
 ### Spending
 
-Spending is policy. Before each model call the core asks, and obeys "no", "wait", or "yes, up to this many tokens or seconds". Afterwards it reports the usage, and says so when the provider gave none. It holds no prices, totals or groups.
+Spending is policy. Before each model call the core asks, and obeys "no", "wait", or "yes, up to this many tokens or seconds". Afterwards it reports the usage, and says so when the provider gave none. It holds no prices, totals or groups. "Model calls, as built" says how this works for ordinary model calls. Nothing is built for live sessions.
 
-Replies that a live service starts by itself are not approved one by one. The core asks before the session opens, and a limit that came with that yes covers the whole session. When the reported usage reaches the limit, the core closes the session. Reports arrive after the fact, so a session can go somewhat over. A limit in seconds needs no report: the core asks the host to say when the time is up. A limit in tokens worked in an experiment, and went over by at most 40 tokens in 1,400 with made-up services. A limit in seconds has not been tried.
+Replies that a live service starts by itself are not approved one by one. The core asks before the session opens, and a limit that came with that yes covers the whole session. When the reported usage reaches the limit, the core closes the session. Reports arrive after the fact, so a session can go somewhat over. A limit in seconds needs no report: the core asks the host to say when the time is up. A limit in tokens worked in an experiment, and went over by at most 40 tokens in 1,400 with made-up services. A limit in seconds has not been tried in a live session.
 
 The ready-made policy holds the prices and the budget. It refuses, with a helpful message, when a money limit is set and the price is unknown. One policy given to several agents is one shared budget, so it sets money aside when it says yes. When a call's cost stays unknown, it keeps that money set aside, so a run of unknown costs cannot pass the budget unseen. In a live session, one yes at the start is too coarse for a hard money limit. There the host also sets aside the most that each request and each stretch of speech could cost, before sending it, and replaces that with the reported usage. An experiment did this with a real service. A reply cut off by a lost connection never got a report, so its money stayed set aside. A budget that runs out during a reply lets the reply finish, unless the app chose the strict setting.
 
@@ -261,8 +293,11 @@ Each line is one flat JSON object with its `kind` and its `id`. The ids count up
 | `format` | `version`. Always entry 1 |
 | `instructions` | `text`; `functions`, unless there are none: a list of `name`, `description`, `schema` and `safe_to_repeat`. Always entry 2 for now |
 | `message` | `text`: something the app gave the model to read. It begins a turn, which is named by this entry's id |
+| `policy_question` | `turn`, `model`. The policy is about to be asked whether this model may be called |
+| `policy_answer` | `question`: the `policy_question` it answers; `how`: `yes` or `no`; after a yes, `tokens` and `seconds`, each only if the policy set that limit; after a no, `why`, unless it is empty |
 | `model_call` | `turn`, `model`. The request is about to be sent |
 | `reply` | `call`: the `model_call` it answers; `model`; `output`: the service's own items, private reasoning included |
+| `usage` | `call`: the `model_call`; `tokens`: `input` and `output` as the service counted them, or `null` when that is unknown. One for each call that a policy allowed, missing only if a save failed and a new message followed; none for other calls |
 | `function_run` | `reply`, `call_id`: the call. The function is about to run. A second one for the same call is valid only if the function is safe to repeat, and has `earlier`: `unknown`, which is how the run before it ended |
 | `function_result` | `reply`, `call_id`; `how`: `done`, `failed` (also when a failed save kept it from starting), `refused` (it failed a check and did not run) or `unknown`; `output`: the exact text the model is sent, also when it says what went wrong. Exactly one for each call |
 | `turn_ended` | `turn`; `how`: `done`, which needs a `reply` before it, `failed` or `unknown`; `why`, unless it is done |
@@ -274,6 +309,18 @@ Each line is one flat JSON object with its `kind` and its `id`. The ids count up
 {"kind":"model_call","id":4,"turn":3,"model":"m"}
 {"kind":"reply","id":5,"call":4,"model":"m","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Hi"}]}]}
 {"kind":"turn_ended","id":6,"turn":3,"how":"done"}
+```
+
+With a policy, the same turn has three more entries:
+
+```json
+{"kind":"message","id":3,"text":"Hello"}
+{"kind":"policy_question","id":4,"turn":3,"model":"m"}
+{"kind":"policy_answer","id":5,"question":4,"how":"yes","tokens":100,"seconds":30}
+{"kind":"model_call","id":6,"turn":3,"model":"m"}
+{"kind":"reply","id":7,"call":6,"model":"m","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Hi"}]}]}
+{"kind":"usage","id":8,"call":6,"tokens":{"input":12,"output":5}}
+{"kind":"turn_ended","id":9,"turn":3,"how":"done"}
 ```
 
 The calls themselves are in the reply's `output`, and are not written twice. No `message`, `model_call` or `turn_ended` can come before each of them has its result.
@@ -297,8 +344,8 @@ These kinds are still to come. They were listed before the format was chosen. Th
 
 | For | Entries |
 |---|---|
-| A plain turn | its usage |
-| Functions | each change to the list of functions; the policy's question and its answer, which can come much later |
+| A plain turn | the usage of a call that no policy was asked about |
+| Functions | each change to the list of functions; the policy's question about a call and its answer, which can come much later |
 | Live conversations | session about to open, ready, lost and closed; what a person said; a reply that began, was finished, was heard up to a point, or was interrupted and by what; a text or result handed to the service; a gap; a usage report; a request the service refused |
 | Jobs and single calls | the intent, with our own name for it; the service's id, and when the result must be collected by; a new link; a request to cancel; how it ended; its cost |
 | The view | a swap; a rewind to an entry; an entry marked temporary |
@@ -370,7 +417,7 @@ Neither undoes what functions did. **Proposed:** a rewind stops what is still ru
 
 Each rule needs a test. The first four also need a property test over random orders of events, and a model check whose limits are written down.
 
-1. **Save first.** Nothing with an outside effect starts until the entry that leads to it is saved: functions, jobs, model calls and opening a live session. For model calls this adds one save to each call; that cost has to be measured.
+1. **Save first.** Nothing with an outside effect starts until the entry that leads to it is saved: functions, jobs, model calls and opening a live session. For model calls this adds one save to each call, and three more with a policy ("Model calls, as built"); that cost has to be measured.
 2. **Never repeat a function by surprise.** If a crash leaves a call without a result, its outcome is recorded as unknown and the model is told. The core runs it again only if it is marked safe to repeat, and saves that it does so first. That entry records the earlier run as unknown, and the result tells the model of it.
 3. **Every turn ends,** as done, cancelled, failed or unknown, even when the host cannot do what it was asked. A single call can also end as lost. If a save fails, the turn ends as failed: the app is told, and nothing that waits on that save starts. A single call ends as unknown instead if its request had already been sent. That ending is not in the log, because the store could not take it; a rebuild finds the turn still open and carries on under rules 2, 4 and 5.
 4. **Any start of the log is a valid state.** Rebuilding from the first *n* entries gives an agent that can carry on, for every *n*.
@@ -517,7 +564,7 @@ Every line of test code has to pay for itself many times over.
   1. *The core,* in a made-up world with its own clock, network, store and crashes. Most cases live here.
   2. *Each service connector:* recorded messages in, their meaning out, and damaged messages.
   3. *The finished library,* in Python and in a web page: a few of the core's cases, to prove the wiring.
-- **The harness does the multiplying.** The core's harness runs each case straight through, then again from every start of its log, as if the program had been killed there, and checks the rules each time: nothing is sent before its `model_call` is saved, or twice for one; each request holds what the log up to it leads to; every turn ends once; no function starts before its `function_run` is saved, or twice unless it is safe to repeat; each call has one result; a log that the core wrote opens again; and late, repeated or older answers change nothing. What a restart should do follows from the last entry, so a case does not say it. A case with functions says what each one returns and in which order. After a restart a safe function may run again and results may come in another order, so those logs are compared without their `function_run` entries and numbers. A new check in the harness covers every case already written.
+- **The harness does the multiplying.** The core's harness runs each case straight through, then again from every start of its log, as if the program had been killed there, and checks the rules each time: nothing is sent before its `model_call` is saved, or twice for one; each request holds what the log up to it leads to; every turn ends once; no function starts before its `function_run` is saved, or twice unless it is safe to repeat; each call has one result; a log that the core wrote opens again; and late, repeated or older answers change nothing. What a restart should do follows from the last entry, so a case does not say it. A case with functions says what each one returns and in which order. After a restart a safe function may run again and results may come in another order, so those logs are compared without their `function_run` entries and numbers. A case about the policy says what the policy answers. It is restarted from every start of its log with each answer, for an app with and without a policy; the harness works out how the turn must end, and does not compare the rest of the log. It also checks that each question is saved before it is asked, that a call has its saved yes, that the limits reach the service and the host, and that each allowed call has its usage. A new check in the harness covers every case already written.
 - **Tests of the core go only through its outer door:** inputs in, requests and events out. They never look inside. If the door changes, the harness is adapted and the cases stay as they are.
 - **A harness grows when a case needs it.** It is not designed in full beforehand.
 - **The time to compile the tests is one of the figures measured on every merge.**
@@ -526,7 +573,7 @@ Every line of test code has to pay for itself many times over.
 
 **Model checking.** For small cases, a program tries every order of events and every point to crash, on the real core, and the limits it used are written down. A separate written model is added only if the rules about jobs need one.
 
-Run `blood test core/core_tests.blood` for the bounded exploration and the other core cases. It starts with an opened, initialized log and one message whose first model reply calls two functions: one safe to repeat and one not. At each host boundary it tries the pending request and either running function in every available order; either function can succeed or fail. It tries at most one failed save and at most one crash, including after a save reaches the store but before its acknowledgement. After a crash it opens the same log with a new run number; after a failed save the host gives another message if needed to finish the log. The model response is delivered as one host action, reads and fetches succeed, and there are no further function rounds, policy, jobs or live sessions. Crashes inside a streamed response and multiple crashes or failed saves in one run are outside this bound. The harness checks rules 1, 2, 3, 4 and 6 and reports the host choices on invariant failures. Existing cases also replay every start of their logs.
+Run `blood test core/core_tests.blood` for the bounded exploration and the other core cases. It starts with an opened, initialized log and one message whose first model reply calls two functions: one safe to repeat and one not. At each host boundary it tries the pending request and either running function in every available order; either function can succeed or fail. It tries at most one failed save and at most one crash, including after a save reaches the store but before its acknowledgement. After a crash it opens the same log with a new run number; after a failed save the host gives another message if needed to finish the log. The model response is delivered as one host action, reads and fetches succeed, and there are no further function rounds, jobs or live sessions. A second exploration has a policy, and a first reply that calls no function. At each question the policy says yes with both limits, says no, or waits; it waits at most once in a run, and the yes or no then comes at once or after a crash. The time of each reply runs out or does not. The bounds on failed saves and crashes are the same. Functions and a policy together are left to the cases, because the orders multiply. Crashes inside a streamed response and multiple crashes or failed saves in one run are outside this bound. The harness checks rules 1, 2, 3, 4 and 6, and rule 7 for model calls, and reports the host choices on invariant failures. Existing cases also replay every start of their logs.
 
 ### CI
 
