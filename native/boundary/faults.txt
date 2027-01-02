@@ -1,0 +1,67 @@
+# A fault inside one conversation. cases.txt says how to read this; run.py puts the fault in.
+
+case a fault ends its own conversation only, and the log goes on in a new one
+new a 1 m
+= ok
+new b 1 m
+= ok
+step a {"kind":"open"}
+= ok [{"kind":"read","id":{"run":1,"n":1},"from":1}]
+step a {"kind":"lines","id":{"run":1,"n":1},"lines":[]}
+= ok [{"kind":"needs_instructions"}]
+step a {"kind":"start","instructions":"Be brief."}
+= ok [{"kind":"save","id":{"run":1,"n":2},"entry":1,"line":"{\"kind\":\"format\",\"id\":1,\"version\":1}"}]
+step a {"kind":"saved","id":{"run":1,"n":2}}
+= ok [{"kind":"save","id":{"run":1,"n":3},"entry":2,"line":"{\"kind\":\"instructions\",\"id\":2,\"text\":\"Be brief.\"}"}]
+step a {"kind":"saved","id":{"run":1,"n":3}}
+= ok [{"kind":"opened","items":[{"entry":2,"kind":"instructions","bytes":49}],"functions":[]}]
+step b {"kind":"open"}
+= ok [{"kind":"read","id":{"run":1,"n":1},"from":1}]
+step b {"kind":"lines","id":{"run":1,"n":1},"lines":[]}
+= ok [{"kind":"needs_instructions"}]
+step b {"kind":"start","instructions":"Be brief."}
+= ok [{"kind":"save","id":{"run":1,"n":2},"entry":1,"line":"{\"kind\":\"format\",\"id\":1,\"version\":1}"}]
+step b {"kind":"saved","id":{"run":1,"n":2}}
+= ok [{"kind":"save","id":{"run":1,"n":3},"entry":2,"line":"{\"kind\":\"instructions\",\"id\":2,\"text\":\"Be brief.\"}"}]
+step b {"kind":"saved","id":{"run":1,"n":3}}
+= ok [{"kind":"opened","items":[{"entry":2,"kind":"instructions","bytes":49}],"functions":[]}]
+step b {"kind":"message","text":"Hello"}
+= ok [{"kind":"save","id":{"run":1,"n":4},"entry":3,"line":"{\"kind\":\"message\",\"id\":3,\"text\":\"Hello\"}"}]
+step b {"kind":"saved","id":{"run":1,"n":4}}
+= ok [{"kind":"message_saved","entry":3},{"kind":"fetch","id":{"run":1,"n":5},"entries":[2,3]}]
+step b {"kind":"lines","id":{"run":1,"n":5},"lines":["{\"kind\":\"instructions\",\"id\":2,\"text\":\"Be brief.\"}","{\"kind\":\"message\",\"id\":3,\"text\":\"Hello\"}"]}
+= ok [{"kind":"save","id":{"run":1,"n":6},"entry":4,"line":"{\"kind\":\"model_call\",\"id\":4,\"turn\":3,\"model\":\"m\"}"}]
+step b {"kind":"saved","id":{"run":1,"n":6}}
+= ok [{"kind":"send","id":{"run":1,"n":7},"path":"/v1/responses","body":"{\"model\":\"m\",\"stream\":true,\"store\":false,\"instructions\":\"Be brief.\",\"input\":[{\"role\":\"user\",\"content\":\"Hello\"}]}"}]
+step a {"kind":"message","text":"have a fault"}
+= fault
+step a {"kind":"message","text":"Hello"}
+= no conversation
+step b {"kind":"status","id":{"run":1,"n":7},"status":200}
+= ok []
+bytes b 1 7 data: {"type":"response.output_text.delta","delta":"Hi"}%0A%0A
+= ok [{"kind":"text","text":"Hi"}]
+bytes b 1 7 data: {"type":"response.completed","response":{"output":[{"type":"message","id":"msg_1","role":"assistant","content":[{"type":"output_text","text":"Hi"}]}]}}%0A%0A
+= ok [{"kind":"save","id":{"run":1,"n":8},"entry":5,"line":"{\"kind\":\"reply\",\"id\":5,\"call\":4,\"model\":\"m\",\"output\":[{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Hi\"}]}]}"}]
+step b {"kind":"end","id":{"run":1,"n":7}}
+= ok []
+step b {"kind":"saved","id":{"run":1,"n":8}}
+= ok [{"kind":"save","id":{"run":1,"n":9},"entry":6,"line":"{\"kind\":\"turn_ended\",\"id\":6,\"turn\":3,\"how\":\"done\"}"}]
+step b {"kind":"saved","id":{"run":1,"n":9}}
+= ok [{"kind":"turn_ended","turn":3,"how":"done","why":""}]
+free a
+= ok
+free a
+= no conversation
+new c 2 m
+= ok
+step c {"kind":"open"}
+= ok [{"kind":"read","id":{"run":2,"n":1},"from":1}]
+step c {"kind":"lines","id":{"run":2,"n":1},"lines":["{\"kind\":\"format\",\"id\":1,\"version\":1}","{\"kind\":\"instructions\",\"id\":2,\"text\":\"Be brief.\"}"]}
+= ok [{"kind":"read","id":{"run":2,"n":2},"from":3}]
+step c {"kind":"lines","id":{"run":2,"n":2},"lines":[]}
+= ok [{"kind":"opened","items":[{"entry":2,"kind":"instructions","bytes":49}],"functions":[]}]
+free c
+= ok
+free b
+= ok

@@ -6,3 +6,7 @@
 *.exp
 *.o
 *.obj
+*.so
+*.a
+*.dylib
+__pycache__/

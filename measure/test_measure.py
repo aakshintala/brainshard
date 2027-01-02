@@ -20,7 +20,7 @@ class MeasurementCommand(unittest.TestCase):
         for row, name, unit in zip(rows[1:7], [
             "Request total (host + core)", "Request longest core step",
             "Restore 30,000 entries (host + core)", "Retained allocations beyond log",
-            "Native static library with wrapper", "Cold test build, excluding test run",
+            "Whole native library", "Cold test build, excluding test run",
         ], ["ms", "ms", "ms", "MiB", "KiB", "ms"]):
             found = re.fullmatch(re.escape(name) + r"\s+([\d.]+) " + unit, row)
             self.assertIsNotNone(found, row)

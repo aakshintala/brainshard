@@ -844,7 +844,8 @@ For scale, at about four characters a token, a million tokens of conversation is
 | Restoring a log of 30,000 entries (3.1 MB), natively | None set | 12 ms, and 0.7 MB of memory. Writing out the history took another 18 ms, in steps of at most 0.08 ms |
 | The core's own share of a game's decision, with a state of 4 KB | Under 0.25 ms at the 99th percentile | Met by a rough core: 0.024 ms on a server, and 0.10 to 0.12 ms in Chrome on a laptop. Phones were not measured |
 | Size of the live core alone in a web page, with rough connectors for two services | None set | 217 KB, or 71 KB compressed with Brotli |
-| Size of the real protocol connectors, and of the whole library | None set | Not measured yet |
+| Size of the whole native library, with every connector built so far | None set | 1,006 KiB as a shared library on Linux x86-64, Blood's runtime included |
+| Size of the real protocol connectors alone | None set | Not measured yet |
 | Telling a new OpenAI live session an old conversation, as text | None set | 100 entries: 1,274 tokens, and 3.2 s from connecting to the end of the first answer. 1,000 entries (52,000 characters): 8,087 tokens, and 4.7 s. One run each |
 | How often that session then used the history rightly, in two conversations told five times each | None set | As plain text 6 of 10, or 4 if naming the person's first request in place of the app's earlier one counts as wrong; as text with an opening 10 of 10, as items of their own kind 10 of 10 |
 | The longest a live conversation holds up the program it is in | None set | One call into the core took at most 0.16 ms in Python, 3.5 ms in Node and 5.0 ms in Chrome |
@@ -861,7 +862,7 @@ For scale, at about four characters a token, a million tokens of conversation is
 | Cold test build, excluding test execution | 1,183 ms | 1,138 ms |
 | Test lines / product lines | 862 / 769 | 862 / 769 |
 
-Run `python3 measure/measure.py` from the repository root on Linux with glibc, Python 3, Blood and its native build tools. It builds an optimized synthetic host and archive, then compiles and runs the core tests in a fresh compiler database. The request comes from 30,000 synthetic log entries, including about 3.8 MB of message text; the host serves 64 lines per restore page and all requested entries per fetch. The total includes host copies, while the longest step times calls into the core, not the host. Retained memory is the change in glibc allocated and mapped heap after opening, with the host's log already in memory; it is an approximation, not peak request memory, and may include allocator or host overhead. The archive includes Blood's runtime and an export that roots `Core.step`, not just the core's code, and is not a distributable API. The test figure is Blood's profiled wall time minus its test-run phase: it includes compiler startup and setup, with object and verdict caches disabled. Counts include all lines, including comments and blank lines, in the core's Blood test and product files. These figures vary by machine and block nothing.
+Run `python3 measure/measure.py` from the repository root on Linux with glibc, Python 3, Blood and its native build tools. It builds an optimized synthetic host and the library of "The C interface, as built", then compiles and runs the core tests in a fresh compiler database. The request comes from 30,000 synthetic log entries, including about 3.8 MB of message text; the host serves 64 lines per restore page and all requested entries per fetch. The total includes host copies, while the longest step times calls into the core, not the host. Retained memory is the change in glibc allocated and mapped heap after opening, with the host's log already in memory; it is an approximation, not peak request memory, and may include allocator or host overhead. The size is that of the whole shared library, with Blood's runtime in it. The table above is older: its archive was a static one, made only to be measured, with an export that rooted `Core.step`. The test figure is Blood's profiled wall time minus its test-run phase: it includes compiler startup and setup, with object and verdict caches disabled. Counts include all lines, including comments and blank lines, in the core's Blood test and product files. These figures vary by machine and block nothing.
 
 To run the command on each merge in a separate workflow change, append these lines to the `check` job's `steps` in `.github/workflows/check.yml`:
 
@@ -911,15 +912,78 @@ One native library and one WASM build, each complete. Developers use bindings th
 
 In WebAssembly, a fault in the core ends the whole instance, and every conversation in it. So each conversation gets an instance of its own. It starts at about 1.1 MB, nearly all of it stack, which is over the core's 1 MiB before it has done anything. A build with a 128 KB stack started at 192 KB and ran the same. A message from a service must never be able to cause a fault: in the experiment, two huge sound sizes could. With that fixed, about 76,000 deliberately damaged messages caused none. Whatever the core can't read is logged, and the real core needs a cap on that, or a faulty service could fill the log. Ids and links from a service are not trusted: ids are escaped before they go into an address, and the app can refuse a link.
 
-In the native library, a fault of the kind Blood catches, such as a number overflow, ends only that conversation. In Python it arrived as an error, and the other conversations carried on. The lost one's memory can't be freed, about 5.7 KB. Running out of stack or memory was not tried.
+In the native library, a fault of the kind Blood catches, such as a number overflow, ends only that conversation. In Python it arrived as an error, and the other conversations carried on. The lost one's memory can't be freed, about 5.7 KB in that experiment. Running out of stack or memory was not tried. "The C interface, as built" says how a caller sees a fault.
 
 Blood can build a static library for Android since v0.0.29, which is what we were waiting for. We have not yet built ours or put it in an Android app.
 
 Brainshard follows each Blood release. The version in use is written in the repo.
 
+### The C interface, as built
+
+The package `native/` is the core behind five C functions, for conversations in text with functions. Other languages can be built on it. [`native/brainshard.h`](../native/brainshard.h) documents each function. Build it from the root of the workspace, with the name that your system gives a shared library, and link your program to it:
+
+```text
+blood build native --emit cdylib --release -o libbrainshard.so
+cc -I native app.c libbrainshard.so -Wl,-rpath,. -o app
+```
+
+The program does what a host does in Blood: it makes a conversation, gives it one input at a time, and reads the requests and events that the input led to. It owns the log, the network and the functions.
+
+```c
+uint64_t c = brainshard_new(run, model, model_len, false);
+if (brainshard_step(c, input, input_len) == BRAINSHARD_OK) {  /* {"kind":"open"} */
+    uint64_t len = brainshard_output(c, NULL, 0);
+    uint8_t *out = malloc(len);
+    brainshard_output(c, out, len);  /* [{"kind":"read","id":{"run":1,"n":1},"from":1}] */
+}
+brainshard_free(c);
+```
+
+**Inputs and outputs are JSON,** with the names and meanings that `Input`, `Request` and `Event` have in `core/lib.blood`. An input with an unknown kind or field, also inside its `id`, is refused, and changes nothing. An `id` is `{"run":1,"n":1}`, and an answer repeats the one of its request.
+
+| Input | Other fields |
+|---|---|
+| `open` | |
+| `start` | `instructions`, and `functions` if there are any: each has `name`, `description`, `schema` (a JSON object) and, if it is true, `safe_to_repeat` |
+| `message` | `text` |
+| `lines` | `id`, `lines`: the answer to `read` and `fetch`. Each line is a string, as it was saved |
+| `saved` | `id` |
+| `status` | `id`, `status`: the HTTP status of the reply, before its bytes |
+| `end` | `id`: the reply is over |
+| `result` | `id`, `output`: what the function returned |
+| `failed` | `id`, `why`: the request could not be done. Any request can get this |
+
+The bytes of a reply go through `brainshard_bytes` instead. They can be cut inside a character, and JSON can't hold half of one.
+
+| Request | Other fields, after `id` | Answers |
+|---|---|---|
+| `read` | `from`: the first entry wanted, counted from 1 | `lines`, empty at the end of the log |
+| `save` | `entry`, `line` | `saved` |
+| `fetch` | `entries` | `lines`, in that order |
+| `send` | `path`, `body` | `status`, bytes, `end` |
+| `run` | `name`, `arguments` (a string that holds JSON) | `result` |
+
+| Event | Other fields |
+|---|---|
+| `needs_instructions` | |
+| `opened` | `items`: each has `entry`, `bytes` and `kind`, which is `instructions`, `message`, `reply` or `function_result`; `functions` |
+| `message_saved` | `entry` |
+| `message_failed`, `start_failed`, `open_failed` | `why` |
+| `text` | `text` |
+| `turn_ended` | `turn`, `how` (`done`, `failed` or `unknown`), `why` |
+| `function_refused` | `name`, `why` |
+| `log_refused` | `entry`, `why` |
+| `refused` | `why`: `busy`, `not_open`, `already_open` or `needs_instructions` |
+
+**Conversations share nothing.** Calls on one of them must not overlap, but each can come from another thread. Different ones can be used at the same time.
+
+**A fault that Blood catches ends only its own conversation.** The call returns `BRAINSHARD_FAULT`, and `blood_last_trap_msg` says why. The core is out of its place while it takes a step, so a half-changed one is never used again: each later call on that conversation returns `BRAINSHARD_NO_CONVERSATION`. Freeing it still works, but the memory of the lost core itself stays taken. A new conversation, with a new run number, can open the same log and go on. Running out of stack or memory is not caught.
+
+**Left out so far:** a policy, so nothing limits how many rounds of functions a turn takes; live sessions; single calls.
+
 ### How it looks to a developer
 
-None of this is built yet, and names can change until the rebuild.
+None of this is built yet, except the C interface above, and names can change until the rebuild.
 
 - **Each language follows its own habits** for names, errors, waiting and declaring functions. What happens, and what the log holds, is the same in all of them.
 - **An agent gets its functions when it is made,** with its model, instructions and log. In Python: `Agent(model=..., instructions=..., functions=[find_order, refund], log=...)`. There is no way to add one to an agent that already exists, because the instructions and functions are saved together in one entry (see **Declaring, as built** under [Functions](#functions)).
@@ -964,7 +1028,7 @@ Every line of test code has to pay for itself many times over.
 - **There are three kinds of harness, split by what they drive,** and they share case files where they can:
   1. *The core,* in a made-up world with its own clock, network, store and crashes. Most cases live here.
   2. *Each service connector:* recorded messages in, their meaning out, and damaged messages. For OpenAI's Realtime API it is `core/realtime_tests.blood`. It cuts one recorded message of each type at every byte and puts wrong bytes at every place. The recordings are in `core/recordings`: a talk with an interruption and three refusals, a talk whose connection was lost and replaced, and one image, which `core/single_tests.blood` uses. Each connection of a talk is a case of its own, and its recorded end is given to the connector like its messages. They are unchanged, and only those that a test uses are there. Tests may read files for this; the core itself may not.
-  3. *The finished library,* in Python and in a web page: a few of the core's cases, to prove the wiring.
+  3. *The finished library,* in C, in Python and in a web page: a few cases, to prove the wiring. C is built. `python3 native/boundary/run.py` builds the library and a small C program that calls it through `brainshard.h`, and runs the cases in `native/boundary`, three times: on one thread, with each call on a thread of its own, and many times over with the conversations of a case at the same time, each on its own thread. The last fails if no two calls overlapped. It needs Linux, Python 3 and a C compiler. No input is known that makes the core have a fault, so `faults.txt` runs against a build of a copy of the source in which one message has one. CI does not run this yet.
 - **The harness does the multiplying.** The core's harness runs each case straight through, then again from every start of its log, as if the program had been killed there, and checks the rules each time: nothing is sent before its `model_call` is saved, or twice for one; each request holds what the log up to it leads to; every turn ends once; no function starts before its `function_run` is saved, or twice unless it is safe to repeat; each call has one result; a log that the core wrote opens again; and late, repeated or older answers change nothing. What a restart should do follows from the last entry, so a case does not say it. A case with functions says what each one returns and in which order. After a restart a safe function may run again and results may come in another order, so those logs are compared without their `function_run` entries and numbers. A case about the policy says what the policy answers. It is restarted from every start of its log with each answer, for an app with and without a policy; the harness works out how the turn must end, and does not compare the rest of the log. It also checks that each question is saved before it is asked, that a model call or a function has its saved yes, that the question about a function call names the right earlier call, that the limits reach the service and the host, that each allowed call has its usage, and that each turn has its ending in the log before the next message. A new check in the harness covers every case already written.
 - **Live sessions have their own harness for the core,** in `core/live_tests.blood`, because their connection stays open while other requests come and go. A case says what happens and lists what the host did, the events and the log. The harness checks that the opening and a yes are saved before the connection is asked for, and that nothing is sent on a closed one. It starts again from every start of each case's log, with the saves and answers after that failing in turn, and another session must then open and close. With functions, it also checks that none starts before its run is saved, that no call runs twice, and that each call in the log has exactly one result at the end, with one `live_handed` at most. The same result may still be sent more than once: the harness allows that only after the session was ready again on a new connection, and the explorations of recovery check that no reply has begun since it was last sent. Cases about going on after a lost connection cover it while nothing happens, during replies and while functions run, with failed saves, refusals and damaged messages. They too start again from every start of their logs. A table of logs says exactly what opening each of them does. The orders of playback, interruptions, function calls, news, saves, lost connections, restarts and crashes are explored too ("Model checking").
 - **Single calls have their own harness for the core too,** in `core/single_tests.blood`, because their inputs and their log are their own. A case says what the policy and the service do, and what fails or comes in while which request waits. The harness checks that `single_sending` is the last entry when the request is sent, after a saved yes if there is a policy. It opens every start of each case's log again: the request may then be sent only if that start holds no `single_sending`, no ending and no "no", and the log must end with one ending and a cost. The damaged replies are those of the core's table. For media, each reply in JSON is also cut at every byte and gets wrong bytes at every place. One image case is a recorded request and reply. The other replies of the media services are written by hand, in the shape of OpenAI's published description. A case of a job also lists the answers to each look and each collecting, and what comes in while the job is waited for. A start of its log that holds the job's id must go on with that job and never send the start again. For a start that was lost, a case also lists what the clock says and what each further start gets. The harness checks that every start is the same, and that a further one follows a `single_restart` in a log without the job's id or a `single_cancel`. Answers to a lookup are damaged like the others: only a whole one that lists no job leads to another start. "Model checking" below says which orders of events and crashes are explored.
