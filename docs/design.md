@@ -1,6 +1,6 @@
 # Design of the core
 
-This is how the core of Brainshard is meant to work. So far the core can begin a conversation, save messages to its log and rebuild from that log; it calls no model yet. What surrounds it is in [around-the-core.md](around-the-core.md): the *kit*, which is the ready-made parts, and the *bindings*, which make both feel natural in each language.
+This is how the core of Brainshard is meant to work. So far the core can begin a conversation, take plain turns with a model over OpenAI's Responses API, and rebuild from its log; it has no functions or policy yet, and no host sends its requests to a real service. What surrounds it is in [around-the-core.md](around-the-core.md): the *kit*, which is the ready-made parts, and the *bindings*, which make both feel natural in each language.
 
 A statement with no mark is settled, and can still be reopened with a reason. **Proposed** marks what has been suggested but not agreed. "Open" at the end lists what nobody has decided.
 
@@ -58,6 +58,27 @@ The core has no clock, file, network or thread. The *host* (the kit, or the app 
 - **There are no callbacks into the app.** A new question for the app is one more kind of request through the same door.
 - **The core builds each model request and reads each reply.** The host only moves the bytes. In a web page the browser does the encryption; native programs start with Mbed TLS, client only.
 - **The compiler checks the boundary.** The package declares `caps: []`, so using a host service is a compile error. `std.perf.now_ns()` and `dbg()` get past that check, so a lint of our own has to ban them.
+
+### A plain turn, as built
+
+A message begins a turn. Each step waits for the one before it:
+
+1. Save the message, and tell the app that it is saved.
+2. Fetch the entries the model is sent, at most 64 KB at a time unless one entry is larger, and write each page into the request.
+3. Save the intent to call the model.
+4. Ask the host to send the request. The core gives the path and the body; the host adds the address and the key. It passes back the status, the bytes as they come, cut anywhere, and the end.
+5. Pass the text on to the app as it arrives.
+6. Save the whole reply, then the end of the turn, and tell the app. Only then is the next message accepted.
+
+How a turn ends:
+
+- **Done** when the whole reply and the ending are saved.
+- **Failed** when the service reports an error or stops early, when its message can't be read, when the reply holds no message or something that was not asked for, when the history can't be fetched, or when a save fails. After a failed save, that ending may not be in the log (rule 3).
+- **Unknown** when the request was handed to the host and no whole reply came back. The core does not send it again.
+
+Text that came before a failure is not saved. The message stays, so the model sees it on the next turn. An answer to a request the core is not waiting for is ignored, so a host may pass on the rest of a reply whose turn has ended, or close the connection.
+
+**Not built yet:** finishing a turn that a crash left open. For now the core opens such a log, and the next message begins a new turn. There is also no limit yet on the size of one message from a service.
 
 ## Three ways in
 
@@ -171,12 +192,18 @@ Each line is one flat JSON object with its `kind` and its `id`. The ids count up
 |---|---|
 | `format` | `version`. Always entry 1 |
 | `instructions` | `text`. Always entry 2 for now |
-| `message` | `text`: something the app gave the model to read |
+| `message` | `text`: something the app gave the model to read. It begins a turn, which is named by this entry's id |
+| `model_call` | `turn`, `model`. The request is about to be sent |
+| `reply` | `call`: the `model_call` it answers; `model`; `output`: the service's own items, private reasoning included |
+| `turn_ended` | `turn`; `how`: `done`, `failed` or `unknown`; `why`, unless it is done |
 
 ```json
 {"kind":"format","id":1,"version":1}
 {"kind":"instructions","id":2,"text":"Be brief."}
 {"kind":"message","id":3,"text":"Hello"}
+{"kind":"model_call","id":4,"turn":3,"model":"m"}
+{"kind":"reply","id":5,"call":4,"model":"m","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Hi"}]}]}
+{"kind":"turn_ended","id":6,"turn":3,"how":"done"}
 ```
 
 A log that stops after entry 1 is valid: the core asks for the instructions again. A line that the core can't read, of a kind it doesn't know, or out of place is refused with its number. Nothing is skipped, because the core can't know what it would lose. A store drops a last line that was cut off by a crash, since it never said that the line was safe.
@@ -185,7 +212,7 @@ These kinds are still to come. They were listed before the format was chosen. Th
 
 | For | Entries |
 |---|---|
-| A plain turn | a model call about to be sent; the reply, with its private reasoning; its usage; how the turn ended and why |
+| A plain turn | its usage |
 | Functions | the list of functions, and each change to it; a call the model made, with its arguments; the policy's question and its answer, which can come much later; a call about to run; its result, or "unknown" |
 | Live conversations | session about to open, ready, lost and closed; what a person said; a reply that began, was finished, was heard up to a point, or was interrupted and by what; a text or result handed to the service; a gap; a usage report; a request the service refused |
 | Jobs and single calls | the intent, with our own name for it; the service's id, and when the result must be collected by; a new link; a request to cancel; how it ended; its cost |
@@ -212,7 +239,7 @@ A store does four things: append in order, say when an entry is safe, return man
 - **The view grows at its end,** or changes in one explicit, recorded swap. This keeps the provider's cache useful.
 - **A swap replaces or removes any stretch of the view.** A note in its place is optional. The app or the model may choose what goes. The core never separates a function call from its result, and any note is written before the old entries leave the view.
 - **The core never shortens because of memory,** and never by itself. With no shortening policy, the app gets the provider's "too long" error.
-- **Private reasoning goes back unchanged** to the model that produced it, and to no other.
+- **Private reasoning goes back unchanged** to the model that produced it, and to no other. With OpenAI's Responses API, the service keeps nothing (`store` is false), so the core asks for the reasoning in encrypted form. The app says whether the model reasons, because one that doesn't can refuse that request. Another model is sent only what was said, as plain text. So is the same model when a reply's reasoning came without its encrypted form.
 
 ### Caching
 

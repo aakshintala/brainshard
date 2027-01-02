@@ -1,0 +1,214 @@
+/// OpenAI's Responses API: writes a request, and reads the reply that streams back.
+namespace brainshard
+
+priv const RESPONSES_PATH: str = "/v1/responses"
+/// How much of a service's own words goes into the log when something is wrong.
+priv const MAX_EXCERPT: u64 = 500
+/// How much is kept of the body that comes with an error.
+priv const MAX_ERROR_BODY: u64 = 65536
+
+/// Begins a request. The entries follow, the instructions first.
+priv fn begin_request(model: Model) -> std.json.Writer {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("model", model.name)
+    w.field_bool("stream", true)
+    w.field_bool("store", false)
+    if model.reasons { w.field("include", ["reasoning.encrypted_content".clone()].to_vec()) }
+    w
+}
+
+priv fn write_entry(mut w: std.json.Writer, entry: Entry, model: Model) fails { std.json.Bad } {
+    match entry {
+        .Instructions { text, .. } => {
+            w.field_str("instructions", text)
+            w.key("input")
+            w.begin_array()
+        }
+        .Message { text, .. } => write_text(mut w, "user", text),
+        .Reply { model: from, output, .. } => write_reply(mut w, output, from == model.name)?,
+        .Format { .. } | .ModelCall { .. } | .TurnEnded { .. } => {}
+    }
+}
+
+priv fn end_request(move w: std.json.Writer) -> str {
+    w.end_array()
+    w.end_object()
+    w.finish()
+}
+
+priv fn write_text(mut w: std.json.Writer, role: str, text: str) {
+    w.begin_object()
+    w.field_str("role", role)
+    w.field_str("content", text)
+    w.end_object()
+}
+
+/// A reply goes back unchanged to the model that gave it. Another model must not see the private
+/// reasoning, and the service refuses reasoning that came without its encrypted text. The other
+/// items can't be sent without it as they are, so then only what the model said goes back.
+priv fn write_reply(mut w: std.json.Writer, output: str, same_model: bool) fails { std.json.Bad } {
+    let bytes = std.bytes.of_str(output)
+    let unchanged = same_model
+    let items = std.json.Cursor.new(bytes)
+    while items.next_elem()? is .Some(item) {
+        if is_reasoning(item)? && item.opt_str("encrypted_content")?.is_none() { unchanged = false }
+    }
+    let again = std.json.Cursor.new(bytes)
+    while again.next_elem()? is .Some(item) {
+        if unchanged {
+            w.raw(std.text.from_utf8_lossy(item.raw()?))?
+        } else if !is_reasoning(item)? {
+            write_text(mut w, "assistant", said(item)?)
+        }
+    }
+}
+
+priv fn is_reasoning(item: std.json.Cursor) -> bool fails { std.json.Bad } {
+    item.field("type")?.as_str()? == "reasoning"
+}
+
+/// The text of a message, or of a refusal.
+priv fn said(item: std.json.Cursor) -> str fails { std.json.Bad } {
+    let text = ""
+    let parts = item.field("content")?
+    while parts.next_elem()? is .Some(part) {
+        text.push(part.str_or("text", "")?)
+        text.push(part.str_or("refusal", "")?)
+    }
+    text
+}
+
+/// Why the output of a reply can't be used, so that nothing is saved that can't be sent again.
+priv fn output_problem(output: str) -> Option<str> {
+    try { find_problem(std.bytes.of_str(output))? } catch { bad => .Some("the output can't be read: $bad") }
+}
+
+priv fn find_problem(output: [u8]) -> Option<str> fails { std.json.Bad } {
+    let messages = 0u64
+    let items = std.json.Cursor.new(output)
+    while items.next_elem()? is .Some(item) {
+        let kind = item.field("type")?.as_str()?
+        if kind == "message" {
+            said(item)?
+            messages = messages + 1
+        } else if kind == "reasoning" {
+            item.opt_str("encrypted_content")?
+        } else {
+            return .Some("the reply holds an item that was not asked for: ${excerpt(kind)}")
+        }
+    }
+    if messages == 0 { return .Some("the reply holds no message") }
+    .None
+}
+
+/// What one message of the stream means.
+priv enum Heard {
+    Nothing,
+    Text { text: str },
+    Whole { output: str },
+    Failed { why: str },
+}
+
+/// A reply as it arrives. The pieces can be cut anywhere, also inside a character.
+priv struct Incoming {
+    status: u64 = 0,
+    /// The line so far.
+    line: std.bytes.Bytes,
+    /// The data of the message so far, or the body of an error.
+    data: std.bytes.Bytes,
+    /// The last byte was a CR, so an LF now belongs to it.
+    after_cr: bool = false,
+}
+
+fn Incoming.new() -> Incoming {
+    Incoming { line: std.bytes.Bytes.new(), data: std.bytes.Bytes.new() }
+}
+
+priv fn Incoming.refused(r: Incoming) -> bool {
+    r.status != 0 && (r.status < 200 || r.status > 299)
+}
+
+/// Reads on from `at` until a message means something or the bytes end.
+fn Incoming.read(mut r: Incoming, bytes: [u8], mut at: u64) -> Heard {
+    if r.refused() {
+        let room = MAX_ERROR_BODY - std.num.min(MAX_ERROR_BODY, r.data.len())
+        r.data.push_bytes(bytes[at..at + std.num.min(room, bytes.len() - at)])
+        at = bytes.len()
+        return .Nothing
+    }
+    while at < bytes.len() {
+        let b = bytes[at]
+        at = at + 1
+        let second_half = b == '\n' && r.after_cr
+        r.after_cr = b == '\r'
+        if second_half { continue }
+        if b != '\n' && b != '\r' {
+            r.line.push_byte(b)
+            continue
+        }
+        let heard = r.line_ended()
+        if !(heard is .Nothing) { return heard }
+    }
+    .Nothing
+}
+
+priv fn Incoming.line_ended(mut r: Incoming) -> Heard {
+    if !r.line.is_empty() {
+        let line = r.line.view_of()
+        if std.bytes.starts_with(line, b"data:") {
+            r.data.push_bytes(line[5..])
+            // JSON allows a line break only where a space can stand, and the log needs one line.
+            r.data.push_byte(' ')
+        }
+        r.line.clear()
+        return .Nothing
+    }
+    if r.data.is_empty() { return .Nothing }
+    let data = std.mem.replace(mut r.data, std.bytes.Bytes.new())
+    try { read_message(data.view_of())? } catch {
+        bad => .Failed {
+            why: "the service sent what can't be read: expected ${bad.expected} at byte ${bad.at} of ${excerpt(std.text.from_utf8_lossy(data.view_of()))}",
+        }
+    }
+}
+
+/// How the turn ends when no more of the reply will come.
+fn Incoming.cut_off(r: Incoming, why: str) -> (Ending, str) {
+    if !r.refused() { return (.Unknown, why.clone()) }
+    let body = r.data.view_of()
+    let said = try { error_text(std.json.Cursor.new(body))? } catch { _ => excerpt(std.text.from_utf8_lossy(body)) }
+    (.Failed, "the service answered ${r.status}: $said")
+}
+
+priv fn read_message(data: [u8]) -> Heard fails { std.json.Bad } {
+    let message = std.json.Cursor.new(data)
+    // Checks the whole message, also the parts that are not used.
+    std.json.Doc.parse_bytes(data)?
+    let kind = message.field("type")?.as_str()?
+    if kind == "response.output_text.delta" || kind == "response.refusal.delta" {
+        return .Text { text: message.field("delta")?.as_str()? }
+    }
+    if kind == "error" { return .Failed { why: "the service failed: ${error_text(message)?}" } }
+    if kind == "response.failed" {
+        return .Failed { why: "the service failed: ${error_text(message.field("response")?)?}" }
+    }
+    if kind == "response.incomplete" {
+        let details = message.field("response")?.field("incomplete_details")?
+        return .Failed { why: "the service stopped early: ${excerpt(details.field("reason")?.as_str()?)}" }
+    }
+    if kind != "response.completed" { return .Nothing }
+    let output = message.field("response")?.field("output")?.raw()?
+    if find_problem(output)? is .Some(why) { return .Failed { why } }
+    .Whole { output: std.text.from_utf8_lossy(output) }
+}
+
+/// The words of an error, which stand either in `error` or beside it.
+priv fn error_text(from: std.json.Cursor) -> str fails { std.json.Bad } {
+    let error = from.opt_field("error")? ?? from
+    excerpt(error.field("message")?.as_str()?)
+}
+
+priv fn excerpt(text: str) -> str {
+    text[0..text.floor_char_boundary(MAX_EXCERPT)].clone()
+}
