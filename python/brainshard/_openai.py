@@ -2,6 +2,8 @@ from http.client import HTTPConnection, HTTPSConnection
 import os
 from urllib.parse import urlsplit
 
+from ._media import Form
+
 
 class OpenAI:
     """Sends requests to OpenAI's API, or to a service at `url` that speaks the same way.
@@ -20,13 +22,16 @@ class OpenAI:
             raise ValueError("url has to begin with https:// or http:// and name a host")
         self._timeout = timeout
 
-    def __call__(self, path: str, body: str):
+    def __call__(self, path: str, body: str | Form | None):
         kind = HTTPSConnection if self._url.scheme == "https" else HTTPConnection
         connection = kind(self._url.hostname, self._url.port, timeout=self._timeout)
         try:
-            connection.request("POST", self._url.path.rstrip("/") + path, body.encode(), {
-                "Authorization": f"Bearer {self._key}", "Content-Type": "application/json", "Accept": "text/event-stream",
-            })
+            headers = {"Authorization": f"Bearer {self._key}", "Accept": "text/event-stream" if path == "/v1/responses" else "*/*"}
+            if isinstance(body, Form):
+                headers["Content-Type"], body = body.encode()
+            elif body is not None:
+                headers["Content-Type"], body = "application/json", body.encode()
+            connection.request("GET" if body is None else "POST", self._url.path.rstrip("/") + path, body, headers)
             reply = connection.getresponse()
         except BaseException:
             connection.close()

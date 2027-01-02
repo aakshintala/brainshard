@@ -157,3 +157,21 @@ new b 1 %FF
 = no conversation
 step b {"kind":"open"}
 = no conversation
+
+case no model is a single call, and neither kind takes the inputs of the other
+new a 1
+= ok
+new b 1 m
+= ok
+step a {"kind":"message","text":"Hi"}
+= bad input []
+step b {"kind":"cancel"}
+= bad input []
+step a {"kind":"cancel"}
+= ok [{"kind":"refused","why":"not_open"}]
+step b {"kind":"stop_live"}
+= ok [{"kind":"refused","why":"no_live"}]
+free a
+= ok
+free b
+= ok

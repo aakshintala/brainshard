@@ -79,7 +79,7 @@ priv enum LiveRefusal {
 
 /// What one reply, or writing down what a person said once, has used. It is never a running total, and no
 /// second report follows for the same thing.
-@derive(Eq, Show)
+@derive(Eq, Show, std.Json)
 pub struct LiveUsage {
     pub amount: LiveAmount,
     /// The report as the service gave it, as JSON. Sound and text have different prices, and only this tells
@@ -87,7 +87,8 @@ pub struct LiveUsage {
     pub given: str,
 }
 
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(tag: "kind", rename_all: "snake_case")
 pub enum LiveAmount {
     Tokens { tokens: Tokens },
     Time { ms: u64 },

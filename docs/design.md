@@ -1,6 +1,6 @@
 # Design of the core
 
-This is how the core of Brainshard is meant to work. So far the core can begin a conversation, take turns with a model over OpenAI's Responses API, have the host run the functions the model calls, and rebuild from its log. An app can have a policy, which is asked before each model call and each function call. It can open and close a live session with OpenAI's Realtime API under that policy, and log what a person and the model said there and how much of the model's sound was heard. The app can hand news to the model in it, and the functions that the model calls there run beside the talk. If the service can take a session up again, it goes on after a lost connection or a restart. A program can also make one call on its own, with no loop, for text, an image, speech, a transcript or a video, and log how it ended apart from what it cost. A video runs as a job, which a restart finds again. No host sends its requests to a real service. What surrounds it is in [around-the-core.md](around-the-core.md): the *kit*, which is the ready-made parts, and the *bindings*, which make both feel natural in each language.
+This is how the core of Brainshard is meant to work. So far the core can begin a conversation, take turns with a model over OpenAI's Responses API, have the host run the functions the model calls, and rebuild from its log. An app can have a policy, which is asked before each model call and each function call. It can open and close a live session with OpenAI's Realtime API under that policy, and log what a person and the model said there and how much of the model's sound was heard. The app can hand news to the model in it, and the functions that the model calls there run beside the talk. If the service can take a session up again, it goes on after a lost connection or a restart. A program can also make one call on its own, with no loop, for text, an image, speech, a transcript or a video, and log how it ended apart from what it cost. A video runs as a job, which a restart finds again. From Python, all of these can be used except a policy; live talk there needs a WebSocket library that the app brings. What surrounds it is in [around-the-core.md](around-the-core.md): the *kit*, which is the ready-made parts, and the *bindings*, which make both feel natural in each language.
 
 A statement with no mark is settled, and can still be reopened with a reason. **Proposed** marks what has been suggested but not agreed. "Open" at the end lists what nobody has decided.
 
@@ -920,7 +920,7 @@ Brainshard follows each Blood release. The version in use is written in the repo
 
 ### The C interface, as built
 
-The package `native/` is the core behind five C functions, for conversations in text with functions. Other languages can be built on it. [`native/brainshard.h`](../native/brainshard.h) documents each function. Build it from the root of the workspace, with the name that your system gives a shared library, and link your program to it:
+The package `native/` is the core behind five C functions. It does conversations in text with functions, live talk, single calls and jobs, but no policy yet. Other languages can be built on it. [`native/brainshard.h`](../native/brainshard.h) documents each function. Build it from the root of the workspace, with the name that your system gives a shared library, and link your program to it:
 
 ```text
 blood build native --emit cdylib --release -o libbrainshard.so
@@ -939,31 +939,69 @@ if (brainshard_step(c, input, input_len) == BRAINSHARD_OK) {  /* {"kind":"open"}
 brainshard_free(c);
 ```
 
-**Inputs and outputs are JSON,** with the names and meanings that `Input`, `Request` and `Event` have in `core/lib.blood`. An input with an unknown kind or field, also inside its `id`, is refused, and changes nothing. An `id` is `{"run":1,"n":1}`, and an answer repeats the one of its request.
+**An empty model makes a single call** instead of a conversation: `brainshard_new(run, NULL, 0, false)`. The model comes with the call then. The same five functions serve both, but they take different inputs, as the tables say. An input that only the other kind takes is refused as one that can't be read.
 
-| Input | Other fields |
+**Inputs and outputs are JSON,** with the names and meanings that `Input`, `Request` and `Event` have in `core/lib.blood`, and `SingleInput` and `SingleEvent` in `core/single.blood`. An input with an unknown kind or field, also inside its `id`, is refused, and changes nothing. An `id` is `{"run":1,"n":1}`, and an answer repeats the one of its request.
+
+| Input of both | Other fields |
 |---|---|
 | `open` | |
-| `start` | `instructions`, and `functions` if there are any: each has `name`, `description`, `schema` (a JSON object) and, if it is true, `safe_to_repeat` |
-| `message` | `text` |
 | `lines` | `id`, `lines`: the answer to `read` and `fetch`. Each line is a string, as it was saved |
 | `saved` | `id` |
 | `status` | `id`, `status`: the HTTP status of the reply, before its bytes |
 | `end` | `id`: the reply is over |
-| `result` | `id`, `output`: what the function returned |
+| `time_is` | `id`, `seconds`: since 1970 |
+| `time_up` | `id` |
 | `failed` | `id`, `why`: the request could not be done. Any request can get this |
 
-The bytes of a reply go through `brainshard_bytes` instead. They can be cut inside a character, and JSON can't hold half of one.
+| Input of a conversation | Other fields |
+|---|---|
+| `start` | `instructions`, and `functions` if there are any: each has `name`, `description`, `schema` (a JSON object) and, if it is true, `safe_to_repeat` |
+| `message` | `text` |
+| `result` | `id`, `output`: what the function returned |
+| `open_live` | `model`, `voice`, and `history` if a new connection is to be told what was said: `items` or `text` |
+| `live` | `id` of the connection, `message`: what the service sent |
+| `live_closed` | `id` of the connection, `code`, `reason`: it is over |
+| `live_handle` | `id` of the connection, `handle`: with it, the service can take the session up again |
+| `played` | `id` of the connection, `reply`, `ms`: how much was heard so far |
+| `sound_stopped` | `id`, `ms`: how much was heard in all |
+| `news` | `text` |
+| `ask_reply`, `interrupt`, `stop_live` | |
+
+| Input of a single call | Other fields |
+|---|---|
+| `make` | `call`: `name`, `model`, `text`, and if wanted `instructions`, `makes`, `jobs` and `estimate`, as in the log |
+| `stored` | `id`, `media`: its `id`, `media_type` and `bytes` |
+| `not_stored` | `id`, `why` |
+| `check`, `cancel` | |
+| `told` | `message`: what the service's webhook sent |
+| `cost_known` | `figures`: `tokens`, with `input` and `output`, or `price`, with `billionths` and `currency` |
+
+The bytes of a reply to `send`, `send_media` and `get` go through `brainshard_bytes` instead. They can be cut inside a character, and JSON can't hold half of one.
 
 | Request | Other fields, after `id` | Answers |
 |---|---|---|
 | `read` | `from`: the first entry wanted, counted from 1 | `lines`, empty at the end of the log |
 | `save` | `entry`, `line` | `saved` |
 | `fetch` | `entries` | `lines`, in that order |
+| `clock` | | `time_is` |
+| `timer` | `seconds` | `time_up`. None comes without a policy |
+| `ask_policy` | `question` | only `failed`, which is a no. None comes without a policy |
 | `send` | `path`, `body` | `status`, bytes, `end` |
 | `run` | `name`, `arguments` (a string that holds JSON) | `result` |
+| `connect` | `model`, `first`: the first message to send | each message of the service as `live`, and `live_closed` at the end |
+| `reconnect` | the same, and `handle`, which is empty if the service has none | the same |
+| `send_live` | `on`: the id of the connection; `message` | none |
+| `stop_sound` | `on`, `reply`: play no more of it | `sound_stopped` |
+| `close_live` | `on` | none |
+| `send_media` | `path`; `body`: `{"kind":"json","body":…}`, or a form with `fields` and the `media` to send as its file; `keep` | as for `send`, with `stored` for what was kept |
+| `get` | `path`, `keep` | the same |
 
-| Event | Other fields |
+`keep` says what in a good reply the host stores and the core never sees: `{"kind":"nothing"}`, `{"kind":"body"}` for all of it, or `{"kind":"base64","field":…}` for the strings with that name in the JSON, which reach the core empty.
+
+The sound in a live message does not reach the core either. The host plays it, and puts `{"audio_bytes":N}` in its place.
+
+| Event of a conversation | Other fields |
 |---|---|
 | `needs_instructions` | |
 | `opened` | `items`: each has `entry`, `bytes` and `kind`, which is `instructions`, `message`, `reply` or `function_result`; `functions` |
@@ -973,17 +1011,35 @@ The bytes of a reply go through `brainshard_bytes` instead. They can be cut insi
 | `turn_ended` | `turn`, `how` (`done`, `failed` or `unknown`), `why` |
 | `function_refused` | `name`, `why` |
 | `log_refused` | `entry`, `why` |
-| `refused` | `why`: `busy`, `not_open`, `already_open` or `needs_instructions` |
+| `refused` | `why`: `busy`, `not_open`, `already_open`, `needs_instructions` or `no_live` |
+| `usage` | `call`, `tokens` |
+| `live_…` | `live`, and the fields of the core's event with that name: see `Event` in `core/lib.blood` |
+
+| Event of a single call | Other fields |
+|---|---|
+| `needs_call` | |
+| `made`, `opened` | `name`: the log took the call, or held it |
+| `make_failed`, `open_failed` | `why` |
+| `text` | `text` |
+| `started` | `job`, `saved` |
+| `waiting` | `progress`, `why`: nothing more happens until `check`, `told` or `cancel` |
+| `ready` | `by`: when the service deletes the result |
+| `given_up` | `saved`, `why` |
+| `cancel_answered` | `how`, `why` |
+| `ended` | `how` (`done`, `failed`, `cancelled`, `lost` or `unknown`), `why`, `text`, `media`, `saved` |
+| `cost` | `cost`: its `basis` and `figures`; `saved` |
+| `log_refused` | `entry`, `why` |
+| `refused` | `why`, a name from `SingleRefusal` |
 
 **Conversations share nothing.** Calls on one of them must not overlap, but each can come from another thread. Different ones can be used at the same time.
 
 **A fault that Blood catches ends only its own conversation.** The call returns `BRAINSHARD_FAULT`, and `blood_last_trap_msg` says why. The core is out of its place while it takes a step, so a half-changed one is never used again: each later call on that conversation returns `BRAINSHARD_NO_CONVERSATION`. Freeing it still works, but the memory of the lost core itself stays taken. A new conversation, with a new run number, can open the same log and go on. Running out of stack or memory is not caught.
 
-**Left out so far:** a policy, so nothing limits how many rounds of functions a turn takes; live sessions; single calls.
+**Left out so far:** a policy, so nothing limits how many rounds of functions a turn takes, how long a live session lasts, or what a call may cost.
 
 ### How it looks to a developer
 
-The Python package is built for conversations in text; the next section says what it does. The other languages are not. Names can change until the rebuild.
+The Python package is built; the next section says what it does. The other languages are not. Names can change until the rebuild.
 
 - **Each language follows its own habits** for names, errors, waiting and declaring functions. What happens, and what the log holds, is the same in all of them.
 - **An agent gets its functions when it is made,** with its model, instructions and log. In Python: `Agent(model=..., instructions=..., functions=[find_order, refund], log=...)`. There is no way to add one to an agent that already exists, because the instructions and functions are saved together in one entry (see **Declaring, as built** under [Functions](#functions)).
@@ -992,7 +1048,7 @@ The Python package is built for conversations in text; the next section says wha
 
 ### The Python package, as built
 
-`python/` is a package for conversations in text with functions, over the C interface. It uses only Python's standard library. A built wheel holds the native library, so whoever installs it needs neither Blood nor this repository. No wheel is published yet. Building one needs Blood, and pip fetches setuptools for it:
+`python/` is a package for conversations in text with functions, live talk, single calls and jobs, over the C interface. It uses only Python's standard library. A built wheel holds the native library, so whoever installs it needs neither Blood nor this repository. No wheel is published yet. Building one needs Blood, and pip fetches setuptools for it:
 
 ```text
 python3 -m pip wheel --no-deps -w dist ./python
@@ -1028,11 +1084,44 @@ The key comes from `OPENAI_API_KEY`, or from `service=brainshard.OpenAI(api_key=
 | The message could not be saved | `NotSaved`. No turn began |
 | The log could not be opened or begun | `OpenFailed` |
 | A function raised | The turn goes on, and the model gets the error's type and message. `on_function_error(name, error)` is called. Without one, the error goes to the logger `brainshard` with its traceback |
-| A fault in the core | `Fault`. This agent is closed, and the others go on |
+| A fault in the core | `Fault`. This agent or call is closed, and the others go on |
+| A single call ended, but not as done | `CallFailed`, `CallCancelled`, `CallLost` or `CallUnknown`, each a `CallError`. `.media` is what was stored all the same, and `.saved` says whether the log has the ending |
+| A job is not over when the time given to `result` is | Python's `TimeoutError`. The job goes on, and `result` can be called again |
+| A live session ended, and neither the app nor a limit ended it | The loop over its events raises `TalkError`, with `.how` and `.why` |
 
-All but the function's own error are kinds of `brainshard.Error`. A fault, an interrupt, or an error raised in `on_text` or `on_function_error` closes the agent. A new one with the same log goes on.
+All but the function's own error and `TimeoutError` are kinds of `brainshard.Error`. A fault, an interrupt, or an error raised in `on_text` or `on_function_error` closes the agent. A new one with the same log goes on.
 
-**Limits so far.** Nothing is sent again after an error, and nothing limits the rounds of functions. Everything runs on the thread that calls `ask`, functions one after another; different agents can run on different threads. There is no store on disk and no support for a proxy. The wheel fits systems like the one that built it. Only Linux on x86-64 with Python 3.14 was tried.
+**A single call** is a `Call`, with a log of its own. `result` makes it and returns the text and the media, or raises:
+
+```python
+call = brainshard.Call(name="cat-1", model="...", text="A cat on a roof", makes="video", log=log, media=media)
+with call:
+    video, = call.result(timeout=600).media
+print(video.id, video.media_type, call.cost)
+```
+
+`makes` is `"text"`, `"image"`, `"speech"`, `"transcript"` or `"video"`. `media` is where images, sounds and videos are stored: a dict, or anything that takes `media[id] = data` and gives it back. Setting must return only when the data is safe. Without `media=`, it is a dict that ends with the program. A `service` of the app gets a path and a body as for an agent. For media the body can also be a `brainshard.Form`, or `None` to get the path. `call.cost` is what is known of the cost, and `add_cost` takes the figure of a bill later. `cancel` can be called from another thread or in `on_text`, and takes hold when the next piece of the reply comes.
+
+**A video is a job.** `result` looks at it every ten seconds, or as often as `every=` says. A program that does not want to wait calls `check`, which begins the call or looks once, or gives the text of the service's webhook to `told`. Made again with the same log after a restart, a `Call` goes on with the job that the log holds. If the program stopped before the service's answer was saved, the start is not sent again, and the call raises `CallUnknown`, unless `jobs=brainshard.JobRules(...)` says what the service promises that makes more possible. OpenAI promises none of it.
+
+**Live talk** is a part of an agent, with the same log and functions. The app brings the WebSocket, such as one of the `websockets` package, and a player for the sound:
+
+```python
+with agent.talk(model="...", voice="...", connect=connect, player=player) as talk:
+    for event in talk:
+        if event.kind == "live_ready":
+            start_microphone(talk.send_audio)
+        elif event.kind == "live_person_said":
+            print(event.text)
+```
+
+`connect(model)` returns an object with `send`, `recv` and `close`. The player has `play(reply, sound)`, and `stop(reply)`, which returns how many milliseconds were heard. The app reports what has been heard so far with `talk.played(reply, ms)`. Events have the names and fields of the core's. `ask_reply`, `news`, `interrupt` and `stop` work from any thread, and leaving the block ends the session too. It waits for functions that still run. With `history="items"` or `"text"`, a lost connection is made again, up to four times with growing pauses, and the service is told what was said before.
+
+`send_audio` never waits for the network: a thread of the connection sends the sound. At most two seconds of it wait. While they do, new sound is dropped and `send_audio` returns `False`, so what the service hears is never far behind the person. What the core sends is never dropped.
+
+**After a restart** a talk with `history` can go on. An agent made with its log has `can_resume_talk` set then, and `agent.resume_talk(connect=connect, player=player)` gives a `Talk` as above, with the model, voice and history of the log. Its first events tell what opening the log led to. The functions that it still has to run wait for it. An app that calls `ask` or `talk` instead ends the old session first, and one that only closes the agent leaves it in the log for the next.
+
+**Limits so far.** A request is not sent again after an error, except the start of a job where the job rules make that safe. There is no policy, so nothing limits the rounds of functions, the time of a live session or the cost of a call. The package has no WebSocket of its own and passes on no handle with which a service takes a session up again. So a session in a log that has such a handle is ended when an agent is made, not taken up. In `ask` and in a single call everything runs on the thread that calls, and the functions of `ask` one after another. Live talk reads each connection, writes to it and runs each function on a thread of its own. Different agents and calls can run on different threads. There is no store on disk and no support for a proxy. The wheel fits systems like the one that built it. Only Linux on x86-64 with Python 3.14 was tried.
 
 ## Proving it
 
@@ -1074,7 +1163,7 @@ Every line of test code has to pay for itself many times over.
   2. *Each service connector:* recorded messages in, their meaning out, and damaged messages. For OpenAI's Realtime API it is `core/realtime_tests.blood`. It cuts one recorded message of each type at every byte and puts wrong bytes at every place. The recordings are in `core/recordings`: a talk with an interruption and three refusals, a talk whose connection was lost and replaced, and one image, which `core/single_tests.blood` uses. Each connection of a talk is a case of its own, and its recorded end is given to the connector like its messages. They are unchanged, and only those that a test uses are there. Tests may read files for this; the core itself may not.
   3. *The finished library,* in C, in Python and in a web page: a few cases, to prove the wiring. C and Python are built. `python3 native/boundary/run.py` builds the library and a small C program that calls it through `brainshard.h`, and runs the cases in `native/boundary`, three times: on one thread, with each call on a thread of its own, and many times over with the conversations of a case at the same time, each on its own thread. The last fails if no two calls overlapped. It needs Linux, Python 3 and a C compiler. No input is known that makes the core have a fault, so `faults.txt` runs against a build of a copy of the source in which one message has one.
 
-     `python3 python/tests/run.py` builds the wheel, installs it in a temporary directory and tests it there, with a made-up service and no key. It needs Blood and pip; `--no-build-isolation` makes it use the setuptools that is installed, without a download. The rows are not copies: `rows.py` reads cases that `drive/` saved in `core/saved_tests.blood` and conversations in `native/boundary/cases.txt`, and `ROWS` in `test_package.py` names the ones to run. Each must lead to the same texts, endings and log, and to the same requests where its source lists them. The few other tests are about what only Python has: hints, exceptions, numbers, interrupts and the HTTP sender, over a made-up connection. No test opens a socket. A last one uses the faulty build: one agent has a fault while another is in its turn.
+     `python3 python/tests/run.py` builds the wheel, installs it in a temporary directory and tests it there, with a made-up service and no key. It needs Blood and pip; `--no-build-isolation` makes it use the setuptools that is installed, without a download. The rows are not copies: `rows.py` reads cases that `drive/` saved in `core/saved_tests.blood` and conversations in `native/boundary/cases.txt`, and `ROWS` in `test_package.py` names the ones to run. `blood.py` works out cases of `core/single_tests.blood` and `core/live_tests.blood` from their source, and `CALLS`, `TALKS` and `RESTARTS` in `test_core.py` name those. They cover single calls, jobs, also after a restart, and live talk, also after a restart, each with the package's own threads. Each must lead to the same texts, endings and log, and to the same requests where its source lists them. The few other tests are about what only Python has: hints, exceptions, numbers, interrupts and the HTTP sender, over a made-up connection. No test opens a socket. A last one uses the faulty build: one agent has a fault while another is in its turn.
 
      CI does not run either command yet.
 - **The harness does the multiplying.** The core's harness runs each case straight through, then again from every start of its log, as if the program had been killed there, and checks the rules each time: nothing is sent before its `model_call` is saved, or twice for one; each request holds what the log up to it leads to; every turn ends once; no function starts before its `function_run` is saved, or twice unless it is safe to repeat; each call has one result; a log that the core wrote opens again; and late, repeated or older answers change nothing. What a restart should do follows from the last entry, so a case does not say it. A case with functions says what each one returns and in which order. After a restart a safe function may run again and results may come in another order, so those logs are compared without their `function_run` entries and numbers. A case about the policy says what the policy answers. It is restarted from every start of its log with each answer, for an app with and without a policy; the harness works out how the turn must end, and does not compare the rest of the log. It also checks that each question is saved before it is asked, that a model call or a function has its saved yes, that the question about a function call names the right earlier call, that the limits reach the service and the host, that each allowed call has its usage, and that each turn has its ending in the log before the next message. A new check in the harness covers every case already written.

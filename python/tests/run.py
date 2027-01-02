@@ -25,7 +25,7 @@ def main():
         library, = (tmp / "faulty" / "brainshard").glob("libbrainshard.*")
         run("blood", "build", "native", "--emit", "cdylib", "--release", "-o", library, cwd=faulty_source(tmp / "source"))
         failed = False
-        for package, tests in ("real", "test_package.py"), ("faulty", "test_fault.py"):
+        for package, tests in ("real", "test_package.py"), ("real", "test_core.py"), ("faulty", "test_fault.py"):
             env = {**os.environ, "PYTHONPATH": str(tmp / package), "PYTHONDONTWRITEBYTECODE": "1"}
             env.pop("OPENAI_API_KEY", None)
             failed |= subprocess.run([sys.executable, HERE / tests], cwd=tmp, env=env, timeout=120).returncode != 0
