@@ -1,6 +1,6 @@
 /// Live sessions against a made-up world: a store in memory, a policy and a service that says what the case
-/// has it say. To add a case, add a `LiveCase` to `live_cases`, or to `live_function_cases` if the model calls
-/// functions, a log to `crashes` or a line to `misplaced`.
+/// has it say. To add a case, add a `LiveCase` to `live_cases`, to `live_function_cases` if the model calls
+/// functions, or to `resumed_cases` if the connection is lost and the session can go on, a log to `crashes` or a line to `misplaced`.
 namespace brainshard
 
 /// One thing that happens. The world then answers what the core asks for, unless it holds.
@@ -10,6 +10,10 @@ enum LiveStep {
     Hears { message: str },
     HangsUp { code: u64, reason: str },
     Breaks { why: str },
+    /// It will take the session up again for this handle.
+    Offers { handle: str },
+    /// The store now holds this in the place of an entry.
+    Spoils { entry: u64, line: str },
     /// The host has played so much of this reply.
     Plays { reply: str, ms: u64 },
     /// The host has stopped the reply that it was first told to stop, after so much of it.
@@ -1321,6 +1325,277 @@ fn live_function_cases() -> Vec<LiveCase> {
     ]
 }
 
+/// The service offers to take the session up again under this name.
+fn offers(handle: str) -> LiveStep { .Offers { handle: handle.clone() } }
+
+const DROP: LiveStep = .Breaks { why: "reset" }
+const HANDLE_LINE: str = r#"{"kind":"live_handle","id":5,"live":3,"handle":"h"}"#
+
+/// A session that is ready and can be taken up again.
+fn up(steps: Vec<LiveStep>) -> Vec<LiveStep> { join([OPEN_SESSION, READY, offers("h")], steps.clone()) }
+fn up_log(lines: Vec<str>) -> Vec<str> { join([OPENING, READY_LINE, HANDLE_LINE], lines.clone()) }
+fn up_events(events: Vec<Event>) -> Vec<Event> { join([.LiveReady { live: 3 }, .LiveResumable { live: 3, handle: "h" }], events.clone()) }
+
+fn resuming_line(id: u64) -> str { "{\"kind\":\"live_resuming\",\"id\":$id,\"live\":3}" }
+fn ready_line(id: u64) -> str { "{\"kind\":\"live_ready\",\"id\":$id,\"live\":3}" }
+fn sent_line(id: u64, entry: u64) -> str { "{\"kind\":\"live_sent\",\"id\":$id,\"live\":3,\"entry\":$entry}" }
+fn waiting_line(id: u64, text: str) -> str { "{\"kind\":\"live_news\",\"id\":$id,\"live\":3,\"text\":\"$text\",\"waits\":true}" }
+/// The app stopped a session whose use is not known exactly.
+fn stopped_line(id: u64, tokens: str) -> str { "{\"kind\":\"live_closed\",\"id\":$id,\"live\":3,\"how\":\"stopped\",\"tokens\":$tokens,\"exact\":false}" }
+fn stopped_event(tokens: Option<Tokens>) -> Event { closed_event(3, .Stopped, "", "", tokens, false) }
+
+/// News so long that two of them do not fit one page.
+fn long_news(letter: str) -> str { letter.repeat(40000) }
+
+/// Sessions whose connection is lost and that the service takes up again, or does not.
+fn resumed_cases() -> Vec<LiveCase> {
+    [
+        LiveCase {
+            name: "a session that lost its connection goes on with the last handle, each time it is lost",
+            steps: up([offers(""), DROP, READY, offers("h2"), .HangsUp { code: 1006, reason: "" }, READY, STOP]),
+            does: ["connect", "reconnect h", "reconnect h2", "close"],
+            events: up_events([
+                .LiveResuming { live: 3 }, .LiveReady { live: 3 }, .LiveResumable { live: 3, handle: "h2" },
+                .LiveResuming { live: 3 }, .LiveReady { live: 3 }, stopped_event(.None),
+            ]),
+            log: up_log([
+                resuming_line(6), ready_line(7), r#"{"kind":"live_handle","id":8,"live":3,"handle":"h2"}"#,
+                resuming_line(9), ready_line(10), stopped_line(11, "null"),
+            ]),
+        },
+        LiveCase {
+            name: "news is sent again until a reply has begun after it",
+            steps: up([RAIN, DROP, READY, BEGUN, OVER, DROP, READY, STOP]),
+            does: ["connect", "news Rain", "reply", "reconnect h", "news Rain", "reply", "reconnect h", "close"],
+            events: up_events(flat([
+                [.LiveNews { live: 3, text: "Rain" }, .LiveResuming { live: 3 }, .LiveReady { live: 3 }, .LiveSent { live: 3, entry: 6 }],
+                silent_events(3, "r"),
+                [.LiveResuming { live: 3 }, .LiveReady { live: 3 }, stopped_event(FIFTY)],
+            ])),
+            log: up_log(flat([
+                [r#"{"kind":"live_news","id":6,"live":3,"text":"Rain"}"#, resuming_line(7), ready_line(8), sent_line(9, 6)],
+                silent_lines(3, "r", 10),
+                [resuming_line(14), ready_line(15), stopped_line(16, FIFTY_TEXT)],
+            ])),
+        },
+        LiveCase {
+            name: "what the app wants while there is no connection waits, and one reply is asked for",
+            steps: up([DROP, RAIN, ASK, READY, STOP]),
+            does: ["connect", "reconnect h", "news Rain", "reply", "close"],
+            events: up_events([
+                .LiveResuming { live: 3 }, .LiveNewsWaits { live: 3, text: "Rain" }, .LiveReady { live: 3 }, .LiveSent { live: 3, entry: 7 },
+                stopped_event(.None),
+            ]),
+            log: up_log([resuming_line(6), waiting_line(7, "Rain"), ready_line(8), sent_line(9, 7), stopped_line(10, "null")]),
+        },
+        LiveCase {
+            name: "after stop now, news that waited is sent without a request for a reply",
+            steps: up([DROP, RAIN, INTERRUPT, READY, STOP]),
+            does: ["connect", "reconnect h", "news Rain", "close"],
+            events: up_events([
+                .LiveResuming { live: 3 }, .LiveNewsWaits { live: 3, text: "Rain" }, .LiveReady { live: 3 }, .LiveSent { live: 3, entry: 7 },
+                stopped_event(.None),
+            ]),
+            log: up_log([resuming_line(6), waiting_line(7, "Rain"), ready_line(8), sent_line(9, 7), stopped_line(10, "null")]),
+        },
+        LiveCase {
+            name: "news that does not fit one page is sent in order, and one reply is asked for",
+            steps: up([DROP, .Give { input: .News { text: long_news("a") } }, .Give { input: .News { text: long_news("b") } }, READY, STOP]),
+            does: ["connect", "reconnect h", "news ${long_news("a")}", "reply", "news ${long_news("b")}", "close"],
+            events: up_events([
+                .LiveResuming { live: 3 }, .LiveNewsWaits { live: 3, text: long_news("a") }, .LiveNewsWaits { live: 3, text: long_news("b") },
+                .LiveReady { live: 3 }, .LiveSent { live: 3, entry: 7 }, .LiveSent { live: 3, entry: 8 }, stopped_event(.None),
+            ]),
+            log: up_log([
+                resuming_line(6), waiting_line(7, long_news("a")), waiting_line(8, long_news("b")), ready_line(9), sent_line(10, 7), sent_line(11, 8),
+                stopped_line(12, "null"),
+            ]),
+        },
+        LiveCase {
+            name: "a reply that the lost connection cut off probably goes on, and the log says that a piece is missing",
+            steps: up([BEGUN, sound("r", "i", 2000), .Plays { reply: "r", ms: 500 }, DROP, READY, .Hears { message: "{" }, began("s"), reply_done("s", "completed", ""), STOP]),
+            does: ["connect", "reconnect h", "close"],
+            events: up_events([
+                .LiveReplyBegan { live: 3, reply: "r" },
+                .LiveReplyInterrupted { live: 3, reply: "r", by: .Lost, ms: 500, exact: false, approximate_text: .Some("") },
+                .LiveResuming { live: 3 }, .LiveReady { live: 3 }, .LiveUnreadable { live: 3, why: "the service sent what can't be read: expected str at byte 1 of {" },
+                .LiveReplyBegan { live: 3, reply: "s" }, .LiveReplyGoesOn { live: 3, reply: "s", after: 6 },
+                .LiveReplyFinished { live: 3, reply: "s", how: .Whole, why: "", ms: 0, text: "" }, .LiveReplyHeard { live: 3, reply: "s", ms: 0 }, used_event(3),
+                stopped_event(FIFTY),
+            ]),
+            log: up_log([
+                r#"{"kind":"live_reply","id":6,"live":3,"name":"r"}"#,
+                r#"{"kind":"live_interrupted","id":7,"reply":6,"by":"lost","ms":500,"exact":false,"approximate_text":""}"#,
+                resuming_line(8), ready_line(9), r#"{"kind":"live_reply","id":10,"live":3,"name":"s"}"#, r#"{"kind":"live_gap","id":11,"reply":10,"after":6}"#,
+                r#"{"kind":"live_finished","id":12,"reply":10,"how":"whole","ms":0,"text":""}"#, r#"{"kind":"live_heard","id":13,"reply":10,"ms":0}"#,
+                r#"{"kind":"live_usage","id":14,"live":3,"tokens":{"input":30,"output":20},"given":{"input_tokens":30,"output_tokens":20}}"#,
+                stopped_line(15, FIFTY_TEXT),
+            ]),
+        },
+        LiveCase {
+            name: "a reply after the person began to talk does not go on with the one that was cut off",
+            steps: up([BEGUN, DROP, READY, PERSON, began("s"), reply_done("s", "completed", ""), STOP]),
+            does: ["connect", "reconnect h", "close"],
+            events: up_events(flat([
+                [
+                    .LiveReplyBegan { live: 3, reply: "r" },
+                    .LiveReplyInterrupted { live: 3, reply: "r", by: .Lost, ms: 0, exact: false, approximate_text: .Some("") },
+                    .LiveResuming { live: 3 }, .LiveReady { live: 3 },
+                ],
+                silent_events(3, "s"), [stopped_event(FIFTY)],
+            ])),
+            log: up_log(flat([
+                [
+                    r#"{"kind":"live_reply","id":6,"live":3,"name":"r"}"#,
+                    r#"{"kind":"live_interrupted","id":7,"reply":6,"by":"lost","ms":0,"exact":false,"approximate_text":""}"#,
+                    resuming_line(8), ready_line(9),
+                ],
+                silent_lines(3, "s", 10), [stopped_line(14, FIFTY_TEXT)],
+            ])),
+        },
+        LiveCase {
+            name: "a reply that the app stopped stays stopped when the service goes on with it",
+            steps: up([BEGUN, INTERRUPT, DROP, READY, began("s"), .Stops { ms: 0 }, .Stops { ms: 0 }, reply_done("s", "cancelled", "client_cancelled"), STOP]),
+            does: ["connect", "stop r", "cancel r", "reconnect h", "stop s", "cancel s", "close"],
+            events: up_events([
+                .LiveReplyBegan { live: 3, reply: "r" },
+                .LiveReplyInterrupted { live: 3, reply: "r", by: .App, ms: 0, exact: false, approximate_text: .Some("") },
+                .LiveResuming { live: 3 }, .LiveReady { live: 3 },
+                .LiveReplyBegan { live: 3, reply: "s" }, .LiveReplyGoesOn { live: 3, reply: "s", after: 6 },
+                .LiveReplyInterrupted { live: 3, reply: "s", by: .App, ms: 0, exact: true, approximate_text: .Some("") },
+                .LiveReplyFinished { live: 3, reply: "s", how: .App, why: "", ms: 0, text: "" }, used_event(3),
+                stopped_event(FIFTY),
+            ]),
+            log: up_log([
+                r#"{"kind":"live_reply","id":6,"live":3,"name":"r"}"#,
+                r#"{"kind":"live_interrupted","id":7,"reply":6,"by":"app","ms":0,"exact":false,"approximate_text":""}"#,
+                resuming_line(8), ready_line(9), r#"{"kind":"live_reply","id":10,"live":3,"name":"s"}"#, r#"{"kind":"live_gap","id":11,"reply":10,"after":6}"#,
+                r#"{"kind":"live_interrupted","id":12,"reply":10,"by":"app","ms":0,"exact":true,"approximate_text":""}"#,
+                r#"{"kind":"live_finished","id":13,"reply":10,"how":"app","ms":0,"text":""}"#,
+                r#"{"kind":"live_usage","id":14,"live":3,"tokens":{"input":30,"output":20},"given":{"input_tokens":30,"output_tokens":20}}"#,
+                stopped_line(15, FIFTY_TEXT),
+            ]),
+        },
+        LiveCase {
+            name: "a service that hangs up before the session goes on has ended it, and news stays unsent",
+            steps: up([DROP, RAIN, .Hears { message: "{" }, .HangsUp { code: 1008, reason: "expired" }]),
+            does: ["connect", "reconnect h"],
+            events: up_events([
+                .LiveResuming { live: 3 }, .LiveNewsWaits { live: 3, text: "Rain" }, .LiveUnreadable { live: 3, why: "the service sent what can't be read: expected str at byte 1 of {" },
+                closed_event(3, .Lost, "1008", "expired", .None, false),
+            ]),
+            log: up_log([
+                resuming_line(6), waiting_line(7, "Rain"),
+                r#"{"kind":"live_closed","id":8,"live":3,"how":"lost","code":"1008","why":"expired","tokens":null,"exact":false}"#,
+            ]),
+        },
+        LiveCase {
+            name: "an error of the service before the session goes on ends it",
+            steps: up([DROP, SERVICE_ERROR]),
+            does: ["connect", "reconnect h", "close"],
+            events: up_events([.LiveResuming { live: 3 }, closed_event(3, .Failed, "bad_key", "Wrong key.", .None, false)]),
+            log: up_log([
+                resuming_line(6),
+                r#"{"kind":"live_closed","id":7,"live":3,"how":"failed","code":"bad_key","why":"Wrong key.","tokens":null,"exact":false}"#,
+            ]),
+        },
+        LiveCase {
+            name: "nothing is opened again if that cannot be saved",
+            steps: up([.FailAfter { n: 1 }, DROP, OPEN_SESSION, STOP]),
+            does: ["connect", "connect", "close"],
+            events: up_events([closed_event(3, .Failed, "", "disk full", .None, false), closed_event(7, .Stopped, "", "", ZERO, true)]),
+            log: up_log([
+                r#"{"kind":"live_closed","id":6,"live":3,"how":"failed","why":"disk full","tokens":null,"exact":false}"#,
+                "{\"kind\":\"live_opening\",\"id\":7,\"model\":\"live\",\"voice\":\"v\"}",
+                r#"{"kind":"live_closed","id":8,"live":7,"how":"stopped","tokens":{"input":0,"output":0},"exact":true}"#,
+            ]),
+        },
+        LiveCase {
+            name: "nor if the instructions cannot be read",
+            steps: up([.FailAfter { n: 0 }, DROP]),
+            does: ["connect"],
+            events: up_events([closed_event(3, .Failed, "", "disk full", .None, false)]),
+            log: up_log([r#"{"kind":"live_closed","id":6,"live":3,"how":"failed","why":"disk full","tokens":null,"exact":false}"#]),
+        },
+        LiveCase {
+            name: "news that cannot be saved while there is no connection is not told as waiting, and never sent",
+            steps: up([DROP, .FailAfter { n: 0 }, RAIN, OPEN_SESSION, STOP]),
+            does: ["connect", "reconnect h", "close", "connect", "close"],
+            events: up_events([.LiveResuming { live: 3 }, closed_event(3, .Failed, "", "disk full", .None, false), closed_event(8, .Stopped, "", "", ZERO, true)]),
+            log: up_log([
+                resuming_line(6), r#"{"kind":"live_closed","id":7,"live":3,"how":"failed","why":"disk full","tokens":null,"exact":false}"#,
+                "{\"kind\":\"live_opening\",\"id\":8,\"model\":\"live\",\"voice\":\"v\"}",
+                r#"{"kind":"live_closed","id":9,"live":8,"how":"stopped","tokens":{"input":0,"output":0},"exact":true}"#,
+            ]),
+        },
+        LiveCase {
+            name: "what waits and is damaged in the store ends the session, and is not sent",
+            steps: up([DROP, RAIN, .Spoils { entry: 7, line: "{" }, READY, .Spoils { entry: 7, line: waiting_line(7, "Rain") }]),
+            does: ["connect", "reconnect h", "close"],
+            events: up_events([
+                .LiveResuming { live: 3 }, .LiveNewsWaits { live: 3, text: "Rain" }, .LiveReady { live: 3 },
+                closed_event(3, .Failed, "", "entry 7 can't be read: Bad { at: 1, field: Option.None, expected: a JSON value, found: Token.End }", .None, false),
+            ]),
+            log: up_log([
+                resuming_line(6), waiting_line(7, "Rain"), ready_line(8),
+                r#"{"kind":"live_closed","id":9,"live":3,"how":"failed","why":"entry 7 can't be read: Bad { at: 1, field: Option.None, expected: a JSON value, found: Token.End }","tokens":null,"exact":false}"#,
+            ]),
+        },
+        LiveCase {
+            name: "the time limit goes on while there is no connection",
+            policy: true, decisions: [.Yes { limit: Limit { tokens: .Some(80), seconds: .Some(30) } }],
+            steps: up([DROP, .TimeUp]),
+            does: ["ask 3", "timer 30", "connect", "reconnect h", "close"],
+            events: [
+                .LiveReady { live: 5 }, .LiveResumable { live: 5, handle: "h" }, .LiveResuming { live: 5 },
+                closed_event(5, .Limit, "", LIVE_TIME_UP, .None, false),
+            ],
+            log: [
+                LIVE_QUESTION, LIVE_LIMITED, ALLOWED_OPENING, r#"{"kind":"live_ready","id":6,"live":5}"#,
+                r#"{"kind":"live_handle","id":7,"live":5,"handle":"h"}"#, r#"{"kind":"live_resuming","id":8,"live":5}"#,
+                "{\"kind\":\"live_closed\",\"id\":9,\"live\":5,\"how\":\"limit\",\"why\":\"$LIVE_TIME_UP\",\"tokens\":null,\"exact\":false}",
+            ],
+        },
+        LiveCase {
+            name: "a function runs on while the connection is lost, and its result is sent again until a reply has begun",
+            functions: true,
+            steps: up([calls([see("a")]), DROP, returns("a"), READY, DROP, READY, STOP]),
+            does: ["connect", "run look for a", "reconnect h", "result of a", "reply", "reconnect h", "result of a", "reply", "close"],
+            events: up_events([
+                used_event(3), LOOKED, .LiveResuming { live: 3 }, .LiveReady { live: 3 }, .LiveHandedOver { live: 3, call_id: "a", result: 10 },
+                .LiveResuming { live: 3 }, .LiveReady { live: 3 }, .LiveSent { live: 3, entry: 10 }, stopped_event(FIFTY),
+            ]),
+            log: up_log([
+                USED_LINE.replace("\"id\":5", "\"id\":6"), CALL_LINE.replace("\"id\":6", "\"id\":7"), r#"{"kind":"function_run","id":8,"reply":7,"call_id":"a"}"#,
+                resuming_line(9), r#"{"kind":"function_result","id":10,"reply":7,"call_id":"a","how":"done","output":"Sunny"}"#, ready_line(11),
+                r#"{"kind":"live_handed","id":12,"live":3,"result":10}"#, resuming_line(13), ready_line(14), sent_line(15, 10), stopped_line(16, FIFTY_TEXT),
+            ]),
+        },
+        LiveCase {
+            name: "the policy's yes counts although it comes while the core prepares the new connection",
+            functions: true, policy: true, decisions: [GO, .Wait],
+            steps: up([calls([see("a")]), .Hold, DROP, .Decide { decision: GO }, .GoOn, returns("a"), STOP]),
+            does: ["ask 3", "connect", "may a", "reconnect h", "run look for a", "close"],
+            events: [
+                .LiveReady { live: 5 }, .LiveResumable { live: 5, handle: "h" }, used_event(5),
+                .LiveCalls { live: 5, reply: "r", calls: [LiveCall { call_id: "a", name: "look", arguments: r#"{"at":"Rome"}"#, whole: true }] },
+                .LiveResuming { live: 5 }, closed_event(5, .Stopped, "", "", FIFTY, false),
+            ],
+            log: [
+                LIVE_QUESTION, LIVE_YES, ALLOWED_OPENING, r#"{"kind":"live_ready","id":6,"live":5}"#, r#"{"kind":"live_handle","id":7,"live":5,"handle":"h"}"#,
+                r#"{"kind":"live_usage","id":8,"live":5,"tokens":{"input":30,"output":20},"given":{"input_tokens":30,"output_tokens":20}}"#,
+                CALL_LINE.replace("\"id\":6,\"live\":3", "\"id\":9,\"live\":5"), r#"{"kind":"function_question","id":10,"reply":9,"call_id":"a"}"#,
+                r#"{"kind":"live_resuming","id":11,"live":5}"#, r#"{"kind":"function_answer","id":12,"question":10,"how":"yes"}"#,
+                r#"{"kind":"function_run","id":13,"reply":9,"call_id":"a"}"#,
+                r#"{"kind":"function_result","id":14,"reply":9,"call_id":"a","how":"done","output":"Sunny"}"#,
+                r#"{"kind":"live_closed","id":15,"live":5,"how":"stopped","tokens":{"input":30,"output":20},"exact":false}"#,
+            ],
+        },
+    ]
+}
+
+const LOOKED: Event = .LiveCalls { live: 3, reply: "r", calls: [LiveCall { call_id: "a", name: "look", arguments: r#"{"at":"Rome"}"#, whole: true }] }
+
 struct LiveWorld {
     core: Core,
     policy: bool,
@@ -1377,11 +1652,22 @@ fn LiveWorld.give(mut w: LiveWorld, move input: Input) needs { std.test.Asserts 
                     assert is_kind(yes, "policy_answer") && number_after(yes, "\"question\":") == question && yes.contains(r#""how":"yes""#)
                 }
                 std.test.assert_eq("the model", model, "live")
-                let settings = if w.store[1] == TOOLS { SETTINGS.replace("\"audio\":{\"input\"", "$TOOL_SETTINGS\"audio\":{\"input\"") } else { SETTINGS }
-                std.test.assert_eq("the settings", first, settings)
+                std.test.assert_eq("the settings", first, w.settings())
                 w.link = .Some(id)
                 w.linked = true
                 w.does.push("connect")
+            }
+            .Ask { id, request: .Reconnect { model, handle, first } } => {
+                // Save first, and never two connections. The handle is the last that the log has.
+                assert is_kind(w.store[w.store.len() - 1], "live_resuming") && !w.linked
+                let handles = [quoted_after(line, "\"handle\":\"") for line in w.store if is_kind(line, "live_handle")]
+                std.test.assert_eq("the handle", handle, handles[handles.len() - 1])
+                std.test.assert_eq("the model", model, "live")
+                std.test.assert_eq("the settings", first, w.settings())
+                w.link = .Some(id)
+                w.linked = true
+                w.stops.clear()
+                w.does.push("reconnect $handle")
             }
             .Ask { request: .SendLive { on, message }, .. } => {
                 assert w.linked && w.link == .Some(on)
@@ -1459,16 +1745,24 @@ fn LiveWorld.give(mut w: LiveWorld, move input: Input) needs { std.test.Asserts 
     }
 }
 
+fn LiveWorld.settings(w: LiveWorld) -> str {
+    if w.store[1] == TOOLS { SETTINGS.replace("\"audio\":{\"input\"", "$TOOL_SETTINGS\"audio\":{\"input\"") } else { SETTINGS }
+}
+
 /// Whether the saved reply `reply` of a live session made this call.
 fn LiveWorld.made(w: LiveWorld, reply: str, call: str, name: str, arguments: str) -> bool {
     let line = w.store[(std.num.parse_u64(reply) ?? 1) - 1]
     is_kind(line, "live_calls") && line.contains("{\"call_id\":\"$call\",\"name\":\"$name\",\"arguments\":${std.json.encode(arguments)},\"whole\":true}")
 }
 
-/// A result is handed over once it is the last entry of the log, and just as the log has it.
+/// A result is handed over just as the log has it, once it is the last entry, or after the session was resumed.
 fn LiveWorld.check_handed(mut w: LiveWorld, message: str) needs { std.test.Asserts } {
-    let line = w.store[w.store.len() - 1].clone()
     let call = quoted_after(message, "\"call_id\":\"")
+    let results = entries_for(w.store, "function_result", call)
+    let at = results[results.len() - 1]
+    let resumed = [n for n in at..w.store.len() if is_kind(w.store[n], "live_ready")]
+    assert at == w.store.len() || !resumed.is_empty()
+    let line = w.store[at - 1].clone()
     assert is_kind(line, "function_result") && quoted_after(line, "\"call_id\":\"") == call && !w.news.is_empty()
     let output = after(line, "\"output\":", 0)
     let item = "{\"type\":\"function_call_output\",\"call_id\":\"$call\",\"output\":$output"
@@ -1557,6 +1851,8 @@ fn LiveWorld.play(mut w: LiveWorld, step: LiveStep) needs { std.test.Asserts } {
             w.linked = false
             w.give(.Failed { id: link, why: why.clone() })
         }
+        .Offers { handle } => w.give(.LiveHandle { id: link, handle: handle.clone() }),
+        .Spoils { entry, line } => { w.store[entry - 1] = line.clone() }
         .Plays { reply, ms } => w.give(.Played { id: link, reply: reply.clone(), ms }),
         .Stops { ms } => w.give(.SoundStopped { id: w.stops.try_remove(0) ?? RequestId { run: 0, n: 0 }, ms }),
         .CantStop { why } => w.give(.Failed { id: w.stops.try_remove(0) ?? RequestId { run: 0, n: 0 }, why: why.clone() }),
@@ -1606,7 +1902,7 @@ fn LiveWorld.check_results(w: LiveWorld, label: str) needs { std.test.Asserts } 
 }
 
 test "live sessions, straight through" {
-    for case in join(live_cases(), live_function_cases()) {
+    for case in join(join(live_cases(), live_function_cases()), resumed_cases()) {
         for page in [1u64, 1000] {
             let w = LiveWorld.new(1, case.policy, page, [FORMAT, if case.functions { TOOLS } else { BRIEF }], case.decisions.clone())
             w.play(.Give { input: .Open })
@@ -1632,8 +1928,8 @@ fn lost_line(id: u64, tokens: str) -> str {
     "{\"kind\":\"live_closed\",\"id\":$id,\"live\":3,\"how\":\"unknown\",\"why\":\"$REOPENED\",\"tokens\":$tokens,\"exact\":false}"
 }
 
-/// A log that a crash left behind, after its first two entries, and what opening it does.
-struct Crash { name: str, functions: bool = false, log: Vec<str>, decisions: Vec<Decision> = [], does: Vec<str> = [], events: Vec<Event> = [], adds: Vec<str> = [] }
+/// A log that a crash left behind, after its first two entries, and what opening it does, and what comes `then`.
+struct Crash { name: str, functions: bool = false, log: Vec<str>, decisions: Vec<Decision> = [], then: Vec<LiveStep> = [], does: Vec<str> = [], events: Vec<Event> = [], adds: Vec<str> = [] }
 
 fn crashes() -> Vec<Crash> {
     [
@@ -1742,8 +2038,106 @@ fn crashes() -> Vec<Crash> {
             log: [OPENING, READY_LINE, USED_LINE, CALL_LINE, RUN_LINE, RESULT_LINE, HANDED_LINE],
             events: [closed_event(3, .Unknown, "", REOPENED, FIFTY, false)], adds: [lost_line(10, FIFTY_TEXT)],
         },
+        Crash {
+            name: "a session that the service can take up again goes on, also if the last try had not got there",
+            log: up_log([resuming_line(6)]), then: [READY], does: ["reconnect h"],
+            events: [.LiveResuming { live: 3 }, .LiveReady { live: 3 }], adds: [resuming_line(7), ready_line(8)],
+        },
+        Crash {
+            name: "one with a limit in seconds does not, for nobody knows how much is left",
+            log: [
+                LIVE_QUESTION, LIVE_LIMITED, ALLOWED_OPENING, r#"{"kind":"live_ready","id":6,"live":5}"#,
+                r#"{"kind":"live_handle","id":7,"live":5,"handle":"h"}"#,
+            ],
+            events: [closed_event(5, .Unknown, "", REOPENED, .None, false)],
+            adds: ["{\"kind\":\"live_closed\",\"id\":8,\"live\":5,\"how\":\"unknown\",\"why\":\"$REOPENED\",\"tokens\":null,\"exact\":false}"],
+        },
+        Crash {
+            name: "one that has used up its tokens does not either",
+            log: [
+                LIVE_QUESTION, LIVE_LIMITED.replace("80,\"seconds\":30", "50"), ALLOWED_OPENING, r#"{"kind":"live_ready","id":6,"live":5}"#,
+                r#"{"kind":"live_handle","id":7,"live":5,"handle":"h"}"#, USED_LINE.replace("\"id\":5,\"live\":3", "\"id\":8,\"live\":5"),
+            ],
+            events: [closed_event(5, .Limit, "", "the session used 50 tokens, and the policy's limit is 50", FIFTY, false)],
+            adds: [r#"{"kind":"live_closed","id":9,"live":5,"how":"limit","why":"the session used 50 tokens, and the policy's limit is 50","tokens":{"input":30,"output":20},"exact":false}"#],
+        },
+        Crash {
+            name: "news that waited and news that may be lost are sent, and news before a reply is not",
+            log: up_log(flat([
+                [r#"{"kind":"live_news","id":6,"live":3,"text":"Sun"}"#], silent_lines(3, "q", 7),
+                [r#"{"kind":"live_news","id":11,"live":3,"text":"Rain"}"#, resuming_line(12), waiting_line(13, "Hail")],
+            ])),
+            then: [READY], does: ["reconnect h", "news Rain", "news Hail", "reply"],
+            events: [.LiveResuming { live: 3 }, .LiveReady { live: 3 }, .LiveSent { live: 3, entry: 11 }, .LiveSent { live: 3, entry: 13 }],
+            adds: [resuming_line(14), ready_line(15), sent_line(16, 11), sent_line(17, 13)],
+        },
+        Crash {
+            name: "a reply that the crash cut off is cut in the log, and can go on",
+            log: up_log([r#"{"kind":"live_reply","id":6,"live":3,"name":"r"}"#]), then: [READY, began("s")], does: ["reconnect h"],
+            events: [
+                .LiveReplyInterrupted { live: 3, reply: "r", by: .Crash, ms: 0, exact: false, approximate_text: .None },
+                .LiveResuming { live: 3 }, .LiveReady { live: 3 }, .LiveReplyBegan { live: 3, reply: "s" }, .LiveReplyGoesOn { live: 3, reply: "s", after: 6 },
+            ],
+            adds: [
+                r#"{"kind":"live_interrupted","id":7,"reply":6,"by":"crash","ms":0,"exact":false,"approximate_text":null}"#, resuming_line(8), ready_line(9),
+                r#"{"kind":"live_reply","id":10,"live":3,"name":"s"}"#, r#"{"kind":"live_gap","id":11,"reply":10,"after":6}"#,
+            ],
+        },
+        Crash {
+            name: "a reply that a person had stopped before the crash stays stopped",
+            log: up_log([
+                r#"{"kind":"live_reply","id":6,"live":3,"name":"r"}"#,
+                r#"{"kind":"live_interrupted","id":7,"reply":6,"by":"person","ms":0,"exact":true,"approximate_text":""}"#,
+            ]),
+            then: [READY, began("s")], does: ["reconnect h", "stop s", "cancel s"],
+            events: [.LiveResuming { live: 3 }, .LiveReady { live: 3 }, .LiveReplyBegan { live: 3, reply: "s" }, .LiveReplyGoesOn { live: 3, reply: "s", after: 6 }],
+            adds: [
+                resuming_line(8), ready_line(9), r#"{"kind":"live_reply","id":10,"live":3,"name":"s"}"#, r#"{"kind":"live_gap","id":11,"reply":10,"after":6}"#,
+            ],
+        },
+        Crash {
+            name: "a function that may have run does not run again in a session that goes on, and the model is told", functions: true,
+            log: up_log(CALLED), then: [READY], does: ["reconnect h", "result of a", "reply"],
+            events: [.LiveResuming { live: 3 }, .LiveReady { live: 3 }, .LiveHandedOver { live: 3, call_id: "a", result: 10 }],
+            adds: [
+                resuming_line(9), "{\"kind\":\"function_result\",\"id\":10,\"reply\":7,\"call_id\":\"a\",\"how\":\"unknown\",\"output\":\"$NO_RESULT\"}",
+                ready_line(11), r#"{"kind":"live_handed","id":12,"live":3,"result":10}"#,
+            ],
+        },
+        Crash {
+            name: "one that the policy had yet to allow is asked about again, and runs once", functions: true,
+            log: up_log(join(CALLED.slice(0, 2), [r#"{"kind":"function_question","id":8,"reply":7,"call_id":"a"}"#])),
+            then: [returns("a"), READY], does: ["may a", "reconnect h", "run look for a", "result of a", "reply"],
+            events: [.LiveResuming { live: 3 }, .LiveReady { live: 3 }, .LiveHandedOver { live: 3, call_id: "a", result: 12 }],
+            adds: [
+                resuming_line(9), r#"{"kind":"function_answer","id":10,"question":8,"how":"yes"}"#, r#"{"kind":"function_run","id":11,"reply":7,"call_id":"a"}"#,
+                r#"{"kind":"function_result","id":12,"reply":7,"call_id":"a","how":"done","output":"Sunny"}"#, ready_line(13),
+                r#"{"kind":"live_handed","id":14,"live":3,"result":12}"#,
+            ],
+        },
+        Crash {
+            name: "a saved result that was not handed over is", functions: true,
+            log: up_log(join(CALLED.clone(), [CALLED_RESULT])), then: [READY], does: ["reconnect h", "result of a", "reply"],
+            events: [.LiveResuming { live: 3 }, .LiveReady { live: 3 }, .LiveHandedOver { live: 3, call_id: "a", result: 9 }],
+            adds: [resuming_line(10), ready_line(11), r#"{"kind":"live_handed","id":12,"live":3,"result":9}"#],
+        },
+        Crash {
+            name: "a result with no reply after it is sent again", functions: true,
+            log: up_log(join(CALLED.clone(), [CALLED_RESULT, r#"{"kind":"live_handed","id":10,"live":3,"result":9}"#])), then: [READY],
+            does: ["reconnect h", "result of a", "reply"],
+            events: [.LiveResuming { live: 3 }, .LiveReady { live: 3 }, .LiveSent { live: 3, entry: 9 }],
+            adds: [resuming_line(11), ready_line(12), sent_line(13, 9)],
+        },
     ]
 }
+
+/// A session that can go on has called a function, which runs.
+const CALLED: Vec<str> = [
+    r#"{"kind":"live_usage","id":6,"live":3,"tokens":{"input":30,"output":20},"given":{"input_tokens":30,"output_tokens":20}}"#,
+    r#"{"kind":"live_calls","id":7,"live":3,"name":"r","calls":[{"call_id":"a","name":"look","arguments":"{\"at\":\"Rome\"}","whole":true}]}"#,
+    r#"{"kind":"function_run","id":8,"reply":7,"call_id":"a"}"#,
+]
+const CALLED_RESULT: str = r#"{"kind":"function_result","id":9,"reply":7,"call_id":"a","how":"done","output":"Sunny"}"#
 
 test "live sessions after a crash" {
     for crash in crashes() {
@@ -1751,6 +2145,7 @@ test "live sessions after a crash" {
             let w = LiveWorld.new(2, policy, 1, join([FORMAT, if crash.functions { TOOLS } else { BRIEF }], crash.log.clone()), crash.decisions.clone())
             w.play(.Give { input: .Open })
             w.events.try_remove(0)
+            for step in crash.then { w.play(step) }
             std.test.assert_eq("${crash.name}: what the host did", w.does, crash.does)
             std.test.assert_eq("${crash.name}: events", w.events, crash.events)
             std.test.assert_eq("${crash.name}: log", w.store.slice(2 + crash.log.len(), w.store.len()), crash.adds)
@@ -1769,7 +2164,7 @@ fn start_of(log: Vec<str>, n: u64, functions: bool) -> Vec<str> {
 
 /// The program can stop after any save, and the store can fail at any. Each log that leaves is good for another session.
 test "live sessions, from every start of the log and with each answer failing" {
-    for case in join(live_cases(), live_function_cases()) {
+    for case in join(join(live_cases(), live_function_cases()), resumed_cases()) {
         for n in 2..=case.log.len() + 2 {
             let fails_at: Vec<Option<u64>> = [.None, .Some(0), .Some(1), .Some(2)]
             // A call has more answers that can fail: its question, yes, run, result and the note that it was handed over.
@@ -1838,6 +2233,18 @@ fn misplaced() -> Vec<Vec<str>> {
         // A result handed over before it is there, and twice.
         [OPENING, READY_LINE, USED_LINE, CALL_LINE, RUN_LINE, r#"{"kind":"live_handed","id":8,"live":3,"result":7}"#],
         [OPENING, READY_LINE, USED_LINE, CALL_LINE, RUN_LINE, RESULT_LINE, HANDED_LINE, HANDED_LINE.replace("\"id\":9", "\"id\":10")],
+        // A handle of no session, and a session that goes on without one, before it was ready, or with a reply under way.
+        [OPENING, READY_LINE, HANDLE_LINE.replace("\"live\":3", "\"live\":2")],
+        [OPENING, READY_LINE, resuming_line(5)],
+        [OPENING, HANDLE_LINE.replace("\"id\":5", "\"id\":4"), resuming_line(5)],
+        up_log([r#"{"kind":"live_reply","id":6,"live":3,"name":"r"}"#, resuming_line(7)]),
+        // News sent again that was not lost, and that a reply followed. A result that was never handed over, and one that was.
+        up_log([r#"{"kind":"live_news","id":6,"live":3,"text":"Rain"}"#, sent_line(7, 6)]),
+        up_log([r#"{"kind":"live_news","id":6,"live":3,"text":"Rain"}"#, r#"{"kind":"live_reply","id":7,"live":3,"name":"r"}"#, CUT_LINE.replace("\"id\":6,\"reply\":5", "\"id\":8,\"reply\":7"), resuming_line(9), sent_line(10, 6)]),
+        up_log(join(CALLED.clone(), [CALLED_RESULT, sent_line(10, 9)])),
+        up_log(join(CALLED.clone(), [CALLED_RESULT, r#"{"kind":"live_handed","id":10,"live":3,"result":9}"#, resuming_line(11), r#"{"kind":"live_handed","id":12,"live":3,"result":9}"#])),
+        // A reply that goes on with none that was cut off.
+        up_log([r#"{"kind":"live_reply","id":6,"live":3,"name":"r"}"#, r#"{"kind":"live_gap","id":7,"reply":6,"after":5}"#]),
     ]
 }
 

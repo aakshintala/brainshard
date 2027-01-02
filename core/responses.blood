@@ -43,6 +43,7 @@ priv fn write_entry(mut w: std.json.Writer, entry: Entry, model: Model) fails { 
         .LiveUsage { .. } | .LiveSaid { .. } | .LiveNews { .. } | .LiveRefused { .. } | .LiveClosed { .. } => {}
         .LiveCalls { .. } | .LiveHanded { .. } => {}
         .LiveReply { .. } | .LiveFinished { .. } | .LivePlaying { .. } | .LiveHeard { .. } | .LiveInterrupted { .. } => {}
+        .LiveHandle { .. } | .LiveResuming { .. } | .LiveSent { .. } | .LiveGap { .. } => {}
     }
 }
 

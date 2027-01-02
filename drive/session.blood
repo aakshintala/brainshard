@@ -242,7 +242,7 @@ fn Session.answer(mut s: Session, mut done: Done) -> bool {
             s.tell_core(.Failed { id, why: "there is no policy here" }, mut done)
         }
         // No step opens a live session, so none of these comes either.
-        .AskLive { .. } | .Connect { .. } | .SendLive { .. } | .StopSound { .. } | .CloseLive { .. } => {
+        .AskLive { .. } | .Connect { .. } | .Reconnect { .. } | .SendLive { .. } | .StopSound { .. } | .CloseLive { .. } => {
             s.tell_core(.Failed { id, why: "there is no live service here" }, mut done)
         }
     }
@@ -338,6 +338,7 @@ fn shown_request(request: brainshard.Request) -> str {
         .Timer { seconds } => "say when $seconds seconds are over",
         .AskLive { question, model } => "ask the policy about entry $question: a live session with $model",
         .Connect { model, first } => "connect to $model: $first",
+        .Reconnect { model, first, .. } => "connect to $model again: $first",
         .SendLive { message, .. } => "send on the connection: $message",
         .StopSound { reply, .. } => "stop the sound of reply $reply",
         .CloseLive { .. } => "close the connection",
@@ -398,6 +399,8 @@ fn shown_event(event: brainshard.Event) -> str {
         .LiveReady { .. } | .LiveUsage { .. } | .LiveRefused { .. } | .LiveUnreadable { .. } | .LiveClosed { .. } => "$event",
         .LiveNews { .. } | .LivePersonSaid { .. } | .LiveReplyBegan { .. } | .LiveReplyFinished { .. } | .LiveReplyPlaying { .. } => "$event",
         .LiveReplyHeard { .. } | .LiveReplyInterrupted { .. } | .LiveCalls { .. } | .LiveHandedOver { .. } => "$event",
+        .LiveResumable { .. } | .LiveResuming { .. } | .LiveSent { .. } | .LiveNewsWaits { .. } => "$event",
+        .LiveReplyGoesOn { .. } => "$event",
     }
 }
 

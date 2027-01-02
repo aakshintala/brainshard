@@ -56,6 +56,14 @@ priv enum Entry {
     LiveOpening { id: u64, @std.Json(omit_empty) question: Option<u64>, model: str, voice: str },
     /// The service took the settings of session `live`, which is its `live_opening`.
     LiveReady { id: u64, live: u64 },
+    /// The service will take the session up again for whoever shows it this handle. The last one counts.
+    LiveHandle { id: u64, live: u64, handle: str },
+    /// The connection was lost, or went with the program, and another is about to be opened for the same session.
+    /// A `live_ready` follows once the service has taken it up.
+    LiveResuming { id: u64, live: u64 },
+    /// The news or the result in entry `entry` was sent once the session went on. It had not been sent before, or may
+    /// have been lost.
+    LiveSent { id: u64, live: u64, entry: u64 },
     /// One usage report, where null means that nobody here knows. `given` is the report as the service sent it.
     LiveUsage {
         id: u64, live: u64, tokens: Option<Tokens>, @std.Json(omit_empty) ms: Option<u64>,
@@ -63,8 +71,9 @@ priv enum Entry {
     },
     /// A person said this, as the service wrote it down. That can come after the reply that answers it.
     LiveSaid { id: u64, live: u64, text: str },
-    /// This news was handed to the service, which does not mean that it was received.
-    LiveNews { id: u64, live: u64, text: str },
+    /// This news was handed to the service, which does not mean that it was received. If it `waits`, there was no
+    /// connection to send it on, and a `live_sent` says when it went out.
+    LiveNews { id: u64, live: u64, text: str, @std.Json(omit_empty) waits: Option<bool> },
     /// Reply `name` of session `live` calls these functions. `name` is the service's own id. The `function_`
     /// entries about the calls name this entry as their reply.
     LiveCalls { id: u64, live: u64, name: str, calls: Vec<LiveCall> },
@@ -75,6 +84,9 @@ priv enum Entry {
     /// The service began to speak in session `live`. The entries about this reply name this one. `name` is the
     /// service's own id.
     LiveReply { id: u64, live: u64, name: str },
+    /// Reply `reply` probably goes on with reply `after`, which a lost connection cut off, and a piece between them is
+    /// missing. No service says so, so this is a guess.
+    LiveGap { id: u64, reply: u64, after: u64 },
     /// The service has finished with a reply, which says nothing about how much was heard. It made `ms` of sound,
     /// and `text` is what that says.
     LiveFinished { id: u64, reply: u64, how: Finish, @std.Json(omit_empty) why: str, ms: u64, text: str },
@@ -195,17 +207,21 @@ priv enum Mark {
     LiveQuestion { model: str, voice: str },
     LiveOpening { question: Option<u64>, model: str, voice: str },
     LiveReady { live: u64 },
+    LiveHandle { live: u64, handle: str },
+    LiveResuming { live: u64 },
+    LiveSent { live: u64, entry: u64 },
     LiveUsage { live: u64, tokens: Option<Tokens> },
     LiveSaid { live: u64 },
-    LiveNews { live: u64 },
+    LiveNews { live: u64, waits: bool },
     LiveCalls { live: u64, calls: Vec<LiveCall> },
     LiveHanded { live: u64, result: u64 },
     LiveRefused { live: u64 },
     LiveReply { live: u64, name: str },
+    LiveGap { reply: u64, after: u64 },
     LiveFinished { reply: u64, ms: u64, text: str },
     LivePlaying { reply: u64, ms: u64 },
     LiveHeard { reply: u64, ms: u64 },
-    LiveInterrupted { reply: u64, ms: u64 },
+    LiveInterrupted { reply: u64, by: Interrupter, ms: u64 },
     LiveClosed { live: u64, how: LiveEnd },
 }
 
@@ -225,7 +241,8 @@ priv fn read_entry(line: str, want: u64) -> Result<Entry, BadLine> {
         .LiveUsage { id, .. } | .LiveSaid { id, .. } | .LiveRefused { id, .. } | .LiveClosed { id, .. } => id,
         .LiveReply { id, .. } | .LiveFinished { id, .. } | .LivePlaying { id, .. } => id,
         .LiveHeard { id, .. } | .LiveInterrupted { id, .. } | .LiveNews { id, .. } => id,
-        .LiveCalls { id, .. } | .LiveHanded { id, .. } => id,
+        .LiveCalls { id, .. } | .LiveHanded { id, .. } | .LiveSent { id, .. } => id,
+        .LiveHandle { id, .. } | .LiveResuming { id, .. } | .LiveGap { id, .. } => id,
     }
     if id != want { return .Err(BadLine { why: "the id is $id" }) }
     if entry is .Format { version, .. } && version != FORMAT_VERSION {
@@ -261,17 +278,21 @@ priv fn mark_of(entry: Entry) -> Mark {
         .LiveQuestion { model, voice, .. } => .LiveQuestion { model: model.clone(), voice: voice.clone() },
         .LiveOpening { question, model, voice, .. } => .LiveOpening { question, model: model.clone(), voice: voice.clone() },
         .LiveReady { live, .. } => .LiveReady { live },
+        .LiveHandle { live, handle, .. } => .LiveHandle { live, handle: handle.clone() },
+        .LiveResuming { live, .. } => .LiveResuming { live },
+        .LiveSent { live, entry, .. } => .LiveSent { live, entry },
         .LiveUsage { live, tokens, .. } => .LiveUsage { live, tokens },
         .LiveSaid { live, .. } => .LiveSaid { live },
-        .LiveNews { live, .. } => .LiveNews { live },
+        .LiveNews { live, waits, .. } => .LiveNews { live, waits: waits == .Some(true) },
         .LiveCalls { live, calls, .. } => .LiveCalls { live, calls: calls.clone() },
         .LiveHanded { live, result, .. } => .LiveHanded { live, result },
         .LiveRefused { live, .. } => .LiveRefused { live },
         .LiveReply { live, name, .. } => .LiveReply { live, name: name.clone() },
+        .LiveGap { reply, after, .. } => .LiveGap { reply, after },
         .LiveFinished { reply, ms, text, .. } => .LiveFinished { reply, ms, text: text.clone() },
         .LivePlaying { reply, ms, .. } => .LivePlaying { reply, ms },
         .LiveHeard { reply, ms, .. } => .LiveHeard { reply, ms },
-        .LiveInterrupted { reply, ms, .. } => .LiveInterrupted { reply, ms },
+        .LiveInterrupted { reply, by, ms, .. } => .LiveInterrupted { reply, by, ms },
         .LiveClosed { live, how, .. } => .LiveClosed { live, how },
     }
 }
