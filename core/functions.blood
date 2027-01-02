@@ -208,6 +208,71 @@ priv fn arguments_problem(schema: str, arguments: str) -> Option<str> {
     }
 }
 
+/// What two calls have in common if they name the same function and their arguments are equal as JSON, and
+/// what no two other calls share. None if the arguments can't be read. The core keeps this of each call,
+/// and not the arguments, which can be long.
+priv fn call_print(name: str, arguments: str) -> Option<[u8; 32]> {
+    let bytes = std.bytes.of_str(arguments)
+    let out: Vec<u8> = []
+    print_text(mut out, name)
+    try {
+        // Checks the whole text, and how deep it nests, which bounds the recursion below.
+        std.json.Doc.parse_bytes_with(bytes, .{ surrogates: .Reject })?
+        print_value(mut out, std.json.Cursor.new(bytes))?
+    } catch {
+        _ => { return .None }
+    }
+    .Some(std.crypto.sha256(out))
+}
+
+/// Writes equal values the same way, and others differently: each begins with its kind and says where it
+/// ends.
+priv fn print_value(mut out: Vec<u8>, value: std.json.Cursor) fails { std.json.Bad } {
+    match value.kind()? {
+        .Null => out.push('0'),
+        .Bool => out.push(if value.as_bool()? { 't' } else { 'f' }),
+        .Str => {
+            out.push('s')
+            print_text(mut out, value.as_str()?)
+        }
+        .Number => {
+            let number = Decimal.read(value.raw()?)
+            out.push(if number.negative { '-' } else { '+' })
+            out.append_cloned(number.digits)
+            out.push('e')
+            print_text(mut out, number.exponent)
+        }
+        .Array => {
+            out.push('[')
+            let elements = value
+            while elements.next_elem()? is .Some(element) { print_value(mut out, element)? }
+            out.push(']')
+        }
+        .Object => {
+            let properties: Vec<Property> = []
+            let fields = value
+            while fields.next_field()? is .Some(field) {
+                properties.push(Property { name: field.key_str()?, value: field.value })
+            }
+            properties.sort_by({ (a: Property, b: Property) -> Ordering => a.name.cmp(b.name) })
+            out.push('{')
+            for property in properties {
+                out.push('s')
+                print_text(mut out, property.name)
+                print_value(mut out, property.value)?
+            }
+            out.push('}')
+        }
+    }
+}
+
+priv struct Property { name: str, value: std.json.Cursor }
+
+priv fn print_text(mut out: Vec<u8>, text: str) {
+    out.append_cloned(std.bytes.of_str("${text.len()}:"))
+    out.append_cloned(std.bytes.of_str(text))
+}
+
 /// Where `value` differs from `schema`. Without a schema, only a property that is there twice counts.
 priv fn find_mismatch(schema: Option<std.json.Cursor>, value: std.json.Cursor, at: str) -> Option<str> fails { std.json.Bad } {
     let kind = value.kind()?

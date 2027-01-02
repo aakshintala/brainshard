@@ -40,6 +40,10 @@ priv enum Entry {
         id: u64, call: u64, tokens: Option<Tokens>, @std.Json(omit_empty) how: Option<Ending>,
         @std.Json(omit_empty) why: str,
     },
+    /// The policy is about to be asked whether the call `call_id` of entry `reply` may run.
+    FunctionQuestion { id: u64, reply: u64, call_id: str },
+    /// What it said. Only a no has a reason, and it can come without one.
+    FunctionAnswer { id: u64, question: u64, how: Ruling, @std.Json(omit_empty) why: str },
     /// A function is about to run, for the call `call_id` of entry `reply`. `earlier` is how the run before
     /// this one ended: unknown, since only a crash makes the core run a function again.
     FunctionRun { id: u64, reply: u64, call_id: str, @std.Json(omit_empty) earlier: Option<Outcome> },
@@ -57,13 +61,14 @@ priv enum Ruling { Yes, No }
 pub struct Tokens { pub input: u64, pub output: u64 }
 
 /// How a function call ended.
-@derive(Copy, Eq, std.Json)
+@derive(Copy, Eq, Show, std.Json)
 @std.Json(rename_all: "snake_case")
-priv enum Outcome {
+pub enum Outcome {
+    /// The function returned.
     Done,
     /// The function failed, or the host could not run it.
     Failed,
-    /// The call did not pass the core's checks, and the function did not run.
+    /// The call did not pass the core's checks, or the policy said no. The function did not run.
     Refused,
     /// A crash hid the result. Nobody here knows what the function did.
     Unknown,
@@ -79,8 +84,11 @@ priv enum Mark {
     Call { turn: u64, model: str },
     Usage { call: u64, close: Option<Close> },
     Reply { call: u64, calls: Vec<Call> },
+    FunctionQuestion { reply: u64, call_id: str },
+    /// `refused` is the policy's reason, if it said no.
+    FunctionAnswer { question: u64, refused: Option<str> },
     Run { reply: u64, call_id: str, earlier: Option<Outcome> },
-    Result { reply: u64, call_id: str },
+    Result { reply: u64, call_id: str, how: Outcome },
     Ended { turn: u64, how: Ending },
 }
 
@@ -94,6 +102,7 @@ priv fn read_entry(line: str, want: u64) -> Result<Entry, BadLine> {
         .Format { id, .. } | .Instructions { id, .. } | .Message { id, .. } => id,
         .ModelCall { id, .. } | .Reply { id, .. } | .TurnEnded { id, .. } => id,
         .FunctionRun { id, .. } | .FunctionResult { id, .. } => id,
+        .FunctionQuestion { id, .. } | .FunctionAnswer { id, .. } => id,
         .PolicyQuestion { id, .. } | .PolicyAnswer { id, .. } | .Usage { id, .. } => id,
     }
     if id != want { return .Err(BadLine { why: "the id is $id" }) }
@@ -120,8 +129,12 @@ priv fn mark_of(entry: Entry) -> Mark {
             call, close: if how is .Some(how) { .Some(Close { how, why: why.clone() }) } else { .None },
         },
         .Reply { call, output, .. } => .Reply { call, calls: calls_of(output) },
+        .FunctionQuestion { reply, call_id, .. } => .FunctionQuestion { reply, call_id: call_id.clone() },
+        .FunctionAnswer { question, how, why, .. } => .FunctionAnswer {
+            question, refused: if how == .No { .Some(why.clone()) } else { .None },
+        },
         .FunctionRun { reply, call_id, earlier, .. } => .Run { reply, call_id: call_id.clone(), earlier },
-        .FunctionResult { reply, call_id, .. } => .Result { reply, call_id: call_id.clone() },
+        .FunctionResult { reply, call_id, how, .. } => .Result { reply, call_id: call_id.clone(), how },
         .TurnEnded { turn, how, .. } => .Ended { turn, how },
     }
 }

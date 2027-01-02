@@ -48,6 +48,18 @@ struct Work {
     early: bool = false,
 }
 
+/// What the policy says about this function call. To a call without a row it says yes.
+struct Say {
+    call: str,
+    decision: Decision = .Yes { limit: LIMITS },
+    /// Why the host can't ask the policy, if it can't.
+    fails: str = "",
+    /// The answer comes while the store still saves something. Otherwise it waits until nothing else does.
+    early: bool = false,
+    /// The earlier call that the question has to name as the same one.
+    same_as: str = "",
+}
+
 struct Case {
     name: str,
     model: Model = Model { name: "m" },
@@ -57,8 +69,9 @@ struct Case {
     functions: Vec<Function> = [],
     /// The app has a policy.
     policy: bool = false,
-    /// What the policy says to each question. After these it says yes, with a limit.
+    /// What the policy says to each question about a model call. After these it says yes, with a limit.
     decisions: Vec<Decision> = [],
+    says: Vec<Say> = [],
     steps: Vec<Step>,
     /// One for each request to the model.
     replies: Vec<Reply> = [],
@@ -445,6 +458,7 @@ fn cases() -> Vec<Case> {
     all.append_move(round_cases())
     for one in arguments() { all.push(arguments_case(one)) }
     all.append_move(policy_cases())
+    all.append_move(function_policy_cases())
     all
 }
 
@@ -530,6 +544,195 @@ fn policed_loss(name: str, reply: Reply, text: str, tokens: Option<Tokens>, how:
     ])
 }
 
+/// The conversation has declared `tools()`.
+fn declare_tools(mut case: Case) {
+    case.functions = tools()
+    case.before = [FORMAT.clone(), brief_with(tools())]
+    case.log[1] = brief_with(tools())
+    case.events[0] = .Opened { items: items_of(case.before), functions: tools() }
+}
+
+fn question_line(n: u64, reply: u64, call: str) -> str {
+    "{\"kind\":\"function_question\",\"id\":$n,\"reply\":$reply,\"call_id\":\"$call\"}"
+}
+
+fn answer_line(n: u64, question: u64, how: str, why: str) -> str {
+    let reason = if why.is_empty() { "" } else { ",\"why\":${std.json.encode(why)}" }
+    "{\"kind\":\"function_answer\",\"id\":$n,\"question\":$question,\"how\":\"$how\"$reason}"
+}
+
+/// What follows the message of a turn until its first reply, entry 7, and the usage of that reply.
+fn asked_lines(items: Vec<str>) -> Vec<str> {
+    [
+        QUESTION.clone(), YES.clone(), ALLOWED_CALL.clone(), asked_line(7, items),
+        r#"{"kind":"usage","id":8,"call":6,"tokens":{"input":12,"output":5}}"#.clone(),
+    ]
+}
+
+/// What ends turn `turn` after entry `n`, when the policy allows one more model call.
+fn allowed_end(n: u64, turn: u64) -> Vec<str> {
+    [line.replace("\"turn\":$n,", "\"turn\":$turn,") for line in allowed_lines(n, "").slice(1, 7)]
+}
+
+/// A turn of an app with a policy. Its first reply, entry 7, holds these items, and its second is `hi()`. `log`
+/// is what comes between, from entry 9.
+fn policed_round(name: str, items: Vec<str>, says: Vec<Say>, works: Vec<Work>, log: Vec<str>) -> Case {
+    let n = 8 + log.len()
+    let case = policed(
+        name, [yes(), yes()], [used(asks(items)), used(hi())],
+        [
+            .Usage { call: 6, tokens: TOKENS }, .Text { text: "Hi" }, .Usage { call: n + 3, tokens: TOKENS },
+            .TurnEnded { turn: 3, how: .Done, why: "" },
+        ],
+        join(join(asked_lines(items), log.clone()), allowed_end(n, 3)),
+    )
+    declare_tools(mut case)
+    case.says = says.clone()
+    case.works = works.clone()
+    case
+}
+
+/// A turn whose first reply calls functions, until request `n` after the message's fails.
+fn policed_round_failure(name: str, n: u64, items: Vec<str>, works: Vec<Work>, log: Vec<str>) -> Case {
+    let case = policed_failure(
+        name, n, [used(asks(items))], [.Usage { call: 6, tokens: TOKENS }, .TurnEnded { turn: 3, how: .Failed, why: "disk full" }],
+        join(asked_lines(items), log.clone()),
+    )
+    declare_tools(mut case)
+    case.works = works.clone()
+    case
+}
+
+/// Questions about function calls.
+fn function_policy_cases() -> Vec<Case> {
+    let send = call("a", "send", TO_ANN)
+    let look = call("b", "look", "{}")
+    let other = call("c", "look", r#"{"x":1}"#)
+    let both: Vec<Work> = [Work { call: "a", output: "A" }, Work { call: "b", output: "B" }]
+    let not_saved = "The function did not run: disk full"
+    let later = policed_round(
+        "one call waits for the policy while the other runs", [send.clone(), look.clone()], [Say { call: "a", decision: .Wait }], both.clone(),
+        [
+            question_line(9, 7, "a"), question_line(10, 7, "b"), answer_line(11, 10, "yes", ""), run_line(12, 7, "b"),
+            result_line(13, 7, "b", "done", "B"), answer_line(14, 9, "yes", ""), run_line(15, 7, "a"), result_line(16, 7, "a", "done", "A"),
+        ],
+    )
+    // Neither another number, nor a question that has its answer, nor one more wait changes anything.
+    later.steps.append_move([
+        say("Busy"), decide(8, yes()), decide(10, .No { why: "late" }), decide(9, .Wait), decide(9, yes()), decide(9, .No { why: "late" }),
+    ])
+    later.events = join(join(later.events.slice(0, 3), [.Refused { why: .Busy }]), later.events.slice(3, 6))
+
+    let begun: Vec<str> = [FORMAT.clone(), brief_with(tools()), HELLO.clone()]
+    let parked = join(join(begun.clone(), asked_lines([send.clone()])), [question_line(9, 7, "a")])
+    let cut_off = join(join(begun.clone(), asked_lines([look.clone(), other.clone()])), [
+        question_line(9, 7, "b"), answer_line(10, 9, "yes", ""), run_line(11, 7, "b"), run_line(12, 7, "c"),
+    ])
+    let past = join(begun.clone(), [
+        CALL.clone(),
+        asked_line(5, [call("b", "look", r#"{"a":1,"b":[true,"é",{"x":null,"y":-20}]}"#), send.clone(), call("d", "look", r#"{"no":1}"#)]),
+        question_line(6, 5, "d"), answer_line(7, 6, "no", "Not now"),
+        run_line(8, 5, "b"), result_line(9, 5, "b", "done", "B"), run_line(10, 5, "a"), result_line(11, 5, "a", "unknown", HIDDEN),
+        result_line(12, 5, "d", "refused", "The function did not run: Not now"),
+    ])
+    past.append_move(end_lines(12, 3))
+    let again: Vec<str> = [
+        call("e", "look", "{ \"b\" : [true, \"é\", {\"y\":-2e1,\"x\":null}],\n\"a\" : 1.0 }"), call("f", "send", r#"{ "to": "\u0041nn" }"#),
+        call("g", "look", r#"{"no":10e-1}"#), call("h", "look", r#"{"b":[true,"é",{"x":null,"y":-20}],"a":1}"#),
+        call("i", "look", r#"{"no":"1"}"#), call("j", "look", r#"{"a":1,"b":["é",true,{"x":null,"y":-20}]}"#),
+    ]
+    let asked_again = allowed_lines(16, "Hello").slice(0, 4)
+    asked_again.append_move([asked_line(20, again), r#"{"kind":"usage","id":21,"call":19,"tokens":{"input":12,"output":5}}"#.clone()])
+    let ids = ["e", "f", "g", "h", "i", "j"]
+    for i in 0..6 { asked_again.push(question_line(22 + i, 20, ids[i])) }
+    for i in 0..6 { asked_again.append_move([answer_line(28 + 2 * i, 22 + i, "yes", ""), run_line(29 + 2 * i, 20, ids[i])]) }
+    for i in 0..6 { asked_again.push(result_line(40 + i, 20, ids[i], "done", "Again")) }
+    [
+        policed_round(
+            "two calls that the policy allows, and it answers while the store is saving", [send.clone(), look.clone()],
+            [Say { call: "a", early: true }, Say { call: "b", early: true }], both.clone(),
+            [
+                question_line(9, 7, "a"), question_line(10, 7, "b"), answer_line(11, 9, "yes", ""), run_line(12, 7, "a"),
+                answer_line(13, 10, "yes", ""), run_line(14, 7, "b"), result_line(15, 7, "a", "done", "A"), result_line(16, 7, "b", "done", "B"),
+            ],
+        ),
+        policed_round(
+            "the policy refuses two of three calls, and is not asked about a call that fails its check",
+            [send.clone(), call("x", "dream", "{}"), other.clone(), look.clone()],
+            [Say { call: "a", decision: .No { why: "Not to Ann" } }, Say { call: "c", decision: .No { why: "" } }],
+            join(both.clone(), [Work { call: "c", output: "C" }]),
+            [
+                question_line(9, 7, "a"), question_line(10, 7, "c"), question_line(11, 7, "b"),
+                result_line(12, 7, "x", "refused", "The function did not run: there is no function dream"),
+                answer_line(13, 9, "no", "Not to Ann"), result_line(14, 7, "a", "refused", "The function did not run: Not to Ann"),
+                answer_line(15, 10, "no", ""), result_line(16, 7, "c", "refused", "The function did not run: the policy said no"),
+                answer_line(17, 11, "yes", ""), run_line(18, 7, "b"), result_line(19, 7, "b", "done", "B"),
+            ],
+        ),
+        later,
+        policed_round(
+            "the policy can't be asked about a call, which is a no", [send.clone()], [Say { call: "a", fails: "gone" }], both.clone(),
+            [
+                question_line(9, 7, "a"), answer_line(10, 9, "no", "the policy could not answer: gone"),
+                result_line(11, 7, "a", "refused", "The function did not run: the policy could not answer: gone"),
+            ],
+        ),
+        Case {
+            name: "the answer about a call comes after a restart, when the app has no policy any more",
+            before: parked.clone(), functions: tools(), says: [Say { call: "a", decision: .Wait }], works: both.clone(),
+            steps: [open(), say("Busy"), decide(9, yes())], replies: [hi()],
+            events: [
+                .Opened { items: items_of(parked), functions: tools() }, .Refused { why: .Busy }, .Text { text: "Hi" },
+                .TurnEnded { turn: 3, how: .Done, why: "" },
+            ],
+            log: join(join(parked.clone(), [answer_line(10, 9, "yes", ""), run_line(11, 7, "a"), result_line(12, 7, "a", "done", "A")]), end_lines(12, 3)),
+        },
+        Case {
+            name: "after a crash a yes covers the second run, and a run from before the policy needs one",
+            policy: true, before: cut_off.clone(), functions: tools(), decisions: [yes()],
+            says: [Say { call: "c", decision: .No { why: "Once is enough" } }], works: [Work { call: "b", output: "B" }, Work { call: "c", output: "C" }],
+            steps: [open()], replies: [used(hi())],
+            events: [
+                .Opened { items: items_of(cut_off), functions: tools() }, .Text { text: "Hi" }, .Usage { call: 20, tokens: TOKENS },
+                .TurnEnded { turn: 3, how: .Done, why: "" },
+            ],
+            log: join(join(cut_off.clone(), [
+                rerun_line(13, 7, "b"), question_line(14, 7, "c"), answer_line(15, 14, "no", "Once is enough"),
+                result_line(16, 7, "c", "unknown", "$HIDDEN The reason: Once is enough"), result_line(17, 7, "b", "done", "${AGAIN}B"),
+            ]), allowed_end(17, 3)),
+        },
+        policed_round_failure(
+            "a question about a call can't be saved, so no call starts", 9, [send.clone(), look.clone()], both.clone(),
+            [
+                question_line(9, 7, "a"), result_line(10, 7, "a", "failed", not_saved), result_line(11, 7, "b", "failed", not_saved),
+                r#"{"kind":"turn_ended","id":12,"turn":3,"how":"failed","why":"disk full"}"#.clone(),
+            ],
+        ),
+        policed_round_failure(
+            "a yes to a call can't be saved, so it does not count", 12, [look.clone(), send.clone()], both.clone(),
+            [
+                question_line(9, 7, "b"), question_line(10, 7, "a"), answer_line(11, 9, "yes", ""), run_line(12, 7, "b"),
+                result_line(13, 7, "a", "failed", not_saved), result_line(14, 7, "b", "done", "B"),
+                r#"{"kind":"turn_ended","id":15,"turn":3,"how":"failed","why":"disk full"}"#.clone(),
+            ],
+        ),
+        Case {
+            name: "calls like earlier ones that returned, were cut off, were refused or are not over",
+            policy: true, before: past.clone(), functions: tools(), decisions: [yes(), yes()], steps: [open(), say("Hello")],
+            replies: [used(asks(again)), used(hi())],
+            says: [
+                Say { call: "e", same_as: "b" }, Say { call: "f", same_as: "a" }, Say { call: "g", same_as: "d" }, Say { call: "h", same_as: "e" },
+            ],
+            works: [Work { call: id.clone(), output: "Again" } for id in ["a", "b", "d", "e", "f", "g", "h", "i", "j"]],
+            events: [
+                .Opened { items: items_of(past), functions: tools() }, .MessageSaved { entry: 16 }, .Usage { call: 19, tokens: TOKENS },
+                .Text { text: "Hi" }, .Usage { call: 48, tokens: TOKENS }, .TurnEnded { turn: 16, how: .Done, why: "" },
+            ],
+            log: join(join(past.clone(), asked_again), allowed_end(45, 16)),
+        },
+    ]
+}
+
 fn policy_cases() -> Vec<Case> {
     let full: Event = .TurnEnded { turn: 3, how: .Failed, why: "disk full" }
     let done = allowed_lines(3, "Hello").slice(1, 7)
@@ -550,23 +753,20 @@ fn policy_cases() -> Vec<Case> {
         FORMAT.clone(), BRIEF.clone(), HELLO.clone(), r#"{"kind":"policy_question","id":4,"turn":3,"model":"old"}"#.clone(), LIMITED.clone(),
     ]
     let round = policed(
-        "each model call of a turn is asked about, and functions run as before", [yes(), .No { why: "Enough" }],
+        "each model call and each function call of a turn is asked about", [yes(), .No { why: "Enough" }],
         [used(asks([call("b", "look", "{}")]))],
         [.Usage { call: 6, tokens: TOKENS }, .TurnEnded { turn: 3, how: .Failed, why: "Enough" }],
         [
             QUESTION.clone(), YES.clone(), ALLOWED_CALL.clone(), asked_line(7, [call("b", "look", "{}")]).replace("\"call\":4", "\"call\":6"),
             r#"{"kind":"usage","id":8,"call":6,"tokens":{"input":12,"output":5}}"#.clone(),
-            run_line(9, 7, "b"), result_line(10, 7, "b", "done", "B"),
-            r#"{"kind":"policy_question","id":11,"turn":3,"model":"m"}"#.clone(),
-            r#"{"kind":"policy_answer","id":12,"question":11,"how":"no","why":"Enough"}"#.clone(),
-            r#"{"kind":"turn_ended","id":13,"turn":3,"how":"failed","why":"Enough"}"#.clone(),
+            question_line(9, 7, "b"), answer_line(10, 9, "yes", ""), run_line(11, 7, "b"), result_line(12, 7, "b", "done", "B"),
+            r#"{"kind":"policy_question","id":13,"turn":3,"model":"m"}"#.clone(),
+            r#"{"kind":"policy_answer","id":14,"question":13,"how":"no","why":"Enough"}"#.clone(),
+            r#"{"kind":"turn_ended","id":15,"turn":3,"how":"failed","why":"Enough"}"#.clone(),
         ],
     )
-    round.functions = tools()
+    declare_tools(mut round)
     round.works = [Work { call: "b", output: "B" }]
-    round.before = [FORMAT.clone(), brief_with(tools())]
-    round.log[1] = brief_with(tools())
-    round.events[0] = .Opened { items: items_of(round.before), functions: tools() }
     let unanswered = policed(
         "the policy can't be asked, which is a no", [], [], [.TurnEnded { turn: 3, how: .Failed, why: "the policy could not answer: disk full" }],
         [
@@ -1235,6 +1435,14 @@ fn damaged() -> Vec<Damaged> {
         Damaged { name: "a usage that ends the turn before every result", log: join(counted.slice(0, 6), [
             asked_line(7, [call("b", "look", "{}")]).replace("\"call\":4", "\"call\":6"), r#"{"kind":"usage","id":8,"call":6,"tokens":null,"how":"failed"}"#.clone(),
         ]), entry: 8 },
+        Damaged { name: "a question about a call nobody made", log: join(called.clone(), [question_line(7, 5, "x")]), entry: 7 },
+        Damaged { name: "a question about a call that can't run again", log: join(called.clone(), [question_line(7, 5, "a")]), entry: 7 },
+        Damaged { name: "a question about a call that has its result", log: join(settled.clone(), [question_line(8, 5, "a")]), entry: 8 },
+        Damaged { name: "two questions about a call", log: join(called.clone(), [question_line(7, 5, "b"), question_line(8, 5, "b")]), entry: 8 },
+        Damaged { name: "an answer to another question about a call", log: join(called.clone(), [question_line(7, 5, "b"), answer_line(8, 6, "yes", "")]), entry: 8 },
+        Damaged { name: "a run before the policy's answer", log: join(called.clone(), [question_line(7, 5, "b"), run_line(8, 5, "b")]), entry: 8 },
+        Damaged { name: "a run after a no", log: join(called.clone(), [question_line(7, 5, "b"), answer_line(8, 7, "no", ""), run_line(9, 5, "b")]), entry: 9 },
+        Damaged { name: "a second answer about a call", log: join(called.clone(), [question_line(7, 5, "b"), answer_line(8, 7, "no", ""), answer_line(9, 7, "yes", "")]), entry: 9 },
         Damaged { name: "a run of a call nobody made", log: join(called.clone(), [run_line(7, 5, "x")]), entry: 7 },
         Damaged { name: "a run for another reply", log: join(called.clone(), [run_line(7, 4, "b")]), entry: 7 },
         Damaged { name: "an unsafe function that ran twice", log: join(called.clone(), [run_line(7, 5, "a")]), entry: 7 },
@@ -1269,6 +1477,9 @@ fn damaged() -> Vec<Damaged> {
 }
 
 struct Running { id: RequestId, call: str }
+
+/// A question about a function call.
+struct Asked { id: RequestId, question: u64, call: str }
 
 /// The made-up host: a store that hands out `page` lines at a time, a service that plays back
 /// replies in pieces of `piece` bytes, and what the core told it.
@@ -1310,7 +1521,13 @@ struct World {
     turn: u64 = 0,
     policy: bool,
     decisions: Vec<Decision>,
-    /// The last question the policy was asked, or 0.
+    says: Vec<Say>,
+    /// What the policy says about each function call, whatever `says` has.
+    rule: Option<Decision> = .None,
+    /// The questions about function calls that the policy has still to look at, and those it has put off.
+    asks: Vec<Asked> = [],
+    parked: Vec<Asked> = [],
+    /// The last question about a model call, or 0.
     question: u64 = 0,
     /// The timer for the next reply, and its seconds.
     timer: Option<RequestId> = .None,
@@ -1323,7 +1540,7 @@ fn World.new(run: u64, page: u64, case: Case, move store: Vec<str>, move replies
     let piece = if page == 1 { 1u64 } else { 1000000 }
     World {
         core: if case.policy { Core.with_policy(run, case.model.clone()) } else { Core.new(run, case.model.clone()) },
-        policy: case.policy, decisions: case.decisions.clone(), run, page, piece, model: case.model.clone(), functions: case.functions.clone(),
+        policy: case.policy, decisions: case.decisions.clone(), says: case.says.clone(), run, page, piece, model: case.model.clone(), functions: case.functions.clone(),
         plain: case.plain.clone(), works: case.works.clone(), called: store.len(), ran: store.len(), store, replies,
     }
 }
@@ -1337,6 +1554,7 @@ fn World.take(mut w: World, move outputs: Vec<Output>) needs { std.test.Asserts 
     for output in move outputs {
         match move output {
             .Ask { id, request: .Run { name, arguments } } => w.start(id, name, arguments),
+            .Ask { id, request: .AskFunction { question, name, arguments, same_as } } => w.ask_function(id, question, name, arguments, same_as),
             .Ask { id, request: .Timer { seconds } } => {
                 assert w.timer.is_none()
                 w.timer = .Some(id)
@@ -1368,6 +1586,82 @@ fn World.take(mut w: World, move outputs: Vec<Output>) needs { std.test.Asserts 
     }
 }
 
+/// The policy is asked about a function call.
+fn World.ask_function(mut w: World, id: RequestId, question: u64, name: str, arguments: str, same_as: Option<PastCall>) needs { std.test.Asserts } {
+    // Save first: the store holds the question, and no answer to it.
+    let line = w.store[question - 1].clone()
+    std.test.assert_eq("${w.schedule}: question is saved", is_kind(line, "function_question"), true)
+    std.test.assert_eq("${w.schedule}: question $question is open", answers_to(w.store, question), [])
+    let asked = quoted_after(line, "\"call_id\":\"")
+    let made = false
+    for entry in w.store { if is_kind(entry, "reply") && entry.contains(call(asked, name, arguments)) { made = true } }
+    std.test.assert_eq("${w.schedule}: the call was requested", made, true)
+    let want: Option<PastCall> = .None
+    for say in w.says {
+        if say.call != asked || say.same_as.is_empty() { continue }
+        let reply = 0u64
+        for i in 0..w.store.len() {
+            if is_kind(w.store[i], "reply") && w.store[i].contains("\"call_id\":\"${say.same_as}\"") { reply = i + 1 }
+        }
+        let how: Option<Outcome> = .None
+        for entry in entries_for(w.store, "function_result", say.same_as) {
+            how = match quoted_after(w.store[entry - 1], "\"how\":\"") {
+                "done" => .Some(.Done),
+                "failed" => .Some(.Failed),
+                "refused" => .Some(.Refused),
+                _ => .Some(.Unknown),
+            }
+        }
+        want = .Some(PastCall { reply, call_id: say.same_as.clone(), how })
+    }
+    std.test.assert_eq("${w.schedule}: the call like $asked", same_as, want)
+    w.asks.push(Asked { id, question, call: asked })
+}
+
+/// What the log says to this question about a function call: yes or no, or nothing.
+fn answers_to(log: Vec<str>, question: u64) -> Vec<str> {
+    [
+        quoted_after(line, "\"how\":\"") for line in log
+        if is_kind(line, "function_answer") && number_after(line, "\"question\":") == "$question"
+    ]
+}
+
+/// The policy answers the next question about a function call that it is ready for, if there is one.
+fn World.rule_next(mut w: World) -> bool needs { std.test.Asserts } {
+    for at in 0..w.asks.len() {
+        let said = Say { call: w.asks[at].call.clone() }
+        for say in w.says { if say.call == said.call { said = say.clone() } }
+        if w.asked.is_some() && !said.early { continue }
+        let .Some(asked) = w.asks.try_remove(at) else { return false }
+        if w.rule is .Some(decision) {
+            w.rule_on(asked, decision.clone())
+        } else if said.fails.is_empty() {
+            w.rule_on(asked, said.decision)
+        } else {
+            w.give(.Failed { id: asked.id, why: said.fails.clone() })
+            w.ignores_answers_to(asked.id)
+        }
+        return true
+    }
+    false
+}
+
+/// The policy says this about a function call. Only the first yes or no counts.
+fn World.rule_on(mut w: World, asked: Asked, decision: Decision) needs { std.test.Asserts } {
+    let (id, question) = (asked.id, asked.question)
+    // Neither an answer to something that is no question nor an answer of another kind is one.
+    assert w.core.step(.Decided { question: 1, decision: yes() }).is_empty()
+    assert w.core.step(.Saved { id }).is_empty()
+    assert w.core.step(.Result { id, output: "not a function" }).is_empty()
+    w.give(.Decided { question, decision: decision.clone() })
+    w.ignores_answers_to(id)
+    if decision is .Wait {
+        w.parked.push(asked.clone())
+    } else {
+        assert w.core.step(.Decided { question, decision: .No { why: "late" } }).is_empty()
+    }
+}
+
 /// A function starts.
 fn World.start(mut w: World, id: RequestId, name: str, arguments: str) needs { std.test.Asserts } {
     // Save first: the last entry is this run, and nothing has started for it.
@@ -1380,6 +1674,12 @@ fn World.start(mut w: World, id: RequestId, name: str, arguments: str) needs { s
     std.test.assert_eq("${w.schedule}: function was requested", made, true)
     // Only a function that is safe to repeat starts twice.
     std.test.assert_eq("${w.schedule}: only safe functions repeat", !w.started.contains(id_of_call) || is_safe(w.functions, name), true)
+    // With a policy there is a saved yes, and so there is if the policy was ever asked about the call.
+    let questions = entries_for(w.store, "function_question", id_of_call)
+    if w.policy || !questions.is_empty() {
+        std.test.assert_eq("${w.schedule}: questions about $id_of_call", questions.len(), 1)
+        std.test.assert_eq("${w.schedule}: a saved yes to $id_of_call", answers_to(w.store, questions[0]), ["yes"])
+    }
     w.started.push(id_of_call.clone())
     w.running.push(Running { id, call: id_of_call })
 }
@@ -1431,7 +1731,7 @@ fn World.ignores_answers_to(mut w: World, id: RequestId) {
     assert w.core.step(.TimeUp { id }).is_empty()
 }
 
-/// The policy answers the last question it was asked. Only the first yes or no to it counts.
+/// The policy answers the last question about a model call. Only the first yes or no to it counts.
 fn World.decide(mut w: World, decision: Decision) needs { std.test.Asserts } {
     let question = w.question
     assert w.core.step(.Decided { question: question + 1, decision: yes() }).is_empty()
@@ -1447,7 +1747,7 @@ fn World.fails_now(mut w: World) -> bool {
 
 fn World.answer_all(mut w: World) needs { std.test.Asserts } {
     while !w.held && !w.dead {
-        if w.end_function() { continue }
+        if w.rule_next() || w.end_function() { continue }
         if w.asked.is_none() { return }
         w.answer()
     }
@@ -1493,7 +1793,7 @@ fn World.answer(mut w: World) needs { std.test.Asserts } {
                 let decision = w.decisions.try_remove(0) ?? Decision.Yes { limit: LIMITS }
                 w.decide(decision)
             }
-            .Run { .. } | .Timer { .. } => {}
+            .Run { .. } | .Timer { .. } | .AskFunction { .. } => {}
         }
     }
     w.ignores_answers_to(id)
@@ -1584,6 +1884,11 @@ fn World.finish(w: World, label: str) needs { std.test.Asserts } {
         if !is_kind(line, "reply") { continue }
         for call in calls_in(line) {
             std.test.assert_eq("$label: results of ${call.id}", entries_for(w.store, "function_result", call.id).len(), 1)
+            let questions = entries_for(w.store, "function_question", call.id)
+            std.test.assert_eq("$label: one question about ${call.id}", questions.len() <= 1, true)
+            for question in questions {
+                std.test.assert_eq("$label: one answer to $question", answers_to(w.store, question).len() <= 1, true)
+            }
         }
     }
     check_policy(w.store, label)
@@ -1890,7 +2195,7 @@ fn restart(case: Case, n: u64, page: u64) needs { std.test.Asserts } {
 /// Whether the case is about the policy. What follows a crash then depends on what the policy says, so each
 /// start of the log is tried with each of its answers, and not compared with the rest of the case.
 fn has_policy(case: Case) -> bool {
-    for line in case.log { if is_kind(line, "policy_question") { return true } }
+    for line in case.log { if is_kind(line, "policy_question") || is_kind(line, "function_question") { return true } }
     false
 }
 
@@ -1905,17 +2210,14 @@ fn restart_policy(case: Case, n: u64, page: u64, policy: bool, decision: Decisio
     let w = World.new(2, page, changed, log.clone(), [hi() for _ in 0..4])
     w.schedule = label.clone()
     w.decisions = [decision.clone() for _ in 0..4]
+    w.rule = .Some(decision.clone())
     w.play(open())
     if n < 2 { w.play(declare(case.functions)) }
     let ends: Vec<Ending> = []
     let answered: Ending = if decision is .No { .. } { .Failed } else { .Done }
     let asked: Ending = if policy { answered } else { .Done }
     if open_turn(log) != 0 {
-        while w.turn != 0 {
-            assert decision is .Wait
-            w.decide(yes())
-            w.answer_all()
-        }
+        w.say_yes()
         let last = log[n - 1].clone()
         let replied = log[n - 2].clone()
         ends.push(if is_kind(last, "usage") && last.contains("\"how\":") {
@@ -1944,17 +2246,22 @@ fn restart_policy(case: Case, n: u64, page: u64, policy: bool, decision: Decisio
         })
     }
     w.play(say("Again"))
-    while w.turn != 0 {
-        assert decision is .Wait
-        w.decide(yes())
-        w.answer_all()
-    }
+    w.say_yes()
     ends.push(asked)
     let ended: Vec<Ending> = []
     for event in w.events { if event is .TurnEnded { how, .. } { ended.push(how) } }
     std.test.assert_eq("$label: endings", ended, ends)
     w.replies = []
     w.finish(label)
+}
+
+/// The policy says yes to everything it has put off, until the turn ends.
+fn World.say_yes(mut w: World) needs { std.test.Asserts } {
+    while w.turn != 0 {
+        std.test.assert_eq("${w.schedule}: the policy waits", w.rule, .Some(.Wait))
+        if w.parked.try_remove(0) is .Some(asked) { w.rule_on(asked, yes()) } else { w.decide(yes()) }
+        w.answer_all()
+    }
 }
 
 test "the core's cases, straight through and from every start of the log" {
