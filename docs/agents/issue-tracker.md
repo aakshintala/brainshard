@@ -1,4 +1,9 @@
-# Issue tracker: GitHub
+# Issue tracker
+
+**We build in the open: all work on this repo can be followed in its GitHub issues.**
+
+- **Work on the real core** is filed as a Yard ticket, and Yard opens a matching issue here. File it with `yard ticket new`, never with `--internal`, and don't open its issue by hand. The ticket's text is public, so write it for a reader outside. One ticket becomes one pull request. To change what it asks, edit the ticket.
+- **Exploration** (the map and its questions) and reports from outside are plain GitHub issues. The rest of this page is about those.
 
 Issues for this repo live on GitHub. Use the `gh` CLI for all operations. The repo is public, so every issue and comment is too: include no secret, email address, host name or home path. Say when a post was written by an AI agent.
 

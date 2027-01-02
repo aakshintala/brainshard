@@ -156,7 +156,7 @@ The ready-made policy holds the prices and the budget. It refuses, with a helpfu
 - **Each entry is one piece of JSON with an id.** The core hands entries out in order and does not compress them. The app may do what it likes with them.
 - **It is self-contained.** It refers to no shared file for instructions or function lists: it holds them, and notes each change. The experiments did not do this yet; they took both from the configuration at every start.
 - **Proposed: work started by a conversation shares its log.** A live conversation can start a job, or hand a task to an agent that takes turns. Their entries go into the same log, with one numbering, and name the function call that started them. A restart then finds from one log what is still running, and which results the conversation has not been told about. The cost is that every restart reads everybody's entries, and that a fork would copy work that is still running. An agent shared between conversations keeps a log of its own.
-- **The format version is written once, at the top,** and again only if a newer Brainshard carries on an old log. The core must be able to read old logs, because it rebuilds from them.
+- **The format version is written once, at the top,** and again only if a newer Brainshard carries on an old log. The core must be able to read old logs, because it rebuilds from them. Until the rebuild that "Proving it" describes, this promise does not hold yet.
 - **The format is published,** and kept stable from version 1.0, once real apps have used it.
 - **Large content is stored by the host.** Images, sound, video and files carry a media type, and the entry holds only an id.
 
@@ -294,9 +294,56 @@ Brainshard follows each Blood release. The version in use is written in the repo
 
 ## Proving it
 
-Throwaway experiments come before the real core. Each one answers a question that is still open, and the answer goes into this document. The first is one small live core that runs both a conversation and a game. Their code is never merged: it is deleted at the end, and the real core is written fresh. The open questions are tracked on [the map](https://github.com/brainshards/brainshard/issues/4).
+Throwaway experiments came before the real core. Each one answered an open question, and the answer went into this document. Their code is never merged: the real core is written fresh, and the experiments are deleted once their recordings and useful tests have moved over. They are listed on [the map](https://github.com/brainshards/brainshard/issues/4).
 
-Three small example programs, outside the library, are built alongside it: a coding agent without a screen, an agent in a web page, and a live agent that uses a computer. If one of them needs a change to the core that serves only that program, the design is wrong.
+### Build ahead, then rebuild to the right shape
+
+We don't know yet which interfaces are right, which parts people will want on their own, or what will slow down builds. So the core is first built whole, at reasonable quality, and its architecture is chosen from what that teaches us.
+
+**Strict from the first change,** because it has to survive the rebuild:
+
+- The rules in "Rules the core must keep".
+- The tests, which are written as "Tests" below says.
+- Recorded conversations with real services, used as test data.
+
+**Loose until the rebuild:**
+
+- **Layout.** The core is one package, with folders. It is split only when something hurts.
+- **Figures.** Speed, memory, library size, and the time to build and to run the tests are measured on every merge. They block nothing. The limits come later, from these numbers.
+- **The interface and the log format.** Both may change in any pull request, and a log written by an older commit need not be readable. Nothing is promised to anyone outside.
+
+Whatever gets in the way is added to [what-got-in-the-way.md](what-got-in-the-way.md) in the pull request that met it.
+
+**We stop and choose the architecture** once the core does plain turns, functions, live talk, single calls and jobs, and runs in Python and in a web page. Gemini Live, games and the remaining services come after, so that they are written once, on the right shape. Three small sample programs, outside the library, show by then where the interface is awkward:
+
+- a coding loop, without a screen, that fixes one failing test
+- a web page where the agent uses one of the page's own functions
+- a live conversation that clicks through one screen
+
+They are samples, not products. If one of them needs a change to the core that serves only that program, the design is wrong. The rebuild can replace the core whole or piece by piece; the tests decide whether it kept its behaviour.
+
+### Tests
+
+Every line of test code has to pay for itself many times over.
+
+- **Few harnesses, many cases.** A case is data: a row in a table, or a recording. It is not another copy of a test function. Adding one should add no code, or almost none, for the compiler.
+- **There are three harnesses, split by what they drive,** and they share case files where they can:
+  1. *The core,* in a made-up world with its own clock, network, store and crashes. Most cases live here.
+  2. *Each service connector:* recorded messages in, their meaning out, and damaged messages.
+  3. *The finished library,* in Python and in a web page: a few of the core's cases, to prove the wiring.
+- **The harness does the multiplying.** The core's harness runs each case straight through, then again from every start of its log, as if the program had been killed there, and checks the rules each time. A new check in the harness covers every case already written.
+- **Tests of the core go only through its outer door:** inputs in, requests and events out. They never look inside. If the door changes, the harness is adapted and the cases stay as they are.
+- **A harness grows when a case needs it.** It is not designed in full beforehand.
+- **The time to compile the tests is one of the figures measured on every merge.**
+
+**Driving the core by hand.** A small command-line program puts the core in the same made-up world, so that an agent building it can try it. The agent sends a message, plays the model's reply, delays a save, kills the core and restarts it, and sees every request and the log. It reads its steps from a file or from standard input, and needs no key, network or socket. A session can be saved as a case. Runs against real services are separate, and have a spending limit.
+
+**Model checking.** For small cases, a program tries every order of events and every point to crash, on the real core, and the limits it used are written down. It starts once the core runs functions. A separate written model is added only if the rules about jobs need one.
+
+### CI
+
+- **Every pull request** runs everything that can block a merge, with fixed random seeds. The same checks run on `main`, so nothing that blocks is first seen after a merge. The aim is under 5 minutes. If it gets slower, the tests are made faster before any are skipped.
+- **Every night,** once there is something to run: new random seeds, deeper model checking and more damaged messages. What fails becomes a case.
 
 Five more programs test that the kit fits into any host. They are listed in [around-the-core.md](around-the-core.md).
 
