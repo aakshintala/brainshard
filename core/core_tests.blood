@@ -1012,6 +1012,8 @@ struct Running { id: RequestId, call: str }
 /// replies in pieces of `piece` bytes, and what the core told it.
 struct World {
     core: Core,
+    /// The replayed host choices, for reporting invariant failures.
+    schedule: str = "",
     run: u64,
     page: u64,
     piece: u64,
@@ -1056,12 +1058,12 @@ fn World.new(run: u64, page: u64, case: Case, move store: Vec<str>, move replies
     }
 }
 
-fn World.give(mut w: World, move input: Input) {
+fn World.give(mut w: World, move input: Input) needs { std.test.Asserts } {
     let outputs = w.core.step(move input)
     w.take(move outputs)
 }
 
-fn World.take(mut w: World, move outputs: Vec<Output>) {
+fn World.take(mut w: World, move outputs: Vec<Output>) needs { std.test.Asserts } {
     for output in move outputs {
         match move output {
             .Ask { id, request: .Run { name, arguments } } => w.start(id, name, arguments),
@@ -1080,7 +1082,7 @@ fn World.take(mut w: World, move outputs: Vec<Output>) {
                     }
                     .TurnEnded { turn, .. } => {
                         // A turn ends once.
-                        assert turn != 0 && turn == w.turn
+                        std.test.assert_eq("${w.schedule}: turn ends once", turn != 0 && turn == w.turn, true)
                         w.turn = 0
                     }
                     _ => {}
@@ -1092,18 +1094,17 @@ fn World.take(mut w: World, move outputs: Vec<Output>) {
 }
 
 /// A function starts.
-fn World.start(mut w: World, id: RequestId, name: str, arguments: str) {
+fn World.start(mut w: World, id: RequestId, name: str, arguments: str) needs { std.test.Asserts } {
     // Save first: the last entry is this run, and nothing has started for it.
     let line = w.store[w.store.len() - 1].clone()
-    assert is_kind(line, "function_run")
-    assert w.store.len() > w.ran
+    std.test.assert_eq("${w.schedule}: function starts after its save", is_kind(line, "function_run") && w.store.len() > w.ran, true)
     w.ran = w.store.len()
     let id_of_call = quoted_after(line, "\"call_id\":\"")
     let made = false
     for entry in w.store { if is_kind(entry, "reply") && entry.contains(call(id_of_call, name, arguments)) { made = true } }
-    assert made
+    std.test.assert_eq("${w.schedule}: function was requested", made, true)
     // Only a function that is safe to repeat starts twice.
-    assert !w.started.contains(id_of_call) || is_safe(w.functions, name)
+    std.test.assert_eq("${w.schedule}: only safe functions repeat", !w.started.contains(id_of_call) || is_safe(w.functions, name), true)
     w.started.push(id_of_call.clone())
     w.running.push(Running { id, call: id_of_call })
 }
@@ -1114,7 +1115,7 @@ fn is_safe(functions: Vec<Function>, name: str) -> bool {
 }
 
 /// Ends the next function that is due to, if one is.
-fn World.end_function(mut w: World) -> bool {
+fn World.end_function(mut w: World) -> bool needs { std.test.Asserts } {
     for work in w.works.clone() {
         if w.asked.is_some() && !work.early { continue }
         for at in 0..w.running.len() {
@@ -1160,7 +1161,7 @@ fn World.fails_now(mut w: World) -> bool {
     n == 0
 }
 
-fn World.answer_all(mut w: World) {
+fn World.answer_all(mut w: World) needs { std.test.Asserts } {
     while !w.held && !w.dead {
         if w.end_function() { continue }
         if w.asked.is_none() { return }
@@ -1168,7 +1169,7 @@ fn World.answer_all(mut w: World) {
     }
 }
 
-fn World.answer(mut w: World) {
+fn World.answer(mut w: World) needs { std.test.Asserts } {
     let .Some(.Ask { id, request }) = std.mem.replace(mut w.asked, .None) else { return }
     // An answer from before a restart has the same number, and the run before.
     w.ignores_answers_to(RequestId { run: w.run - 1, n: id.n })
@@ -1205,7 +1206,7 @@ fn World.answer(mut w: World) {
     w.ignores_answers_to(id)
 }
 
-fn World.fetch(mut w: World, id: RequestId, entries: Vec<u64>) {
+fn World.fetch(mut w: World, id: RequestId, entries: Vec<u64>) needs { std.test.Asserts } {
     let lines: Vec<str> = []
     let bytes = 0u64
     for entry in entries {
@@ -1221,10 +1222,16 @@ fn World.fetch(mut w: World, id: RequestId, entries: Vec<u64>) {
     w.give(.Lines { id, lines })
 }
 
-fn World.reply(mut w: World, id: RequestId) {
+fn World.reply(mut w: World, id: RequestId) needs { std.test.Asserts } {
+    // No model request may pass a function reply whose calls lack saved results.
+    for line in w.store {
+        if !is_kind(line, "reply") { continue }
+        for called in calls_in(line) {
+            std.test.assert_eq("${w.schedule}: result saved before asking model", entries_for(w.store, "function_result", called.id).len(), 1)
+        }
+    }
     // Save first: the store holds the intent before anything is sent, and each is sent once.
-    assert is_kind(w.store[w.store.len() - 1], "model_call")
-    assert w.store.len() > w.called
+    std.test.assert_eq("${w.schedule}: model starts after its save", is_kind(w.store[w.store.len() - 1], "model_call") && w.store.len() > w.called, true)
     w.called = w.store.len()
     assert !w.replies.is_empty()
     let reply = w.replies.try_remove(0) ?? Reply {}
@@ -1243,7 +1250,7 @@ fn World.reply(mut w: World, id: RequestId) {
     }
 }
 
-fn World.play(mut w: World, step: Step) {
+fn World.play(mut w: World, step: Step) needs { std.test.Asserts } {
     match step {
         .Give { input } => w.give(input.clone()),
         .FailNext => { w.fail_after = .Some(0) }
@@ -1558,6 +1565,112 @@ test "the core's cases, straight through and from every start of the log" {
             for n in 0..=case.log.len() { restart(case, n, page) }
         }
     }
+}
+
+/// Replay a schedule against a fresh core; its digits identify choices at each host boundary.
+/// 0 answers a request, 1 fails a save, 2/3 complete a/b, 4/5 fail a/b, 6 crashes,
+/// 7 crashes after writing a save, and 8 gives a message. 9 checks a completed run.
+/// The core and its pending requests are deliberately not copied or inspected.
+fn explore_schedule(trace: Vec<u64>) -> u64 needs { std.test.Asserts } {
+    let items: Vec<str> = [call("a", "send", TO_ANN), call("b", "look", "{}")]
+    let before: Vec<str> = [FORMAT.clone(), brief_with(tools())]
+    let case = Case { name: "orders", before: before.clone(), functions: tools(), steps: [], events: [], log: [] }
+    let w = World.new(1, 3, case, before, [asks(items), hi(), hi(), hi()])
+    w.schedule = std.json.encode(trace)
+    w.held = true
+    w.give(.Open)
+    let crashed = false
+    let failed = false
+    let lost_a = false
+    let lost_b = false
+    for action in trace {
+        if action == 0 {
+            w.answer()
+        } else if action == 1 {
+            w.fail_after = .Some(0)
+            w.answer()
+            failed = true
+        } else if action >= 2 && action <= 5 {
+            let name = if action == 2 || action == 4 { "a" } else { "b" }
+            w.works = [Work { call: name.clone(), output: name, fails: if action >= 4 { "failed" } else { "" }, early: true }]
+            assert w.end_function()
+        } else if action == 6 || action == 7 {
+            if action == 7 {
+                let .Some(.Ask { request: .Save { entry, line }, .. }) = w.asked else { assert false; return 0 }
+                assert entry == w.store.len() + 1
+                w.store.push(line)
+            }
+            let store = w.store.clone()
+            let started = w.started.clone()
+            lost_a = started.contains("a") && entries_for(store, "function_result", "a").is_empty()
+            lost_b = started.contains("b") && entries_for(store, "function_result", "b").is_empty()
+            let replies = w.replies.clone()
+            w = World.new(2, 3, case, store, replies)
+            w.started = started
+            w.schedule = std.json.encode(trace)
+            w.held = true
+            w.give(.Open)
+            crashed = true
+        } else {
+            w.give(.Message { text: "Again" })
+        }
+    }
+    let choices: Vec<u64> = []
+    if w.asked.is_some() {
+        choices.push(0)
+        if w.asked is .Some(.Ask { request: .Save { .. }, .. }) {
+            if !failed { choices.push(1) }
+            if !crashed { choices.push(7) }
+        }
+    }
+    for run in w.running {
+        if run.call == "a" { choices.push(2); choices.push(4) }
+        if run.call == "b" { choices.push(3); choices.push(5) }
+    }
+    if w.asked.is_none() && w.running.is_empty() && w.turn == 0 {
+        if w.store.len() == 2 || open_turn(w.store) != 0 { choices.push(8) } else { choices.push(9) }
+    }
+    if !crashed { choices.push(6) }
+    assert !choices.is_empty()
+    assert trace.len() < 40
+    let count = 0u64
+    for choice in choices {
+        if choice == 9 {
+            let label = "schedule ${std.json.encode(trace)}"
+            std.test.assert_eq("$label: no turn left", w.turn, 0)
+            std.test.assert_eq("$label: sent bodies", w.sent, w.due)
+            if w.store.len() >= 5 && !calls_in(w.store[4]).is_empty() {
+                for id in ["a", "b"] {
+                    std.test.assert_eq("$label: result for $id", entries_for(w.store, "function_result", id).len(), 1)
+                }
+                if lost_a {
+                    let result = entries_for(w.store, "function_result", "a")[0]
+                    std.test.assert_eq("$label: unsafe result is unknown", w.store[result - 1].contains(std.json.encode(HIDDEN)), true)
+                }
+                if lost_b {
+                    let runs = entries_for(w.store, "function_run", "b")
+                    if runs.len() > 1 {
+                        let result = entries_for(w.store, "function_result", "b")[0]
+                        std.test.assert_eq("$label: repeated result mentions the unknown run", w.store[result - 1].contains("The result of an earlier run is unknown"), true)
+                    }
+                }
+            }
+            // A crash may leave an unused canned reply in the host, not in the core.
+            w.replies = []
+            w.finish(label)
+            count = count + 1
+        } else {
+            let next = trace.clone()
+            next.push(choice)
+            count = count + explore_schedule(next)
+        }
+    }
+    count
+}
+
+test "all small function schedules and crashes" {
+    let count = explore_schedule([])
+    std.test.assert_eq("enough complete schedules explored", count >= 6000, true)
 }
 
 test "a damaged log is refused, and nothing is written to it" {

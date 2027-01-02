@@ -469,6 +469,15 @@ Blood can build a static library for Android since v0.0.29, which is what we wer
 
 Brainshard follows each Blood release. The version in use is written in the repo.
 
+### How it looks to a developer
+
+None of this is built yet, and names can change until the rebuild.
+
+- **Each language follows its own habits** for names, errors, waiting and declaring functions. What happens, and what the log holds, is the same in all of them.
+- **An agent gets its functions when it is made,** with its model, instructions and log. In Python: `Agent(model=..., instructions=..., functions=[find_order, refund], log=...)`. There is no way to add one to an agent that already exists, because the instructions and functions are saved together in one entry (see **Declaring, as built** under [Functions](#functions)).
+- **In Python, a plain function can go in the list.** Its name, docstring and type hints give the name, description and schema. A decorator, `@brainshard.function(safe_to_repeat=True)`, is needed only to set options. It marks the function and ties it to no agent.
+- **In Python, a turn that fails or ends as unknown raises,** with a separate error for each. An error raised inside a developer's function goes to the model as that call's result, and the library also shows it to the developer.
+
 ## Proving it
 
 Throwaway experiments came before the real core. Each one answered an open question, and the answer went into this document. Their code is never merged: the real core is written fresh, and the experiments are deleted once their recordings and useful tests have moved over. They are listed on [the map](https://github.com/brainshards/brainshard/issues/4).
@@ -543,7 +552,9 @@ A request to the model waits until a step gives its reply; a reply given early i
 
 `save` writes the case into `core/saved_tests.blood`. It refuses a session that the harness cannot run as it happened: one with a `kill` (the harness already restarts every case from each entry of its log), with a step other than a reply while the model's reply is awaited, with a turn or a request still unfinished, with a log that does not hold the end of the last turn, or with a failure that has not happened, that reaches past the turn or step after it, or that hits the request to the model.
 
-**Model checking.** For small cases, a program tries every order of events and every point to crash, on the real core, and the limits it used are written down. The core now runs functions, so this can start. It is not built yet. A separate written model is added only if the rules about jobs need one.
+**Model checking.** For small cases, a program tries every order of events and every point to crash, on the real core, and the limits it used are written down. A separate written model is added only if the rules about jobs need one.
+
+Run `blood test core/core_tests.blood` for the bounded exploration and the other core cases. It starts with an opened, initialized log and one message whose first model reply calls two functions: one safe to repeat and one not. At each host boundary it tries the pending request and either running function in every available order; either function can succeed or fail. It tries at most one failed save and at most one crash, including after a save reaches the store but before its acknowledgement. After a crash it opens the same log with a new run number; after a failed save the host gives another message if needed to finish the log. The model response is delivered as one host action, reads and fetches succeed, and there are no further function rounds, policy, jobs or live sessions. Crashes inside a streamed response and multiple crashes or failed saves in one run are outside this bound. The harness checks rules 1, 2, 3, 4 and 6 and reports the host choices on invariant failures. Existing cases also replay every start of their logs.
 
 ### CI
 
