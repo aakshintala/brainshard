@@ -51,6 +51,8 @@ const BUSY: LiveStep = .Hears { message: r#"{"type":"error","error":{"code":"con
 const NOTHING_TO_CANCEL: LiveStep = .Hears { message: r#"{"type":"error","error":{"code":"response_cancel_not_active","message":"None."}}"# }
 const SPOKEN: LiveStep = .Hears { message: r#"{"type":"conversation.item.input_audio_transcription.completed","item_id":"i","transcript":"Hi","usage":{"type":"duration","seconds":1.5}}"# }
 const NAMED_BUSY: LiveStep = .Hears { message: r#"{"type":"error","error":{"code":"conversation_already_has_active_response","message":"Wait.","event_id":"ASKED"}}"# }
+/// The same for the request before the last one.
+const EARLIER_BUSY: LiveStep = .Hears { message: r#"{"type":"error","error":{"code":"conversation_already_has_active_response","message":"Wait.","event_id":"EARLIER"}}"# }
 const SERVICE_ERROR: LiveStep = .Hears { message: r#"{"type":"error","error":{"code":"bad_key","message":"Wrong key."}}"# }
 
 /// What the core sends first, for the instructions in `BRIEF`.
@@ -422,6 +424,27 @@ fn live_cases() -> Vec<LiveCase> {
                     r#"{"kind":"live_heard","id":8,"reply":5,"ms":0}"#, USED_LINE.replace("\"id\":5", "\"id\":9"), USED_LINE.replace("\"id\":5", "\"id\":10"),
                 ],
                 silent_lines(3, "s", 11), [r#"{"kind":"live_closed","id":15,"live":3,"how":"stopped","tokens":{"input":90,"output":60},"exact":true}"#],
+            ]),
+        },
+        LiveCase {
+            name: "the reply to news is asked for again at once if the refusal as busy comes after the end of the reply that it was for",
+            // The core never heard "x" and "y" begin. It took "t" for the answer. At "y" it asks again by itself,
+            // so the refusal of the request before that changes nothing.
+            steps: [
+                OPEN_SESSION, READY, RAIN, reply_done("x", "completed", ""), NAMED_BUSY, began("s"), reply_done("s", "completed", ""),
+                RAIN, began("t"), reply_done("t", "completed", ""), NAMED_BUSY, RAIN, reply_done("y", "completed", ""), EARLIER_BUSY, BEGUN, OVER, STOP,
+            ],
+            does: ["connect", "news Rain", "reply", "reply", "news Rain", "reply", "reply", "news Rain", "reply", "close"],
+            events: flat([
+                [.LiveReady { live: 3 }, .LiveNews { live: 3, text: "Rain" }, used_event(3)], silent_events(3, "s"),
+                [.LiveNews { live: 3, text: "Rain" }], silent_events(3, "t"), [.LiveNews { live: 3, text: "Rain" }, used_event(3)], silent_events(3, "r"),
+                [closed_event(3, .Stopped, "", "", .Some(Tokens { input: 150, output: 100 }), true)],
+            ]),
+            log: flat([
+                [OPENING, READY_LINE, RAIN_LINE, USED_LINE.replace("\"id\":5", "\"id\":6")], silent_lines(3, "s", 7),
+                [RAIN_LINE.replace("\"id\":5", "\"id\":11")], silent_lines(3, "t", 12),
+                [RAIN_LINE.replace("\"id\":5", "\"id\":16"), USED_LINE.replace("\"id\":5", "\"id\":17")], silent_lines(3, "r", 18),
+                [r#"{"kind":"live_closed","id":22,"live":3,"how":"stopped","tokens":{"input":150,"output":100},"exact":true}"#],
             ]),
         },
         LiveCase {
@@ -806,6 +829,8 @@ struct LiveWorld {
     stops: Vec<RequestId> = [],
     /// The name of the last request that has one.
     name: str = "",
+    /// The name of the one before it.
+    earlier: str = "",
     /// The name of the last news.
     news: str = "",
     does: Vec<str> = [],
@@ -858,6 +883,7 @@ fn LiveWorld.give(mut w: LiveWorld, move input: Input) needs { std.test.Asserts 
                     w.does.push("news $text")
                     continue
                 }
+                w.earlier = w.name
                 w.name = quoted_after(message, "\"event_id\":\"")
                 if kind == "conversation.item.truncate" {
                     w.does.push("shorten ${quoted_after(message, "\"item_id\":\"")} to ${number_after(message, "\"audio_end_ms\":")}")
@@ -932,7 +958,7 @@ fn LiveWorld.play(mut w: LiveWorld, step: LiveStep) needs { std.test.Asserts } {
     let timer = w.timer ?? RequestId { run: 0, n: 0 }
     match step {
         .Give { input } => w.give(input.clone()),
-        .Hears { message } => w.give(.Live { id: link, message: std.bytes.of_str(message.replace("ASKED", w.name).replace("TOLD", w.news)) }),
+        .Hears { message } => w.give(.Live { id: link, message: std.bytes.of_str(message.replace("ASKED", w.name).replace("EARLIER", w.earlier).replace("TOLD", w.news)) }),
         .HangsUp { code, reason } => {
             w.linked = false
             w.give(.LiveClosed { id: link, code, reason: reason.clone() })

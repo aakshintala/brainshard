@@ -29,6 +29,8 @@ priv struct Live {
     /// The name of our last request for a reply, or empty once the service has refused it. It stays after a reply
     /// that was taken for its answer, because the service may have begun that one by itself.
     asked: str = "",
+    /// A reply has ended since we last asked for one. A late refusal as busy may be because of that one.
+    ended: bool = false,
     /// The app has said "stop now" since we last asked for a reply, so what we asked for must not play.
     unwanted: bool = false,
     /// The replies that are not both finished and over in the log, in the order they began.
@@ -99,6 +101,9 @@ priv const NOTE_MS: u64 = 5000
 
 /// The names of our requests to shorten an item begin with this.
 priv const SHORTEN: str = "shorten_"
+
+/// The names of our requests for a reply begin with this.
+priv const REPLY_ASK: str = "ask_"
 
 /// The names of our messages with news begin with this.
 priv const NEWS: str = "news_"
@@ -280,6 +285,7 @@ fn Core.hear(mut c: Core, move heard: LiveHeard) -> Vec<Output> {
         .ReplyEnded { reply, how, used } => {
             outputs.append_move(c.finish_reply(reply, how))
             c.live.reply = .None
+            c.live.ended = true
             if used.is_none() { c.live.exact = false }
             c.note_usage(move used)
             if c.live.ask is .Sent { begun: true } { c.live.ask = .None }
@@ -305,6 +311,8 @@ fn Core.hear(mut c: Core, move heard: LiveHeard) -> Vec<Output> {
         .Refused { request: .Some(named), .. } if named.starts_with(SHORTEN) => {}
         // The reply that was asked for with the news is a request of its own.
         .Refused { code, request: .Some(named), why, .. } if named.starts_with(NEWS) => c.live.facts.push(.LiveRefused { live, code, why }),
+        // We have asked again since, so nothing is left to do for the earlier request.
+        .Refused { what: .Busy, request: .Some(named), .. } if named.starts_with(REPLY_ASK) && named != c.live.asked => {}
         .Refused { what, code, request, why } => {
             let busy = what is .Busy
             let ours = match request {
@@ -315,11 +323,11 @@ fn Core.hear(mut c: Core, move heard: LiveHeard) -> Vec<Output> {
             if !ours { return c.end_live(.Failed, move code, move why) }
             c.live.asked = ""
             c.live.ask = if busy && !c.live.unwanted || c.live.ask is .Owed { .. } { .Owed { open: false } } else { .None }
-            if !busy {
-                c.live.facts.push(.LiveRefused { live, code, why })
-                // No reply is known that the next request could wait for.
-                if c.live.ask is .Owed { .. } && c.live.reply.is_none() { outputs.append_move(c.send_ask()) }
-            }
+            if !busy { c.live.facts.push(.LiveRefused { live, code, why }) }
+            // No reply is known that the next request could wait for. After a refusal as busy there is one that the
+            // core never heard begin, unless it has ended already.
+            let free = c.live.reply.is_none() && (!busy || c.live.ended)
+            if free && c.live.ask is .Owed { .. } { outputs.append_move(c.send_ask()) }
         }
         .Unreadable { why } => {
             // It may have been a usage report.
@@ -386,9 +394,10 @@ fn Core.give_news(mut c: Core, move text: str) -> Vec<Output> {
 priv fn Core.send_ask(mut c: Core) -> Vec<Output> {
     let .Some(on) = c.live.link else { return [] }
     let id = c.next_request()
-    let name = "ask_${id.run}_${id.n}"
+    let name = "$REPLY_ASK${id.run}_${id.n}"
     let message = reply_request(name)
     c.live.ask = .Sent { begun: false }
+    c.live.ended = false
     c.live.unwanted = false
     c.live.asked = name
     [.Ask { id, request: .SendLive { on, message } }]
