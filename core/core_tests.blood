@@ -1,0 +1,305 @@
+/// The harness for the core: a made-up host with a store, and the cases it runs. To add a case, add
+/// a row to `cases()`. See "Tests" in `docs/design.md`.
+namespace brainshard
+
+/// What a case does. The host answers each request at once, unless a step says otherwise.
+enum Step {
+    Give { input: Input },
+    /// The next request fails.
+    FailNext,
+    /// Requests wait for their answer until `Answer`.
+    Hold,
+    Answer,
+}
+
+struct Case {
+    name: str,
+    /// What the log holds before the case begins.
+    before: Vec<str> = [],
+    steps: Vec<Step>,
+    /// Every event, in order.
+    events: Vec<Event>,
+    /// The whole log at the end.
+    log: Vec<str>,
+    /// What the log then holds for the model.
+    items: Vec<Item> = [],
+}
+
+const FORMAT: str = r#"{"kind":"format","id":1,"version":1}"#
+const BRIEF: str = r#"{"kind":"instructions","id":2,"text":"Be brief."}"#
+const HELLO: str = r#"{"kind":"message","id":3,"text":"Hello"}"#
+const BRIEF_ITEM: Item = Item { entry: 2, kind: .Instructions, bytes: 49 }
+const HELLO_ITEM: Item = Item { entry: 3, kind: .Message, bytes: 40 }
+
+fn open() -> Step { .Give { input: .Open } }
+fn start() -> Step { .Give { input: .Start { instructions: "Be brief." } } }
+fn say(text: str) -> Step { .Give { input: .Message { text: text.clone() } } }
+
+fn cases() -> Vec<Case> {
+    [
+        Case {
+            name: "a new conversation, and two messages",
+            steps: [open(), start(), say("Hello"), say("A \"quote\",\na line and ü")],
+            events: [
+                .NeedsInstructions,
+                .Opened { items: [BRIEF_ITEM] },
+                .MessageSaved { entry: 3 },
+                .MessageSaved { entry: 4 },
+            ],
+            log: [FORMAT, BRIEF, HELLO, r#"{"kind":"message","id":4,"text":"A \"quote\",\na line and ü"}"#],
+            items: [BRIEF_ITEM, HELLO_ITEM, Item { entry: 4, kind: .Message, bytes: 62 }],
+        },
+        Case {
+            name: "a saved conversation carries on with the instructions in its log",
+            before: [FORMAT, BRIEF],
+            steps: [open(), start(), open(), say("Hello")],
+            events: [
+                .Opened { items: [BRIEF_ITEM] },
+                .Refused { why: .AlreadyOpen },
+                .Refused { why: .AlreadyOpen },
+                .MessageSaved { entry: 3 },
+            ],
+            log: [FORMAT, BRIEF, HELLO],
+            items: [BRIEF_ITEM, HELLO_ITEM],
+        },
+        Case {
+            name: "a message whose save fails is not in the log, and can be given again",
+            steps: [open(), start(), .FailNext, say("Lost"), say("Hello")],
+            events: [
+                .NeedsInstructions,
+                .Opened { items: [BRIEF_ITEM] },
+                .MessageFailed { why: "disk full" },
+                .MessageSaved { entry: 3 },
+            ],
+            log: [FORMAT, BRIEF, HELLO],
+            items: [BRIEF_ITEM, HELLO_ITEM],
+        },
+        Case {
+            name: "the format line can't be saved",
+            steps: [open(), .FailNext, start(), start()],
+            events: [.NeedsInstructions, .StartFailed { why: "disk full" }, .Opened { items: [BRIEF_ITEM] }],
+            log: [FORMAT, BRIEF],
+            items: [BRIEF_ITEM],
+        },
+        Case {
+            name: "the instructions can't be saved",
+            before: [FORMAT],
+            steps: [open(), .FailNext, start(), start()],
+            events: [.NeedsInstructions, .StartFailed { why: "disk full" }, .Opened { items: [BRIEF_ITEM] }],
+            log: [FORMAT, BRIEF],
+            items: [BRIEF_ITEM],
+        },
+        Case {
+            name: "the log can't be read at first",
+            before: [FORMAT, BRIEF, HELLO],
+            steps: [.FailNext, open(), say("Too soon"), open()],
+            events: [
+                .OpenFailed { why: "disk full" },
+                .Refused { why: .NotOpen },
+                .Opened { items: [BRIEF_ITEM, HELLO_ITEM] },
+            ],
+            log: [FORMAT, BRIEF, HELLO],
+            items: [BRIEF_ITEM, HELLO_ITEM],
+        },
+        Case {
+            name: "input that comes too soon is refused and changes nothing",
+            steps: [
+                say("No core"), start(), open(), say("No instructions"), start(),
+                .Hold, say("Hello"), say("Busy"), open(), .Answer,
+            ],
+            events: [
+                .Refused { why: .NotOpen },
+                .Refused { why: .NotOpen },
+                .NeedsInstructions,
+                .Refused { why: .NeedsInstructions },
+                .Opened { items: [BRIEF_ITEM] },
+                .Refused { why: .Busy },
+                .Refused { why: .Busy },
+                .MessageSaved { entry: 3 },
+            ],
+            log: [FORMAT, BRIEF, HELLO],
+            items: [BRIEF_ITEM, HELLO_ITEM],
+        },
+    ]
+}
+
+/// A log that can't be used, and the entry that is to blame.
+struct Damaged { name: str, log: Vec<str>, entry: u64 }
+
+fn damaged() -> Vec<Damaged> {
+    [
+        Damaged { name: "cut off", log: [FORMAT, BRIEF, r#"{"kind":"message","id":3,"te"#], entry: 3 },
+        Damaged { name: "an empty line", log: [FORMAT, ""], entry: 2 },
+        Damaged { name: "a newer format", log: [r#"{"kind":"format","id":1,"version":2}"#, BRIEF], entry: 1 },
+        Damaged { name: "no format", log: [r#"{"kind":"instructions","id":1,"text":"Be brief."}"#], entry: 1 },
+        Damaged { name: "no instructions", log: [FORMAT, r#"{"kind":"message","id":2,"text":"Hello"}"#], entry: 2 },
+        Damaged { name: "an entry twice", log: [FORMAT, BRIEF, HELLO, HELLO], entry: 4 },
+        Damaged { name: "a kind nobody knows", log: [FORMAT, BRIEF, r#"{"kind":"dream","id":3}"#], entry: 3 },
+        Damaged { name: "an id too large for a number", log: [FORMAT, r#"{"kind":"instructions","id":99999999999999999999,"text":""}"#], entry: 2 },
+    ]
+}
+
+/// The made-up host: a store that hands out `page` lines at a time, and what the core told it.
+struct World {
+    core: Core,
+    run: u64,
+    page: u64,
+    store: Vec<str>,
+    asked: Option<Output> = .None,
+    held: bool = false,
+    fail_next: bool = false,
+    /// The program dies when the store has taken this entry, before the core hears of it.
+    dies_at: Option<u64> = .None,
+    dead: bool = false,
+    events: Vec<Event> = [],
+}
+
+fn World.new(run: u64, page: u64, move store: Vec<str>) -> World {
+    World { core: Core.new(run), run, page, store }
+}
+
+fn World.take(mut w: World, move outputs: Vec<Output>) {
+    for output in move outputs {
+        match move output {
+            .Ask { id, request } => {
+                assert w.asked.is_none()
+                w.asked = .Some(.Ask { id, request })
+            }
+            .Tell { event } => {
+                // Save first: a message counts as saved only once the store holds it.
+                if event is .MessageSaved { entry } { assert w.store.len() == entry }
+                w.events.push(event)
+            }
+        }
+    }
+}
+
+/// Answers that name a request the core is not waiting for.
+fn World.ignores_answers_to(mut w: World, id: RequestId) {
+    assert w.core.step(.Saved { id }).is_empty()
+    assert w.core.step(.Failed { id, why: "late" }).is_empty()
+    assert w.core.step(.Lines { id, lines: [] }).is_empty()
+}
+
+fn World.answer_all(mut w: World) {
+    while !w.held && w.asked.is_some() {
+        let .Some(.Ask { id, request }) = std.mem.replace(mut w.asked, .None) else { return }
+        // An answer from before a restart has the same number, and another run.
+        w.ignores_answers_to(RequestId { run: w.run + 1, n: id.n })
+        let answer: Input = if w.fail_next {
+            w.fail_next = false
+            .Failed { id, why: "disk full" }
+        } else {
+            match move request {
+                .Read { from } => {
+                    let first = std.num.min(from - 1, w.store.len())
+                    let end = std.num.min(first + w.page, w.store.len())
+                    .Lines { id, lines: w.store.slice(first, end) }
+                }
+                .Save { entry, line } => {
+                    assert entry == w.store.len() + 1
+                    w.store.push(line)
+                    if w.dies_at == .Some(entry) {
+                        w.dead = true
+                        return
+                    }
+                    .Saved { id }
+                }
+            }
+        }
+        let outputs = w.core.step(move answer)
+        w.take(move outputs)
+        w.ignores_answers_to(id)
+    }
+}
+
+fn World.play(mut w: World, step: Step) {
+    match step {
+        .Give { input } => {
+            let outputs = w.core.step(input.clone())
+            w.take(move outputs)
+        }
+        .FailNext => { w.fail_next = true }
+        .Hold => { w.held = true }
+        .Answer => { w.held = false }
+    }
+    w.answer_all()
+}
+
+/// Plays the case until entry `n` is in the store and the program dies there. A new core then takes
+/// the rest of the case, and must do and say what the case expects.
+fn resume(case: Case, n: u64, page: u64) needs { std.test.Asserts } {
+    let label = "${case.name}, resumed after entry $n"
+    let w = World.new(1, page, case.before.clone())
+    w.dies_at = .Some(n)
+    let next = 0u64
+    while !w.dead {
+        w.play(case.steps[next])
+        next = next + 1
+    }
+    let told = w.events.len()
+    std.test.assert_eq("$label: events before", w.events, case.events.slice(0, told))
+
+    let again = World.new(2, page, w.store.clone())
+    again.play(open())
+    let want: Vec<Event> = []
+    if n < 2 {
+        // Only the format line was saved, so the app gives the instructions once more.
+        want.push(.NeedsInstructions)
+        next = next - 1
+    } else {
+        // Reading the log takes the place of the one event that the crash swallowed.
+        want.push(.Opened { items: case.items.slice(0, n - 1) })
+        told = told + 1
+    }
+    for step in case.steps.slice(next, case.steps.len()) { again.play(step) }
+    want.append_move(case.events.slice(told, case.events.len()))
+    std.test.assert_eq("$label: events", again.events, want)
+    std.test.assert_eq("$label: log", again.store, case.log)
+}
+
+/// Starts from the first `n` entries, also those a case began with, and says something new.
+fn restart(case: Case, n: u64, page: u64) needs { std.test.Asserts } {
+    let w = World.new(2, page, case.log.slice(0, n))
+    let want: Vec<Event> = []
+    w.play(open())
+    if n < 2 {
+        w.play(start())
+        want.push(.NeedsInstructions)
+        want.push(.Opened { items: [BRIEF_ITEM] })
+    } else {
+        want.push(.Opened { items: case.items.slice(0, n - 1) })
+    }
+    w.play(say("Again"))
+    let entry = std.num.max(n, 2) + 1
+    want.push(.MessageSaved { entry })
+    std.test.assert_eq("${case.name}, from entry $n: events", w.events, want)
+    let log: Vec<str> = if n < 2 { [FORMAT.clone(), BRIEF.clone()] } else { case.log.slice(0, n) }
+    log.push("{\"kind\":\"message\",\"id\":$entry,\"text\":\"Again\"}")
+    std.test.assert_eq("${case.name}, from entry $n: log", w.store, log)
+}
+
+test "the core's cases, straight through and from every start of the log" {
+    for case in cases() {
+        for page in [1u64, 3] {
+            let w = World.new(1, page, case.before.clone())
+            for step in case.steps { w.play(step) }
+            std.test.assert_eq("${case.name}: events", w.events, case.events)
+            std.test.assert_eq("${case.name}: log", w.store, case.log)
+            for n in case.before.len() + 1..=case.log.len() { resume(case, n, page) }
+            for n in 0..=case.log.len() { restart(case, n, page) }
+        }
+    }
+}
+
+test "a damaged log is refused, and nothing is written to it" {
+    for case in damaged() {
+        let w = World.new(1, 2, case.log.clone())
+        for step in [open(), say("Hello")] { w.play(step) }
+        std.test.assert_eq("${case.name}: events", w.events.len(), 2)
+        let blamed = if w.events[0] is .LogRefused { entry, .. } { entry } else { 0 }
+        std.test.assert_eq("${case.name}: entry", blamed, case.entry)
+        assert w.events[1] == .Refused { why: .NotOpen }
+        std.test.assert_eq("${case.name}: log", w.store, case.log)
+    }
+}

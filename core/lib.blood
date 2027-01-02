@@ -1,8 +1,238 @@
-/// The agent loop will live here. `caps: []` in `package.blood` means it can use no clock, file or
-/// network service of the host.
+/// The agent loop. `caps: []` in `package.blood` means it can use no clock, file or network service
+/// of the host: it is a state machine, and the host does what it asks. See `docs/design.md`.
 namespace brainshard
 
-// `blood test` fails when a workspace has no tests. The loop's first test replaces this one.
-test "the workspace runs its tests" {
-    assert "brainshard".len() == 10u64
+/// Names one request. `run` is the number that the host gave to `Core.new`, so that an answer to a
+/// request made before a restart never fits one made after it.
+@derive(Copy, Eq, Show)
+pub struct RequestId { pub run: u64, pub n: u64 }
+
+/// What the host hands in, one at a time.
+@derive(Eq, Show)
+pub enum Input {
+    /// Read the log, which may be empty. Always the first input.
+    Open,
+    /// The instructions of a new conversation: the answer to `Event.NeedsInstructions`.
+    Start { instructions: str },
+    /// Something for the model to read.
+    Message { text: str },
+    /// Answers `Request.Read` with the next lines, as many as the host likes. None means the end.
+    Lines { id: RequestId, lines: Vec<str> },
+    /// Answers `Request.Save`: the line is safe.
+    Saved { id: RequestId },
+    /// Answers any request. After a save it means that the line is not in the log. A host that can't
+    /// tell makes a new core and opens the log again.
+    Failed { id: RequestId, why: str },
+}
+
+@derive(Eq, Show)
+pub enum Request {
+    /// Return lines of the log in order, beginning with entry `from`. The first entry is 1.
+    Read { from: u64 },
+    /// Append this line, which is entry `entry`, and say when it is safe.
+    Save { entry: u64, line: str },
+}
+
+@derive(Eq, Show)
+pub enum Event {
+    /// The log has no instructions yet. Nothing else can be done before `Input.Start`.
+    NeedsInstructions,
+    /// The conversation can go on. `items` is what the log holds for the model.
+    Opened { items: Vec<Item> },
+    /// A message is in the log.
+    MessageSaved { entry: u64 },
+    /// A message could not be saved, and is not in the log.
+    MessageFailed { why: str },
+    /// The instructions could not be saved. `Input.Start` can be given again.
+    StartFailed { why: str },
+    /// The log could not be read. `Input.Open` can be given again.
+    OpenFailed { why: str },
+    /// Entry `entry` of the log is damaged, or was written by another version.
+    LogRefused { entry: u64, why: str },
+    /// The input came at a moment when it can't be used, and changed nothing.
+    Refused { why: Refusal },
+}
+
+@derive(Copy, Eq, Show)
+pub enum Refusal {
+    /// A request is still unanswered. The app keeps its own queue.
+    Busy,
+    NotOpen,
+    AlreadyOpen,
+    NeedsInstructions,
+}
+
+@derive(Eq, Show)
+pub enum Output {
+    Ask { id: RequestId, request: Request },
+    Tell { event: Event },
+}
+
+/// An entry as the core remembers it. The text stays with the host.
+@derive(Copy, Eq, Show)
+pub struct Item { pub entry: u64, pub kind: ItemKind, pub bytes: u64 }
+
+@derive(Copy, Eq, Show)
+pub enum ItemKind { Instructions, Message }
+
+priv enum State {
+    Closed,
+    Reading { request: RequestId },
+    /// The log was read, and holds no instructions.
+    Blank,
+    /// The format line is being saved. The instructions follow it.
+    SavingFormat { request: RequestId, instructions: str },
+    SavingItem { request: RequestId, item: Item },
+    Ready,
+}
+
+/// One conversation.
+pub struct Core {
+    priv run: u64,
+    priv requests: u64,
+    /// How many entries the log has.
+    priv entries: u64,
+    priv items: Vec<Item>,
+    priv state: State,
+}
+
+/// `run` must differ from that of every earlier core for the same log whose answers could still
+/// arrive. A counter will do. The core has no source of random numbers to choose one itself.
+pub fn Core.new(run: u64) -> Core {
+    Core { run, requests: 0, entries: 0, items: [], state: .Closed }
+}
+
+/// Takes one input and returns what the host must do and what it may want to know, in order.
+pub fn Core.step(mut c: Core, move input: Input) -> Vec<Output> {
+    match move input {
+        .Open => c.open(),
+        .Start { instructions } => c.start(move instructions),
+        .Message { text } => c.message(move text),
+        .Lines { id, lines } => c.lines_read(id, lines),
+        .Saved { id } => c.saved(id),
+        .Failed { id, why } => c.failed(id, move why),
+    }
+}
+
+priv fn Core.open(mut c: Core) -> Vec<Output> {
+    if c.refusal() is .Some(why) && why != .NotOpen { return tell(.Refused { why }) }
+    if c.state is .Ready { return tell(.Refused { why: .AlreadyOpen }) }
+    c.entries = 0
+    c.items.clear()
+    c.read_on()
+}
+
+priv fn Core.start(mut c: Core, move instructions: str) -> Vec<Output> {
+    if c.state is .Ready { return tell(.Refused { why: .AlreadyOpen }) }
+    if c.refusal() is .Some(why) && why != .NeedsInstructions { return tell(.Refused { why }) }
+    if c.entries > 0 { return c.save_item(.Instructions, move instructions) }
+    let request = c.next_request()
+    c.state = .SavingFormat { request, instructions: move instructions }
+    let entry = c.entries + 1
+    [.Ask { id: request, request: .Save { entry, line: format_line(entry) } }]
+}
+
+priv fn Core.message(mut c: Core, move text: str) -> Vec<Output> {
+    if c.refusal() is .Some(why) { return tell(.Refused { why }) }
+    c.save_item(.Message, move text)
+}
+
+priv fn Core.lines_read(mut c: Core, id: RequestId, lines: Vec<str>) -> Vec<Output> {
+    if !(c.state is .Reading { .. }) || !c.waits_for(id) { return [] }
+    if lines.is_empty() {
+        if c.items.is_empty() {
+            c.state = .Blank
+            return tell(.NeedsInstructions)
+        }
+        return c.opened()
+    }
+    for line in lines {
+        let entry = c.entries + 1
+        match read_line(line, entry) {
+            .Ok(found) => { if found is .Some(item) { c.items.push(item) } }
+            .Err(bad) => {
+                c.state = .Closed
+                return tell(.LogRefused { entry, why: bad.why.clone() })
+            }
+        }
+        c.entries = entry
+    }
+    c.read_on()
+}
+
+priv fn Core.saved(mut c: Core, id: RequestId) -> Vec<Output> {
+    if c.state is .Reading { .. } || !c.waits_for(id) { return [] }
+    c.entries = c.entries + 1
+    match move std.mem.replace(mut c.state, .Ready) {
+        .SavingFormat { instructions, .. } => c.save_item(.Instructions, move instructions),
+        .SavingItem { item, .. } => {
+            c.items.push(item)
+            match item.kind {
+                .Instructions => c.opened(),
+                .Message => tell(.MessageSaved { entry: item.entry }),
+            }
+        }
+        .Closed | .Reading { .. } | .Blank | .Ready => [],
+    }
+}
+
+priv fn Core.failed(mut c: Core, id: RequestId, move why: str) -> Vec<Output> {
+    if !c.waits_for(id) { return [] }
+    match move std.mem.replace(mut c.state, .Closed) {
+        .Reading { .. } => tell(.OpenFailed { why }),
+        .SavingItem { item, .. } if item.kind == .Message => {
+            c.state = .Ready
+            tell(.MessageFailed { why })
+        }
+        .SavingFormat { .. } | .SavingItem { .. } => {
+            c.state = .Blank
+            tell(.StartFailed { why })
+        }
+        .Closed | .Blank | .Ready => [],
+    }
+}
+
+/// Why a message can't be taken now.
+priv fn Core.refusal(c: Core) -> Option<Refusal> {
+    match c.state {
+        .Closed => .Some(.NotOpen),
+        .Blank => .Some(.NeedsInstructions),
+        .Reading { .. } | .SavingFormat { .. } | .SavingItem { .. } => .Some(.Busy),
+        .Ready => .None,
+    }
+}
+
+priv fn Core.waits_for(c: Core, id: RequestId) -> bool {
+    match c.state {
+        .Reading { request } | .SavingFormat { request, .. } | .SavingItem { request, .. } => request == id,
+        .Closed | .Blank | .Ready => false,
+    }
+}
+
+priv fn Core.next_request(mut c: Core) -> RequestId {
+    c.requests = c.requests + 1
+    RequestId { run: c.run, n: c.requests }
+}
+
+priv fn Core.read_on(mut c: Core) -> Vec<Output> {
+    let request = c.next_request()
+    c.state = .Reading { request }
+    [.Ask { id: request, request: .Read { from: c.entries + 1 } }]
+}
+
+priv fn Core.opened(mut c: Core) -> Vec<Output> {
+    c.state = .Ready
+    tell(.Opened { items: c.items.clone() })
+}
+
+priv fn Core.save_item(mut c: Core, kind: ItemKind, move text: str) -> Vec<Output> {
+    let request = c.next_request()
+    let entry = c.entries + 1
+    let line = item_line(entry, kind, move text)
+    c.state = .SavingItem { request, item: Item { entry, kind, bytes: line.len() } }
+    [.Ask { id: request, request: .Save { entry, line } }]
+}
+
+priv fn tell(move event: Event) -> Vec<Output> {
+    [.Tell { event }]
 }

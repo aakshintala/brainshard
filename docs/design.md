@@ -1,6 +1,6 @@
 # Design of the core
 
-This is how the core of Brainshard is meant to work. None of it is built yet. What surrounds it is in [around-the-core.md](around-the-core.md): the *kit*, which is the ready-made parts, and the *bindings*, which make both feel natural in each language.
+This is how the core of Brainshard is meant to work. So far the core can begin a conversation, save messages to its log and rebuild from that log; it calls no model yet. What surrounds it is in [around-the-core.md](around-the-core.md): the *kit*, which is the ready-made parts, and the *bindings*, which make both feel natural in each language.
 
 A statement with no mark is settled, and can still be reopened with a reason. **Proposed** marks what has been suggested but not agreed. "Open" at the end lists what nobody has decided.
 
@@ -51,7 +51,10 @@ The core has no clock, file, network or thread. The *host* (the kit, or the app 
           events: turn started, text arrived, function finished, usage, turn ended
 ```
 
-- **Requests carry an id,** and the answer names it. A late answer to a request that was cancelled, or made before a restart, is ignored.
+- **Requests carry an id,** and the answer names it. A late answer to a request that was cancelled, or made before a restart, is ignored. The id is the number of the run and a count within it. The host gives each new core a run number that no earlier core for that log had, because the core has no source of random numbers.
+- **Opening is the same for a new log and an old one.** The core asks for the log a page at a time, until a page comes back empty. If the log holds no instructions, the core asks the app for them and saves them. If it does, the log's own are used and the app is not asked.
+- **One save at a time, for now.** A message that comes while the core waits for an answer is refused as "busy", and the app keeps it in its own queue.
+- **"Failed" after a save means that the entry is not in the log.** The core gives the same number to the next entry. A host that can't tell whether the entry was written makes a new core and opens the log again.
 - **There are no callbacks into the app.** A new question for the app is one more kind of request through the same door.
 - **The core builds each model request and reads each reply.** The host only moves the bytes. In a web page the browser does the encryption; native programs start with Mbed TLS, client only.
 - **The compiler checks the boundary.** The package declares `caps: []`, so using a host service is a compile error. `std.perf.now_ns()` and `dbg()` get past that check, so a lint of our own has to ban them.
@@ -154,11 +157,50 @@ The ready-made policy holds the prices and the budget. It refuses, with a helpfu
 - **It is the full record,** and it is only ever added to. What the model is sent is a separate *view* of it.
 - **It holds the reasons too:** policy answers, retries, failures, swaps, cache misses, and what the app added. A run can be explained from its log alone, with no second recording. The exception is a game whose app doesn't store its states, because the log holds only their numbers.
 - **Each entry is one piece of JSON with an id.** The core hands entries out in order and does not compress them. The app may do what it likes with them.
-- **It is self-contained.** It refers to no shared file for instructions or function lists: it holds them, and notes each change. The experiments did not do this yet; they took both from the configuration at every start.
+- **It is self-contained.** It refers to no shared file for instructions or function lists: it holds them, and notes each change. Changing the instructions later is not built yet.
 - **Proposed: work started by a conversation shares its log.** A live conversation can start a job, or hand a task to an agent that takes turns. Their entries go into the same log, with one numbering, and name the function call that started them. A restart then finds from one log what is still running, and which results the conversation has not been told about. The cost is that every restart reads everybody's entries, and that a fork would copy work that is still running. An agent shared between conversations keeps a log of its own.
 - **The format version is written once, at the top,** and again only if a newer Brainshard carries on an old log. The core must be able to read old logs, because it rebuilds from them. Until the rebuild that "Proving it" describes, this promise does not hold yet.
 - **The format is published,** and kept stable from version 1.0, once real apps have used it.
 - **Large content is stored by the host.** Images, sound, video and files carry a media type, and the entry holds only an id.
+
+### Kinds of entry
+
+Each line is one flat JSON object with its `kind` and its `id`. The ids count up from 1 without a gap, so a missing or doubled line is noticed. Built so far:
+
+| Kind | Holds |
+|---|---|
+| `format` | `version`. Always entry 1 |
+| `instructions` | `text`. Always entry 2 for now |
+| `message` | `text`: something the app gave the model to read |
+
+```json
+{"kind":"format","id":1,"version":1}
+{"kind":"instructions","id":2,"text":"Be brief."}
+{"kind":"message","id":3,"text":"Hello"}
+```
+
+A log that stops after entry 1 is valid: the core asks for the instructions again. A line that the core can't read, of a kind it doesn't know, or out of place is refused with its number. Nothing is skipped, because the core can't know what it would lose. A store drops a last line that was cut off by a crash, since it never said that the line was safe.
+
+These kinds are still to come. They were listed before the format was chosen. The names may change.
+
+| For | Entries |
+|---|---|
+| A plain turn | a model call about to be sent; the reply, with its private reasoning; its usage; how the turn ended and why |
+| Functions | the list of functions, and each change to it; a call the model made, with its arguments; the policy's question and its answer, which can come much later; a call about to run; its result, or "unknown" |
+| Live conversations | session about to open, ready, lost and closed; what a person said; a reply that began, was finished, was heard up to a point, or was interrupted and by what; a text or result handed to the service; a gap; a usage report; a request the service refused |
+| Jobs and single calls | the intent, with our own name for it; the service's id, and when the result must be collected by; a new link; a request to cancel; how it ended; its cost |
+| The view | a swap; a rewind to an entry; an entry marked temporary |
+| Any of them | a retry; a cache miss; a message from a service that could not be read, up to a cap |
+
+What they ask of the format:
+
+- **Entries point at other entries by id.** A result names its call, an ending names its turn, and a job's entries name its intent and the function call that started it. Jobs, functions and live replies overlap, so the order of the lines can't say what belongs together.
+- **One fact, one entry.** Began, finished, heard, ended and cost arrive at different times, and a crash can fall between any two. An entry is never changed afterwards.
+- **One numbering for everything,** also for jobs and for agents that share the log.
+- **Small fields of its own for each kind,** so each kind is an object with named fields and not a general envelope. Large content is a media type and the host's id for it.
+- **A service's own data is kept as it came,** as JSON inside the entry: private reasoning and function arguments have to go back unchanged.
+
+### The store
 
 A store does four things: append in order, say when an entry is safe, return many entries by id or by range, and read back from a point. A file of JSON lines and rows in a database both fit. The ready-made ones are **proposed** to be a JSONL file for native programs, and for web pages the page's own memory, as UTF-8 bytes, with the browser's database as the saved copy. The database is too slow to read from on every model call. See "Measurements". With no store chosen, the log is kept in memory.
 
