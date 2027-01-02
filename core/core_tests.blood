@@ -1795,6 +1795,7 @@ fn World.answer(mut w: World) needs { std.test.Asserts } {
             }
             .Run { .. } | .Timer { .. } | .AskFunction { .. } => {}
             .Clock | .AskLive { .. } | .Connect { .. } | .Reconnect { .. } | .SendLive { .. } | .StopSound { .. } | .CloseLive { .. } => { assert false }
+            .SendMedia { .. } => { assert false }
         }
     }
     w.ignores_answers_to(id)

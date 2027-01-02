@@ -226,7 +226,7 @@ fn Incoming.new(limit: Option<u64>) -> Incoming {
     Incoming { limit, line: std.bytes.Bytes.new(), data: std.bytes.Bytes.new() }
 }
 
-priv fn Incoming.refused(r: Incoming) -> bool {
+fn Incoming.refused(r: Incoming) -> bool {
     r.status != 0 && (r.status < 200 || r.status > 299)
 }
 
@@ -316,8 +316,13 @@ priv fn Incoming.read_message(mut r: Incoming, data: [u8]) -> Heard fails { std.
 /// What the service says that the call used. Anything but two counts is as good as nothing, and must not
 /// spoil the reply.
 priv fn tokens_of(message: std.json.Cursor) -> Option<Tokens> {
+    try { usage_of(message.field("response")?) } catch { _ => .None }
+}
+
+/// The same from the object that holds `usage`.
+priv fn usage_of(from: std.json.Cursor) -> Option<Tokens> {
     try {
-        let usage = message.field("response")?.field("usage")?
+        let usage = from.field("usage")?
         let input = usage.field("input_tokens")?.as_u64()?
         Option<Tokens>.Some(Tokens { input, output: usage.field("output_tokens")?.as_u64()? })
     } catch { _ => .None }
