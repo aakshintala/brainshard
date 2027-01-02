@@ -841,9 +841,9 @@ The other two explore function calls, late results and news, one without a polic
 - The store answers the save that is waiting.
 - Each function that runs returns, also after the session is over.
 - The policy says yes or no to each call, also after the session ended, until the log has what follows from the end. A second, opposite answer comes right after each.
-- Extra things happen, each at most once: a save fails; the program crashes; it crashes after a save reached the store but before the answer; a function fails; the policy waits first; the app gives news; the app says `Interrupt`; the connection is lost; the app stops the session before the service has said everything.
+- Extra things happen, each at most once: a save fails; a function fails; the policy waits first; the app gives news; the app says `Interrupt`; the connection is lost; the app stops the session before the service has said everything.
 
-Where a run has extra things, there can be a crash at every one of these steps. Each exploration is made twice, with different bounds, to stay small:
+At every one of these steps the program can also crash, and while a save waits it can crash after the save reached the store but before the answer. A crash is not counted as an extra thing, so it can follow each of them. Each exploration is made twice, with different bounds, to stay small:
 
 | | Extra things in a run | Things that happen before the store has caught up |
 | --- | --- | --- |
@@ -856,7 +856,7 @@ At most one crash and one failed save come in a run. After a crash, one save can
 
 - each call in the log has exactly one result, runs at most once, and is handed over at most once;
 - no function starts before its run is saved, or after a crash, and a call with a no never runs;
-- each result says how the call ended, as the tables in "Live sessions, as built" have it, and holds the output of its own function;
+- each result says how the call ended, as the tables in "Live sessions, as built" have it, and holds the output of its own function, or the policy's reason for a no;
 - a saved result is handed over as soon as its save is answered, and news goes out at once, also while a save is waiting;
 - a reply is asked for after a result or news, unless one is under way or the app said `Interrupt`;
 - stopping closes the connection at once, and a save under way goes on;
@@ -866,14 +866,14 @@ At most one crash and one failed save come in a run. After a crash, one save can
 
 They leave this out:
 
-- More than these bounds: for example news, a lost connection and a crash in one run; with a policy, two extra things in one run, such as news and then a crash, or an extra thing while two others wait for the store.
+- More than these bounds: for example news, `Interrupt` and a lost connection in one run; with a policy, two extra things in one run, such as news and then a function that fails, or an extra thing while something else waits for the store.
 - Crashes before the first reply, which the harness makes from the start of every case's log.
 - Sound and playback, damaged messages, and usage that is missing. The first three explorations have these, without functions.
 - A call that fails its check, more than two calls, calls in more than one reply, a second piece of news, and `AskReply`. Cases cover the check, and calls in several replies.
 - A policy that waits twice, and its limits.
 - A second crash or a second failed save in one run.
 
-They too follow each state once. Here the state is the log, the pending save, the open connection, the running functions, the open questions, which extra things happened, how many results were handed over, whether a reply is owed or asked for, and what happened since the core last had nothing to save. After the connection is closed, only the number of extra things counts, with whether a save failed and why the session ended. If the core kept something else, these explorations could miss it.
+They too follow each state once. Here the state is the log, the pending save, the open connection, the running functions, the open questions, which extra things happened, how many results were handed over, whether a reply is owed or asked for, and what happened since the core last had nothing to save. After the connection is closed, only the number of extra things counts, with whether a save failed and why the session ended. After a crash only the log and the pending save count, with whether a save failed and which functions returned before it, because a new core knows nothing else. A crash at the same log, after the same extra things and returns, is made once. If the core kept something else, these explorations could miss it.
 
 ### CI
 

@@ -2112,6 +2112,7 @@ fn check_call_ends(w: LiveWorld, trace: Vec<u64>, kept: Option<u64>, label: str)
         let line = w.store[results[0] - 1]
         std.test.assert_eq("$label: how $call ended", quoted_after(line, "\"how\":\""), how)
         std.test.assert_eq("$label: the result of $call is its own", line.contains("from $call"), how == "done")
+        if refused { std.test.assert_eq("$label: the reason for the no to $call", quoted_after(line, "\"output\":\""), "The function did not run: No.") }
     }
 }
 
@@ -2149,7 +2150,7 @@ fn calls_script() -> Vec<LiveStep> { [calls([see("a"), peek("b")]), began("s"), 
 /// Does one of the actions that `explore_live_calls` lists, and checks what the host sees of it. `trace` ends with it.
 fn CallRun.act(mut run: CallRun, trace: Vec<u64>, action: u64) needs { std.test.Asserts } {
     let label = "live calls schedule ${std.json.encode(trace)}"
-    let usual: Vec<u64> = [0, 4, 5, 7, 9, 10, 12, 13]
+    let usual: Vec<u64> = [0, 2, 3, 4, 5, 7, 9, 10, 12, 13]
     if !usual.contains(action) && !(action == 17 && run.heard == 3) { run.extras.push(action) }
     if action != 0 { run.since.push(action) }
     let did = run.w.does.len()
@@ -2233,8 +2234,8 @@ fn CallRun.act(mut run: CallRun, trace: Vec<u64>, action: u64) needs { std.test.
 /// 5 and 6 are the function of "a" that returns or fails, and 7 and 8 that of "b".
 /// 9, 10 and 11 are the policy's yes, no and wait for "a", and 12, 13 and 14 those for "b".
 /// 15 is news, 16 is "stop now", 17 stops the session, and 18 loses the connection.
-/// 1, 2, 3, 6, 8, 11, 14, 15, 16, 18, and 17 before the service has said all, are extras: each comes once, and
-/// a run has at most `most`, and one failed save more after a crash. At most `slack` happenings wait for the store.
+/// 1, 6, 8, 11, 14, 15, 16, 18, and 17 before the service has said all, are extras: each comes once, and
+/// a run has at most `most`, and one failed save more after a crash. One crash can come at every step beside these. At most `slack` happenings wait for the store.
 /// "Model checking" in `docs/design.md` says what this leaves out.
 fn explore_live_calls(start: Vec<u64>, policy: bool, most: u64, slack: u64, mut seen: Set<str>) -> u64 needs { std.test.Asserts } {
     let run = CallRun { w: LiveWorld.new(1, policy, 1000, [FORMAT, TOOLS], []) }
@@ -2255,14 +2256,17 @@ fn explore_live_calls(start: Vec<u64>, policy: bool, most: u64, slack: u64, mut 
         // reply is owed or a request open, what was handed over, and why the session ended.
         let (after_it, unanswered) = asks_for_reply(run.w.does)
         let handed = [one.len() for one in run.w.does if one.starts_with("result of ")].len()
-        let past = if !run.w.linked {
+        // After a crash only the log counts, and what the checks at the end ask of the schedule.
+        let past = if run.kept.is_some() {
+            "${run.failed} ${trace.contains(5)} ${trace.contains(7)}"
+        } else if !run.w.linked {
             "${extras.len()} ${run.failed} ${trace.contains(17)} ${extras.contains(18)}"
         } else if extras.contains(16) {
             "$extras ${run.w.does}"
         } else {
             "$extras $after_it"
         }
-        past = "$past ${run.heard} $unanswered $handed"
+        if run.kept.is_none() { past = "$past ${run.heard} $unanswered $handed" }
         if !seen.insert("${run.since} $past ${run.kept} ${run.w.asked} ${run.w.linked} $open ${run.w.questions}\n${std.text.join(run.w.store, "\n")}") { return count }
         let choices: Vec<u64> = []
         if run.w.asked.is_some() { choices.push(0) }
@@ -2300,13 +2304,19 @@ fn explore_live_calls(start: Vec<u64>, policy: bool, most: u64, slack: u64, mut 
             run.w.finish(label)
             return count + 1
         }
+        // A crash can come at every step, whatever else happened before it. A new core knows only the log, so it
+        // comes once for each log and each set of extras before it.
+        if run.kept.is_none() {
+            let told = "$extras ${run.failed} ${trace.contains(5)} ${trace.contains(7)}"
+            let log = std.text.join(run.w.store, "\n")
+            if seen.insert("crash $told\n$log") { choices.push(2) }
+            if run.w.asked is .Some(.Ask { request: .Save { line, .. }, .. }) && seen.insert("crash $told\n$log\n$line") { choices.push(3) }
+        }
         if !spare && run.kept.is_some() && !run.failed && run.w.asked is .Some(.Ask { request: .Save { .. }, .. }) { choices.push(1) }
         if spare {
             if run.w.asked is .Some(.Ask { request: .Save { .. }, .. }) {
                 if !run.failed { choices.push(1) }
-                if run.kept.is_none() { choices.push(3) }
             }
-            if run.kept.is_none() { choices.push(2) }
             if run.w.linked && !behind {
                 choices.append_move([15, 16, 18])
                 if run.heard < 3 { choices.push(17) }
@@ -2328,7 +2338,7 @@ fn explore_live_calls(start: Vec<u64>, policy: bool, most: u64, slack: u64, mut 
 
 @timeout(ms: 90000)
 test "all small orders of function calls, late results and news in a live session, without a policy" {
-    for (most, slack, least) in [(2u64, 1u64, 6500u64), (1, 2, 3000)] {
+    for (most, slack, least) in [(2u64, 1u64, 13000u64), (1, 2, 14000)] {
         let count = explore_live_calls([], false, most, slack, mut Set<str>.new())
         std.test.assert_eq("enough complete schedules explored with $most extras and $slack waiting", count >= least, true)
     }
@@ -2336,8 +2346,13 @@ test "all small orders of function calls, late results and news in a live sessio
 
 @timeout(ms: 90000)
 test "all small orders of function calls, late results and news in a live session, with a policy" {
-    for (most, slack, least) in [(1u64, 1u64, 10000u64), (0, 2, 1700)] {
-        let count = explore_live_calls([], true, most, slack, mut Set<str>.new())
+    for (most, slack, least) in [(1u64, 1u64, 49000u64), (0, 2, 21000)] {
+        let seen = Set<str>.new()
+        let count = explore_live_calls([], true, most, slack, mut seen)
+        let before: Vec<Vec<u64>> = if most == 0 { [[]] } else { [[1], [6], [8], [11], [14], [15], [16], [17], [18]] }
+        for extras in before {
+            std.test.assert_eq("a crash comes after $extras with $slack waiting", [state.len() for state in seen.items_view() if state.starts_with("crash $extras ")].is_empty(), false)
+        }
         std.test.assert_eq("enough complete schedules explored with $most extras and $slack waiting", count >= least, true)
     }
 }
