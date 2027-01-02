@@ -1,5 +1,5 @@
-/// What crosses the C boundary as JSON: the part of the core's door that a text conversation uses.
-/// "The C interface, as built" in `docs/design.md` describes it for a caller.
+/// What crosses the C boundary as JSON. The core's events have a JSON form of their own. Its inputs and requests have
+/// none, and are written here. "The C interface, as built" in `docs/design.md` describes all of it for a caller.
 namespace native
 
 /// The core's `RequestId`. An answer repeats the one that came with the request.
@@ -7,125 +7,140 @@ namespace native
 @std.Json(deny_unknown_fields)
 priv struct Id { run: u64, n: u64 }
 
-/// One input. The bytes of a reply are not here: they can be cut inside a character, so they have a
-/// function of their own.
+/// One input, of a conversation or of a single call. The bytes of a reply are not here: they can be cut inside a
+/// character, so they have a function of their own.
 @derive(std.Json)
 @std.Json(tag: "kind", rename_all: "snake_case", deny_unknown_fields)
 priv enum In {
     Open,
-    Start { instructions: str, functions: Vec<brainshard.Function> = [] },
-    Message { text: str },
     Lines { id: Id, lines: Vec<str> },
     Saved { id: Id },
+    TimeUp { id: Id },
+    TimeIs { id: Id, seconds: u64 },
     Status { id: Id, status: u64 },
     End { id: Id },
-    Result { id: Id, output: str },
     Failed { id: Id, why: str },
+    // Only a conversation takes these.
+    Start { instructions: str, functions: Vec<brainshard.Function> = [] },
+    Message { text: str },
+    Result { id: Id, output: str },
+    OpenLive { model: str, voice: str, history: Option<brainshard.History> = .None },
+    Live { id: Id, message: str },
+    LiveClosed { id: Id, code: u64, reason: str },
+    LiveHandle { id: Id, handle: str },
+    AskReply,
+    News { text: str },
+    Played { id: Id, reply: str, ms: u64 },
+    SoundStopped { id: Id, ms: u64 },
+    Interrupt,
+    StopLive,
+    // Only a single call takes these.
+    Make { call: brainshard.SingleCall },
+    Stored { id: Id, media: brainshard.Media },
+    NotStored { id: Id, why: str },
+    Cancel,
+    Check,
+    Told { message: str },
+    CostKnown { figures: brainshard.Figures },
 }
 
-/// One request or event. Only requests have an `id`.
+/// One request.
 @derive(std.Json)
 @std.Json(tag: "kind", rename_all: "snake_case")
-priv enum Out {
+priv enum Asked {
     Read { id: Id, from: u64 },
     Save { id: Id, entry: u64, line: str },
     Fetch { id: Id, entries: Vec<u64> },
+    /// Any of the core's three questions to a policy. No answer but `failed` can be given yet, which is a no.
+    AskPolicy { id: Id, question: u64 },
+    Timer { id: Id, seconds: u64 },
+    Clock { id: Id },
     Send { id: Id, path: str, body: str },
+    SendMedia { id: Id, path: str, body: brainshard.MediaBody, keep: brainshard.Keep },
+    Get { id: Id, path: str, keep: brainshard.Keep },
     Run { id: Id, name: str, arguments: str },
-    NeedsInstructions,
-    Opened { items: Vec<Item>, functions: Vec<brainshard.Function> },
-    MessageSaved { entry: u64 },
-    MessageFailed { why: str },
-    Text { text: str },
-    TurnEnded { turn: u64, how: brainshard.Ending, why: str },
-    StartFailed { why: str },
-    FunctionRefused { name: str, why: str },
-    OpenFailed { why: str },
-    LogRefused { entry: u64, why: str },
-    Refused { why: Refusal },
+    Connect { id: Id, model: str, first: str },
+    Reconnect { id: Id, model: str, handle: str, first: str },
+    SendLive { id: Id, on: Id, message: str },
+    StopSound { id: Id, on: Id, reply: str },
+    CloseLive { id: Id, on: Id },
 }
-
-@derive(Copy, std.Json)
-priv struct Item { entry: u64, kind: ItemKind, bytes: u64 }
-
-@derive(Copy, std.Json)
-@std.Json(rename_all: "snake_case")
-priv enum ItemKind { Instructions, Message, Reply, FunctionResult }
-
-@derive(Copy, std.Json)
-@std.Json(rename_all: "snake_case")
-priv enum Refusal { Busy, NotOpen, AlreadyOpen, NeedsInstructions }
 
 priv fn core_id(id: Id) -> brainshard.RequestId { brainshard.RequestId { run: id.run, n: id.n } }
 
-priv fn core_input(move input: In) -> brainshard.Input {
-    match move input {
+priv fn wire_id(id: brainshard.RequestId) -> Id { Id { run: id.run, n: id.n } }
+
+/// None for an input that only a single call takes.
+priv fn core_input(move input: In) -> Option<brainshard.Input> {
+    .Some(match move input {
         .Open => .Open,
-        .Start { instructions, functions } => .Start { instructions, functions },
-        .Message { text } => .Message { text },
         .Lines { id, lines } => .Lines { id: core_id(id), lines },
         .Saved { id } => .Saved { id: core_id(id) },
+        .TimeUp { id } => .TimeUp { id: core_id(id) },
+        .TimeIs { id, seconds } => .TimeIs { id: core_id(id), seconds },
         .Status { id, status } => .Status { id: core_id(id), status },
         .End { id } => .End { id: core_id(id) },
-        .Result { id, output } => .Result { id: core_id(id), output },
         .Failed { id, why } => .Failed { id: core_id(id), why },
-    }
+        .Start { instructions, functions } => .Start { instructions, functions },
+        .Message { text } => .Message { text },
+        .Result { id, output } => .Result { id: core_id(id), output },
+        .OpenLive { model, voice, history } => .OpenLive { model, voice, history },
+        .Live { id, message } => .Live { id: core_id(id), message: std.bytes.of_str(message) },
+        .LiveClosed { id, code, reason } => .LiveClosed { id: core_id(id), code, reason },
+        .LiveHandle { id, handle } => .LiveHandle { id: core_id(id), handle },
+        .AskReply => .AskReply,
+        .News { text } => .News { text },
+        .Played { id, reply, ms } => .Played { id: core_id(id), reply, ms },
+        .SoundStopped { id, ms } => .SoundStopped { id: core_id(id), ms },
+        .Interrupt => .Interrupt,
+        .StopLive => .StopLive,
+        .Make { .. } | .Stored { .. } | .NotStored { .. } | .Cancel | .Check | .Told { .. } | .CostKnown { .. } => return .None,
+    })
 }
 
-/// None for what no input here leads to: a policy can't be given, and there is no live session or single call.
-priv fn wire_output(move output: brainshard.Output) -> Option<Out> {
-    match move output {
-        .Ask { id, request } => wire_request(Id { run: id.run, n: id.n }, move request),
-        .Tell { event } => wire_event(move event),
-    }
+/// None for an input that only a conversation takes.
+priv fn single_input(move input: In) -> Option<brainshard.SingleInput> {
+    .Some(match move input {
+        .Open => .Open,
+        .Lines { id, lines } => .Lines { id: core_id(id), lines },
+        .Saved { id } => .Saved { id: core_id(id) },
+        .TimeUp { id } => .TimeUp { id: core_id(id) },
+        .TimeIs { id, seconds } => .TimeIs { id: core_id(id), seconds },
+        .Status { id, status } => .Status { id: core_id(id), status },
+        .End { id } => .End { id: core_id(id) },
+        .Failed { id, why } => .Failed { id: core_id(id), why },
+        .Make { call } => .Make { call },
+        .Stored { id, media } => .Stored { id: core_id(id), media },
+        .NotStored { id, why } => .NotStored { id: core_id(id), why },
+        .Cancel => .Cancel,
+        .Check => .Check,
+        .Told { message } => .Told { message },
+        .CostKnown { figures } => .CostKnown { figures },
+        .Start { .. } | .Message { .. } | .Result { .. } | .OpenLive { .. } | .Live { .. } | .LiveClosed { .. }
+        | .LiveHandle { .. } | .AskReply | .News { .. } | .Played { .. } | .SoundStopped { .. } | .Interrupt | .StopLive => return .None,
+    })
 }
 
-priv fn wire_request(id: Id, move request: brainshard.Request) -> Option<Out> {
-    match move request {
-        .Read { from } => .Some(.Read { id, from }),
-        .Save { entry, line } => .Some(.Save { id, entry, line }),
-        .Fetch { entries } => .Some(.Fetch { id, entries }),
-        .Send { path, body } => .Some(.Send { id, path, body }),
-        .Run { name, arguments } => .Some(.Run { id, name, arguments }),
-        .AskPolicy { .. } | .AskFunction { .. } | .AskLive { .. } | .Timer { .. } | .Clock | .SendMedia { .. } | .Get { .. }
-        | .Connect { .. } | .Reconnect { .. } | .SendLive { .. } | .StopSound { .. } | .CloseLive { .. } => .None,
+priv fn request_json(id: brainshard.RequestId, move request: brainshard.Request) -> str {
+    let id = wire_id(id)
+    let asked: Asked = match move request {
+        .Read { from } => .Read { id, from },
+        .Save { entry, line } => .Save { id, entry, line },
+        .Fetch { entries } => .Fetch { id, entries },
+        .AskPolicy { question, .. } => .AskPolicy { id, question },
+        .AskFunction { question, .. } => .AskPolicy { id, question },
+        .AskLive { question, .. } => .AskPolicy { id, question },
+        .Timer { seconds } => .Timer { id, seconds },
+        .Clock => .Clock { id },
+        .Send { path, body } => .Send { id, path, body },
+        .SendMedia { path, body, keep } => .SendMedia { id, path, body, keep },
+        .Get { path, keep } => .Get { id, path, keep },
+        .Run { name, arguments } => .Run { id, name, arguments },
+        .Connect { model, first } => .Connect { id, model, first },
+        .Reconnect { model, handle, first } => .Reconnect { id, model, handle, first },
+        .SendLive { on, message } => .SendLive { id, on: wire_id(on), message },
+        .StopSound { on, reply } => .StopSound { id, on: wire_id(on), reply },
+        .CloseLive { on } => .CloseLive { id, on: wire_id(on) },
     }
-}
-
-priv fn wire_event(move event: brainshard.Event) -> Option<Out> {
-    match move event {
-        .NeedsInstructions => .Some(.NeedsInstructions),
-        .Opened { items, functions } => {
-            let list: Vec<Item> = []
-            for item in items {
-                let kind: ItemKind = match item.kind {
-                    .Instructions => .Instructions,
-                    .Message => .Message,
-                    .Reply => .Reply,
-                    .FunctionResult => .FunctionResult,
-                }
-                list.push(Item { entry: item.entry, kind, bytes: item.bytes })
-            }
-            .Some(.Opened { items: list, functions })
-        }
-        .MessageSaved { entry } => .Some(.MessageSaved { entry }),
-        .MessageFailed { why } => .Some(.MessageFailed { why }),
-        .Text { text } => .Some(.Text { text }),
-        .TurnEnded { turn, how, why } => .Some(.TurnEnded { turn, how, why }),
-        .StartFailed { why } => .Some(.StartFailed { why }),
-        .FunctionRefused { name, why } => .Some(.FunctionRefused { name, why }),
-        .OpenFailed { why } => .Some(.OpenFailed { why }),
-        .LogRefused { entry, why } => .Some(.LogRefused { entry, why }),
-        .Refused { why } => {
-            let why: Refusal = match why {
-                .Busy => .Busy,
-                .NotOpen => .NotOpen,
-                .AlreadyOpen => .AlreadyOpen,
-                .NeedsInstructions => .NeedsInstructions,
-                .NoLive => return .None,
-            }
-            .Some(.Refused { why })
-        }
-        _ => .None,
-    }
+    std.json.encode(asked)
 }

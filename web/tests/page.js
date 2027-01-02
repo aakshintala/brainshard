@@ -38,7 +38,7 @@ function cases(text) {
 async function call(library, conversations, { verb, letter, rest }) {
     let status;
     if (verb === "new") {
-        const [, run, model] = rest.match(/^(\d+) (.*)$/);
+        const [, run, model] = rest.match(/^(\d+) ?(.*)$/);
         conversations[letter] = await library.Conversation.open(Number(run), unescape(model));
         return conversations[letter] ? "ok" : "no conversation";
     }
@@ -128,6 +128,7 @@ async function functions() {
                     { name: "nothing", run() {} }],
     });
     await agent.ask("Go");
+    same(await real.Agent.open({ model: "", instructions: "", service() {} }).catch(String), "TypeError: the agent needs a model", "no model");
     same(JSON.parse(log[1]).functions.slice(0, 2), [
         { name: "find", description: "Finds.", schema, safe_to_repeat: true },
         { name: "fail", description: "", schema: { type: "object" }, safe_to_repeat: false }], "declared");

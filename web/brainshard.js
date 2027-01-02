@@ -46,8 +46,8 @@ export class Conversation {
     /** Why the library had a fault, if it had one. */
     fault = "";
 
-    /** null if there can't be one with this model. `run` is a whole number up to 2^53 that no other conversation over
-     *  the same log has had. */
+    /** null if there can't be one with this model. With an empty model it is a single call. `run` is a whole number up
+     *  to 2^53 that no other conversation over the same log has had. */
     static async open(run, model, reasons = false) {
         const conversation = new Conversation();
         conversation.#exports = (await WebAssembly.instantiate(await library())).exports;
@@ -62,7 +62,7 @@ export class Conversation {
         return this.#take(() => this.#give(input, (at, length) => this.#exports.brainshard_step(this.#handle, at, length)));
     }
 
-    /** Gives the next bytes of the reply to the `send` request with this id. */
+    /** Gives the next bytes of the reply to the `send`, `send_media` or `get` request with this id. */
     bytes({ run, n }, bytes) {
         return this.#take(() => this.#give(bytes, (at, length) =>
             this.#exports.brainshard_bytes(this.#handle, BigInt(run), BigInt(n), at, length)));
@@ -151,6 +151,7 @@ export class Agent {
     static async open({ model, instructions, functions = [], service, log = [], reasons = false, onText = () => {},
                         onFunctionError = (name, error) => console.error(`the function ${name} threw an error`, error) }) {
         if (typeof service !== "function") throw new TypeError("service has to be a function");
+        if (!whole(model, "model")) throw new TypeError("the agent needs a model"); // Without one it is a single call.
         const agent = new Agent();
         agent.#functions = new Map(functions.map(one => [one.name, one]));
         if (agent.#functions.size !== functions.length) throw new TypeError("two functions have the same name");
@@ -161,7 +162,7 @@ export class Agent {
         agent.#onFunctionError = onFunctionError;
         // A random number is one that no earlier conversation over this log had. JSON numbers are exact up to 53 bits.
         const run = crypto.getRandomValues(new BigUint64Array(1))[0] >> 11n;
-        agent.#conversation = await Conversation.open(run, whole(model, "model"), reasons);
+        agent.#conversation = await Conversation.open(run, model, reasons);
         if (!agent.#conversation) throw new BrainshardError("the library can't make a conversation");
         await agent.#go({ kind: "open" });
         if (agent.#problem) {
