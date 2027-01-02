@@ -1143,13 +1143,7 @@ fn Core.save_call_step(mut c: Core) -> Option<Vec<Output>> {
             return .Some(c.save(move entry, .Run { at }))
         }
     }
-    for at in 0..c.calls.len() {
-        if !c.calls[at].pending() { continue }
-        if c.calls[at].ask is .Open { question, said: .Some(Verdict { how, why }), .. } {
-            let entry: Entry = .FunctionAnswer { id: c.entries + 1, question, how, why: why.clone() }
-            return .Some(c.save(move entry, .Ruled { at }))
-        }
-    }
+    if move c.save_answer(false) is .Some(outputs) { return .Some(outputs) }
     for at in 0..c.calls.len() {
         if c.calls[at].pending() && c.calls[at].ask is .Unasked {
             let entry: Entry = .FunctionQuestion { id: c.entries + 1, reply: c.calls[at].reply, call_id: c.calls[at].call_id.clone() }
@@ -1162,6 +1156,20 @@ fn Core.save_call_step(mut c: Core) -> Option<Vec<Output>> {
             then = .LiveResult { call_id: call_id.clone(), output: output.clone() }
         }
         return .Some(c.save(entry, move then))
+    }
+    .None
+}
+
+/// Saves an answer about a function call that came while something else was being saved, if there is one.
+/// `only_no` passes over each yes.
+fn Core.save_answer(mut c: Core, only_no: bool) -> Option<Vec<Output>> {
+    for at in 0..c.calls.len() {
+        if !c.calls[at].pending() { continue }
+        if c.calls[at].ask is .Open { question, said: .Some(Verdict { how, why }), .. } {
+            if only_no && how != .No { continue }
+            let entry: Entry = .FunctionAnswer { id: c.entries + 1, question, how, why: why.clone() }
+            return .Some(c.save(move entry, .Ruled { at }))
+        }
     }
     .None
 }

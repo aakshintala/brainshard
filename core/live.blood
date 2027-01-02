@@ -184,6 +184,8 @@ fn Core.live_on(mut c: Core) -> Vec<Output> {
     if c.live.end.is_some() {
         c.check_calls()
         c.obey_all()
+        // A no that came during a save still counts, and its reason belongs in the log.
+        if move c.save_answer(true) is .Some(outputs) { return outputs }
         c.end_pending(SESSION_OVER)
     }
     if move c.save_call_step() is .Some(outputs) { return outputs }
