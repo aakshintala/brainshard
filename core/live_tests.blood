@@ -262,20 +262,21 @@ fn live_cases() -> Vec<LiveCase> {
             ]),
         },
         LiveCase {
-            name: "a reply without a usage report is unknown, never zero, and usage in time is not tokens",
+            name: "what a person said is logged, a reply without a usage report is unknown, never zero, and usage in time is not tokens",
             steps: [OPEN_SESSION, READY, BEGUN, .Hears { message: r#"{"type":"response.done","response":{"id":"r","status":"completed"}}"# }, SPOKEN, STOP],
             does: ["connect", "close"],
             events: [
                 .LiveReady { live: 3 }, .LiveReplyBegan { live: 3, reply: "r" },
                 .LiveReplyFinished { live: 3, reply: "r", how: .Whole, why: "", ms: 0, text: "" }, .LiveReplyHeard { live: 3, reply: "r", ms: 0 },
-                .LiveUsage { live: 3, usage: .None },
+                .LiveUsage { live: 3, usage: .None }, .LivePersonSaid { live: 3, text: "Hi" },
                 .LiveUsage { live: 3, usage: .Some(LiveUsage { amount: .Time { ms: 1500 }, given: r#"{"type":"duration","seconds":1.5}"# }) },
                 closed_event(3, .Stopped, "", "", .None, false)],
             log: [
                 OPENING, READY_LINE, BEGAN_LINE, r#"{"kind":"live_finished","id":6,"reply":5,"how":"whole","ms":0,"text":""}"#,
                 r#"{"kind":"live_heard","id":7,"reply":5,"ms":0}"#, r#"{"kind":"live_usage","id":8,"live":3,"tokens":null,"given":null}"#,
-                r#"{"kind":"live_usage","id":9,"live":3,"tokens":null,"ms":1500,"given":{"type":"duration","seconds":1.5}}"#,
-                r#"{"kind":"live_closed","id":10,"live":3,"how":"stopped","tokens":null,"exact":false}"#,
+                r#"{"kind":"live_said","id":9,"live":3,"text":"Hi"}"#,
+                r#"{"kind":"live_usage","id":10,"live":3,"tokens":null,"ms":1500,"given":{"type":"duration","seconds":1.5}}"#,
+                r#"{"kind":"live_closed","id":11,"live":3,"how":"stopped","tokens":null,"exact":false}"#,
             ],
         },
         LiveCase {
@@ -502,19 +503,48 @@ fn live_cases() -> Vec<LiveCase> {
             name: "the app interrupts before the reply is finished, and the reply it still waited for is not asked for",
             steps: [
                 OPEN_SESSION, INTERRUPT, READY, BEGUN, sound("r", "i", 2000), words("r", "i", "One two"), ASK, INTERRUPT, INTERRUPT,
-                .Stops { ms: 1000 }, NOTHING_TO_CANCEL, reply_done("r", "cancelled", "client_cancelled"), STOP,
+                .Stops { ms: 1000 }, NOTHING_TO_CANCEL, sound("r", "i", 500), sound("r", "j", 1000), reply_done("r", "cancelled", "client_cancelled"), STOP,
             ],
-            does: ["connect", "stop r", "cancel r", "cancel r", "shorten i to 1000", "close"],
+            does: ["connect", "stop r", "cancel r", "cancel r", "shorten i to 1000", "shorten i to 1000", "shorten j to 0", "close"],
             events: [
                 .Refused { why: .NoLive }, .LiveReady { live: 3 }, .LiveReplyBegan { live: 3, reply: "r" },
                 .LiveReplyInterrupted { live: 3, reply: "r", by: .App, ms: 1000, exact: true, approximate_text: .Some("One") },
-                .LiveReplyFinished { live: 3, reply: "r", how: .App, why: "", ms: 2000, text: "One two" }, used_event(3),
+                .LiveReplyFinished { live: 3, reply: "r", how: .App, why: "", ms: 3500, text: "One two" }, used_event(3),
                 closed_event(3, .Stopped, "", "", FIFTY, true),
             ],
             log: [
                 OPENING, READY_LINE, BEGAN_LINE, r#"{"kind":"live_interrupted","id":6,"reply":5,"by":"app","ms":1000,"exact":true,"approximate_text":"One"}"#,
-                r#"{"kind":"live_finished","id":7,"reply":5,"how":"app","ms":2000,"text":"One two"}"#, USED_LINE.replace("\"id\":5", "\"id\":8"),
+                r#"{"kind":"live_finished","id":7,"reply":5,"how":"app","ms":3500,"text":"One two"}"#, USED_LINE.replace("\"id\":5", "\"id\":8"),
                 r#"{"kind":"live_closed","id":9,"live":3,"how":"stopped","tokens":{"input":30,"output":20},"exact":true}"#,
+            ],
+        },
+        LiveCase {
+            name: "the app interrupts before the service begins what it asked for, and sound that was on its way is cut too",
+            // The sound of "s" was heard to where it was, and then grows. The last request is refused because of a reply
+            // that the core never heard begin, and is not made again.
+            steps: [
+                OPEN_SESSION, READY, ASK, INTERRUPT, BEGUN, .Stops { ms: 0 }, sound("r", "i", 1000), reply_done("r", "cancelled", "client_cancelled"),
+                ASK, began("s"), sound("s", "k", 1000), ASK, INTERRUPT, .Stops { ms: 1000 }, sound("s", "k", 500), reply_done("s", "cancelled", "client_cancelled"),
+                ASK, INTERRUPT, NAMED_BUSY, reply_done("x", "completed", ""), STOP,
+            ],
+            does: ["connect", "reply", "stop r", "cancel r", "shorten i to 0", "reply", "stop s", "cancel s", "shorten k to 1000", "reply", "close"],
+            events: [
+                .LiveReady { live: 3 }, .LiveReplyBegan { live: 3, reply: "r" },
+                .LiveReplyInterrupted { live: 3, reply: "r", by: .App, ms: 0, exact: true, approximate_text: .Some("") },
+                .LiveReplyFinished { live: 3, reply: "r", how: .App, why: "", ms: 1000, text: "" }, used_event(3),
+                .LiveReplyBegan { live: 3, reply: "s" },
+                .LiveReplyInterrupted { live: 3, reply: "s", by: .App, ms: 1000, exact: true, approximate_text: .Some("") },
+                .LiveReplyFinished { live: 3, reply: "s", how: .App, why: "", ms: 1500, text: "" }, used_event(3), used_event(3),
+                closed_event(3, .Stopped, "", "", .Some(Tokens { input: 90, output: 60 }), true),
+            ],
+            log: [
+                OPENING, READY_LINE, BEGAN_LINE, r#"{"kind":"live_interrupted","id":6,"reply":5,"by":"app","ms":0,"exact":true,"approximate_text":""}"#,
+                r#"{"kind":"live_finished","id":7,"reply":5,"how":"app","ms":1000,"text":""}"#, USED_LINE.replace("\"id\":5", "\"id\":8"),
+                r#"{"kind":"live_reply","id":9,"live":3,"name":"s"}"#,
+                r#"{"kind":"live_interrupted","id":10,"reply":9,"by":"app","ms":1000,"exact":true,"approximate_text":""}"#,
+                r#"{"kind":"live_finished","id":11,"reply":9,"how":"app","ms":1500,"text":""}"#, USED_LINE.replace("\"id\":5", "\"id\":12"),
+                USED_LINE.replace("\"id\":5", "\"id\":13"),
+                r#"{"kind":"live_closed","id":14,"live":3,"how":"stopped","tokens":{"input":90,"output":60},"exact":true}"#,
             ],
         },
         LiveCase {
@@ -938,6 +968,7 @@ fn misplaced() -> Vec<Vec<str>> {
         [OPENING, OPENING.replace("\"id\":3", "\"id\":4")],
         [OPENING, READY_LINE, READY_LINE.replace("\"id\":4", "\"id\":5")],
         [OPENING, READY_LINE.replace("\"live\":3", "\"live\":2")],
+        [OPENING, r#"{"kind":"live_said","id":4,"live":2,"text":"Hi"}"#],
         [OPENING, r#"{"kind":"live_closed","id":4,"live":3,"how":"refused","tokens":null,"exact":false}"#],
         [OPENING, READY_LINE, BEGAN_LINE, CLOSED_TOO_SOON],
         [OPENING, READY_LINE, BEGAN_LINE, r#"{"kind":"live_heard","id":6,"reply":5,"ms":0}"#],

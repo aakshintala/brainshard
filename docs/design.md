@@ -1,6 +1,6 @@
 # Design of the core
 
-This is how the core of Brainshard is meant to work. So far the core can begin a conversation, take turns with a model over OpenAI's Responses API, have the host run the functions the model calls, and rebuild from its log. An app can have a policy, which is asked before each model call and each function call. It can open and close a live session with OpenAI's Realtime API under that policy, and log what the model said there and how much of it was heard. It does not yet log what a person said, and no functions run in it. No host sends its requests to a real service. What surrounds it is in [around-the-core.md](around-the-core.md): the *kit*, which is the ready-made parts, and the *bindings*, which make both feel natural in each language.
+This is how the core of Brainshard is meant to work. So far the core can begin a conversation, take turns with a model over OpenAI's Responses API, have the host run the functions the model calls, and rebuild from its log. An app can have a policy, which is asked before each model call and each function call. It can open and close a live session with OpenAI's Realtime API under that policy, and log what a person and the model said there and how much of the model's sound was heard. No functions run in it yet. No host sends its requests to a real service. What surrounds it is in [around-the-core.md](around-the-core.md): the *kit*, which is the ready-made parts, and the *bindings*, which make both feel natural in each language.
 
 A statement with no mark is settled, and can still be reopened with a reason. **Proposed** marks what has been suggested but not agreed. "Open" at the end lists what nobody has decided.
 
@@ -196,7 +196,7 @@ A reply with no function call ends the turn. **Proposed:** before it ends, the c
 
 ### Live sessions, as built
 
-`core/live.blood` opens one live session at a time, watches it and closes it. It logs what the model said and how much of it was heard. It does not log what a person said, runs no functions and carries nothing into a new session. It has been tried only against a made-up world.
+`core/live.blood` opens one live session at a time, watches it and closes it. It logs what a person said, what the model said and how much of that was heard. It runs no functions and carries nothing into a new session. It has been tried only against a made-up world.
 
 1. The app gives `OpenLive` with a model and a voice, when no turn and no other session is open.
 2. With a policy, the core saves a `live_question`, asks the app with `AskLive`, and saves the answer, which comes with `Decided`.
@@ -205,7 +205,7 @@ A reply with no function call ends the turn. **Proposed:** before it ends, the c
 5. Each reply is followed from its beginning until it was heard or interrupted, as "What was heard" says. Each usage report is saved as `live_usage` and told.
 6. The session ends. The core asks the host to close the connection with `CloseLive`, saves `live_closed` and tells the app.
 
-**A session costs three saves:** opening, ready and closed. Each reply adds three: it began, it was finished, and it was heard or interrupted. A long one adds at most one more for every 5 seconds heard. Each usage report and each refused request for a reply adds one. So a reply of 12 seconds that is heard to its end costs six. None of these saves holds up the sound. A policy adds two, once for the whole session. A no costs two in all, and sends nothing.
+**A session costs three saves:** opening, ready and closed. Each reply adds three: it began, it was finished, and it was heard or interrupted. A long one adds at most one more for every 5 seconds heard. Each usage report, each refused request for a reply and each thing a person said adds one. So a reply of 12 seconds that is heard to its end costs six. None of these saves holds up the sound. A policy adds two, once for the whole session. A no costs two in all, and sends nothing.
 
 - **Wait** leaves the question open, also over a restart. Opening the log asks it again under the same number, even if the app no longer has a policy. No message and no other session can begin meanwhile, but the app can stop it.
 - **A policy that fails to answer has said no.**
@@ -226,14 +226,16 @@ The app can also be told `refused`, when the policy said no. The log then has th
 
 **Requests for a reply.** `AskReply` asks the service for a reply. Until `LiveReady` was saved and told, it is refused and nothing is sent. If a reply is under way, or the service refuses our request because one is, the core asks again when that one ends. Each request has a name of ours, which the service's error gives back. A refusal as busy without a name counts as ours only while a request of ours has no answer. An error that names our request and has any other reason is logged as `live_refused` and dropped, and the session goes on. An error that there was nothing to cancel means nothing. Any other error closes the session, and the app gets the service's code and words. So does a reply that failed, or that does not say how it ended, after its usage is logged. OpenAI says that most errors leave a session open, so this is stricter than the service needs.
 
+**What a person said** is saved as `live_said` and told when the service has written it down, just before the usage report that comes with it. The service does that beside its reply, so the entry can come after the reply that answers it. Nothing is logged if the service heard no words or could not write them down.
+
 **What was heard.** The host plays the sound, and the core keeps the account.
 
 - **The host reports** with `Played` how many milliseconds of a reply were heard so far, about once a second and at the end of its sound. It counts across all spoken parts of the reply, and never waits for an answer.
 - **The core knows how much sound there is** from the sizes in the messages, at 48 bytes a millisecond. That is the sound OpenAI sends unless told otherwise: 24,000 samples a second, of two bytes each.
 - **The log gets** a `live_reply` when the service begins, a `live_finished` when the service is done, and a `live_heard` when all the sound was played and the service is done. A reply without sound is heard at once, at 0. A `live_playing` is a note of progress, each time that 5 seconds more were heard. If the store is slow, one note takes the place of the unsaved one before it. An event tells the app of each, after the save.
 - **When a person begins to talk,** the core at once sends `StopSound` for every reply that is not over, whether or not the service has finished with it. It waits for no save. OpenAI stops its own reply by itself.
-- **When the app says `Interrupt`,** the core does the same, and then asks the service to cancel each reply it has not finished. A request for a reply that was still waiting its turn is dropped. The session goes on. Before `LiveReady` was told it is refused, since nothing plays.
-- **The host answers** with `SoundStopped` and how much was heard. If that was everything and the service is done, the reply was heard after all. Otherwise a `live_interrupted` says who caused it, how much was heard and about which words. The core then tells the service where each cut part ended. That is best effort: a refusal of it is ignored.
+- **When the app says `Interrupt`,** the core does the same, and then asks the service to cancel each reply it has not finished. A request for a reply that was still waiting its turn is dropped, and one that the service refuses as busy is not made again. If the service has a request that it has not begun to answer, the next reply that begins is taken for the answer, and is stopped and cancelled at once, unless the app gave `AskReply` again before that. The session goes on. Before `LiveReady` was told it is refused, since nothing plays.
+- **The host answers** with `SoundStopped` and how much was heard. If that was everything and the service is done, the reply was heard after all. Otherwise a `live_interrupted` says who caused it, how much was heard and about which words. The core then tells the service where each cut part ended. Sound can still be on its way then. So when the service has finished with the reply, the core tells it again for each part that grew since, and for each new one, of which nothing was heard. That is best effort: a refusal of it is ignored.
 - **The time is exact** if the host gave it in answer to `StopSound`, and it is no less than what it had reported and no more than the sound there is. If the host can't say, the last time known counts, and `exact` is false.
 - **The words are never exact.** The core takes the words of a spoken part to be spread evenly over its sound, and keeps the whole words in the stretch that was heard.
 - **An interrupted reply can still get its `live_finished`,** since the service may say later that it is done. The two come in either order.
@@ -242,7 +244,7 @@ The app can also be told `refused`, when the policy said no. The log then has th
 
 **What the session used.** `live_closed` and its event hold the sum of the token reports. `exact` is false if something may be missing: a reply or a request for one was still open, a reply came without a report, a message could not be read, the connection was lost after the session was ready, or the program stopped. If nothing is known and it is not exact, the sum is `null`, never zero. It is exact only as far as the core heard, and holds no usage in seconds.
 
-**When a save fails,** the session closes as failed, and the app is told that and what was heard. An end that was already decided keeps its own reason. Before the next message or session, the core saves the end that the log lacks, and before that how each reply in the log was finished, heard or interrupted. It does not tell them again. A reply whose beginning is not in the log is left out. So is a usage report that could not be saved, but the sum in `live_closed` counts it. An entry that is not in the log does not count, so a yes that could not be saved opens nothing.
+**When a save fails,** the session closes as failed, and the app is told that and what was heard. An end that was already decided keeps its own reason. Before the next message or session, the core saves the end that the log lacks, and before that how each reply in the log was finished, heard or interrupted. It does not tell them again. A reply whose beginning is not in the log is left out. So is what a person said, and a usage report, that could not be saved, but the sum in `live_closed` counts it. An entry that is not in the log does not count, so a yes that could not be saved opens nothing.
 
 **After a crash,** opening the log leads to this:
 
@@ -428,6 +430,7 @@ Each line is one flat JSON object with its `kind` and its `id`. The ids count up
 | `live_heard` | `reply`; `ms`. All of it was heard. Comes after its `live_finished` |
 | `live_interrupted` | `reply`; `by`: `person`, `app`, `limit`, `failed`, `lost` or `crash`; `ms`: so much was heard; `exact`: whether that time is exact; `approximate_text`: about what was heard, or `null` if that is unknown. Each reply has one `live_heard` or one `live_interrupted` before its session closes, and never both |
 | `live_usage` | `live`; `tokens`: `input` and `output`, or `null` when that is unknown; `ms`, only if the service counted time; `given`: the service's own report, or `null` |
+| `live_said` | `live`; `text`. A person said this, as the service wrote it down. It can come after the reply that answers it |
 | `live_refused` | `live`; `code`, unless it is empty; `why`. The service refused our request for a reply |
 | `live_closed` | `live`: the session, or the `live_question` if it ended before its opening; `how`: `stopped`, `limit`, `failed`, `lost` or `unknown`; `code` and `why`, unless they are empty; `tokens`: the sum of the session, or `null`; `exact`: whether that is all of it, as far as the core heard |
 
@@ -498,7 +501,7 @@ These kinds are still to come. They were listed before the format was chosen. Th
 |---|---|
 | A plain turn | the usage of a call that no policy was asked about |
 | Functions | each change to the list of functions |
-| Live conversations | what a person said; a text or result handed to the service; a gap |
+| Live conversations | a text or result handed to the service; a gap |
 | Jobs and single calls | the intent, with our own name for it; the service's id, and when the result must be collected by; a new link; a request to cancel; how it ended; its cost |
 | The view | a swap; a rewind to an entry; an entry marked temporary |
 | Any of them | a retry; a cache miss; a message from a service that could not be read, up to a cap |
@@ -784,7 +787,7 @@ Each run ends with the session closed and another one opened and closed. The har
 
 The explorations of live sessions leave this out:
 
-- The opening, the policy, its limits and the timer, and requests for a reply. Cases cover these.
+- The opening, the policy, its limits and the timer, requests for a reply, and what a person said. Cases cover these.
 - Two replies with sound, a reply of several spoken parts, messages of the service in another order, and replies after the second.
 - More than three things happening before the store has caught up.
 - A second crash or a second failed save in one run. After a crash, one save can still fail.

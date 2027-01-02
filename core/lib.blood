@@ -182,6 +182,8 @@ pub enum Event {
     LiveReady { live: u64 },
     /// What one reply of it used, or none if that is unknown.
     LiveUsage { live: u64, usage: Option<LiveUsage> },
+    /// A person said this, as the service wrote it down. That can come after the reply that answers it.
+    LivePersonSaid { live: u64, text: str },
     /// The service refused the reply that `Input.AskReply` asked for. The session goes on.
     LiveRefused { live: u64, code: str, why: str },
     /// The service began reply `reply`, which is the service's own id, as in the events below.
@@ -622,7 +624,7 @@ priv fn Core.add(mut c: Core, move mark: Mark, bytes: u64) -> bool {
         .LiveOpening { question: .None, .. } => entry > 2 && settled && c.turn == 0 && c.live.can_begin(),
         .LiveOpening { question: .Some(question), model, voice } => c.live.allows(question, model, voice),
         .LiveReady { live } => c.live.is_open(live) && !(replay && c.live.ready),
-        .LiveUsage { live, .. } | .LiveRefused { live } => c.live.is_open(live),
+        .LiveUsage { live, .. } | .LiveSaid { live } | .LiveRefused { live } => c.live.is_open(live),
         .LiveReply { live, .. } => c.live.is_open(live),
         .LiveFinished { reply, .. } => if c.live.logged(reply) is .Some(log) { !log.finished } else { false },
         .LivePlaying { reply, ms } => if c.live.logged(reply) is .Some(log) { !log.over && ms > log.ms } else { false },
@@ -734,7 +736,7 @@ priv fn Core.add(mut c: Core, move mark: Mark, bytes: u64) -> bool {
         }
         .LiveReady { .. } => if replay { c.live.ready = true },
         .LiveUsage { tokens, .. } => if replay { c.live.count(tokens) },
-        .LiveRefused { .. } => {}
+        .LiveSaid { .. } | .LiveRefused { .. } => {}
         .LiveReply { name, .. } => c.live.log_reply(entry, move name, replay),
         .LiveFinished { reply, ms, text } => c.live.log_finished(reply, ms, move text, replay),
         .LivePlaying { reply, ms } => c.live.log_played(reply, ms, false, replay),
