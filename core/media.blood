@@ -102,6 +102,8 @@ priv fn media_request(call: SingleCall, makes: MediaCall) -> Request {
             w.begin_object()
             w.field_str("model", call.model)
             w.field_str("prompt", call.text)
+            // These older models send a link unless they are asked for the image. The newer ones refuse the field.
+            if call.model.starts_with("dall-e-") { w.field_str("response_format", IMAGE_FIELD) }
             w.end_object()
             .SendMedia {
                 path: "/v1/images/generations", body: .Json { body: w.finish() }, keep: .Base64 { field: IMAGE_FIELD.clone() },
@@ -147,13 +149,15 @@ priv fn transcript_end(data: [u8]) -> SingleEnd {
 
 priv fn image_end(data: [u8], stored: u64) -> SingleEnd {
     let named = 0u64
+    let bare = false
     try {
         let images = std.json.Cursor.new(data).field("data")?
         while images.next_elem()? is .Some(image) {
-            if image.opt_str(IMAGE_FIELD)?.is_some() { named = named + 1 }
+            if image.opt_str(IMAGE_FIELD)?.is_some() { named = named + 1 } else { bare = true }
         }
     } catch { _ => { return SingleEnd { how: .Lost, why: "the reply holds no list of images" } } }
     if named == 0 { return SingleEnd { how: .Lost, why: "the reply holds no image" } }
+    if bare { return SingleEnd { how: .Lost, why: "an image in the reply came without its content" } }
     if named != stored { return SingleEnd { how: .Lost, why: "the reply holds $named images, and the host stored $stored" } }
     SingleEnd { how: .Done }
 }
