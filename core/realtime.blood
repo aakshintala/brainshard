@@ -1,0 +1,214 @@
+/// OpenAI's Realtime API: reads what the service says during a spoken conversation. "Live messages, as
+/// built" in `docs/design.md` lists what each message means.
+namespace brainshard
+
+/// The most sound that one message can hold, in bytes: an hour of it, the longest that a session lasts. More
+/// than that is damage, and adding it up could overflow.
+priv const MAX_SOUND: u64 = 172_800_000
+/// The same hour in milliseconds.
+priv const MAX_HEARD_MS: u64 = 3_600_000
+/// The longest time that a usage report can give, in seconds. It is a day, far more than a session lasts.
+priv const MAX_USED_SECONDS: f64 = 86400.0
+
+/// What one message of a live session means. `reply` and `item` are the service's own ids. An item of a reply
+/// is one spoken part of it.
+@derive(Eq, Show)
+priv enum LiveHeard {
+    /// Nothing that the core has to know, or a kind of message that it doesn't know.
+    Nothing,
+    /// The service has taken the settings, so sound may be sent.
+    Ready,
+    PersonBegan { item: str },
+    PersonStopped { item: str },
+    /// What the person said. It can come after the reply to it has begun.
+    PersonSaid { item: str, text: str, used: Option<LiveUsage> },
+    /// The service could not write down what the person said.
+    PersonUnclear { item: str, why: str },
+    ReplyBegan { reply: str },
+    /// More sound of a reply. Only its size comes here.
+    Sound { reply: str, item: str, bytes: u64 },
+    /// More of the words that the sound says. They can run ahead of it.
+    Words { reply: str, item: str, text: str },
+    /// The service has finished with a reply. Much of it can still be unheard.
+    ReplyEnded { reply: str, how: LiveEnding, used: Option<LiveUsage> },
+    /// The service now remembers only the first `ms` of this item.
+    Shortened { item: str, ms: u64 },
+    /// An error, mostly because the service refused a request. `code` is empty if it gave none, and `request`
+    /// is the id that we gave the request, if the service names it.
+    Refused { what: LiveRefusal, code: str, request: Option<str>, why: str },
+    /// The message is damaged. The session can go on.
+    Unreadable { why: str },
+}
+
+@derive(Eq, Show)
+priv enum LiveEnding {
+    Whole,
+    /// A person began to talk.
+    CutByPerson,
+    /// The app asked for it.
+    CutByApp,
+    /// The service stopped early by itself, for instance at a limit.
+    CutByService { why: str },
+    Failed { why: str },
+}
+
+@derive(Copy, Eq, Show)
+priv enum LiveRefusal {
+    /// A reply was asked for while another is under way. That one goes on.
+    Busy,
+    /// There was no reply to cancel.
+    NothingToCancel,
+    Other,
+}
+
+/// What one reply, or writing down what a person said once, has used. It is never a running total, and no
+/// second report follows for the same thing.
+@derive(Eq, Show)
+priv struct LiveUsage {
+    amount: LiveAmount,
+    /// The report as the service gave it, as JSON. Sound and text have different prices, and only this tells
+    /// them apart.
+    given: str,
+}
+
+@derive(Copy, Eq, Show)
+priv enum LiveAmount {
+    Tokens { tokens: Tokens },
+    Time { ms: u64 },
+}
+
+/// Reads one whole message. The host has put `{"audio_bytes":N}` in the place of any sound in it.
+priv fn read_live(message: [u8]) -> LiveHeard {
+    try { find_meaning(message)? } catch {
+        bad => .Unreadable {
+            why: "the service sent what can't be read: expected ${bad.expected} at byte ${bad.at} of ${excerpt(std.text.from_utf8_lossy(message))}",
+        }
+    }
+}
+
+priv fn find_meaning(data: [u8]) -> LiveHeard fails { std.json.Bad } {
+    // Checks the whole message, also the parts that are not used.
+    std.json.Doc.parse_bytes(data)?
+    let message = std.json.Cursor.new(data)
+    match message.field("type")?.as_str()? {
+        "session.updated" => .Ready,
+        "input_audio_buffer.speech_started" => .PersonBegan { item: id_in(message, "item_id")? },
+        "input_audio_buffer.speech_stopped" => .PersonStopped { item: id_in(message, "item_id")? },
+        "conversation.item.input_audio_transcription.completed" => .PersonSaid {
+            item: id_in(message, "item_id")?,
+            text: message.field("transcript")?.as_str()?,
+            used: usage_in(message),
+        },
+        "conversation.item.input_audio_transcription.failed" => .PersonUnclear {
+            item: id_in(message, "item_id")?,
+            why: reason_in(message),
+        },
+        "response.created" => .ReplyBegan { reply: id_in(message.field("response")?, "id")? },
+        "response.output_audio.delta" => .Sound {
+            reply: id_in(message, "response_id")?,
+            item: id_in(message, "item_id")?,
+            bytes: up_to(message.field("delta")?.field("audio_bytes")?, MAX_SOUND)?,
+        },
+        "response.output_audio_transcript.delta" => .Words {
+            reply: id_in(message, "response_id")?,
+            item: id_in(message, "item_id")?,
+            text: message.field("delta")?.as_str()?,
+        },
+        "response.done" => {
+            let response = message.field("response")?
+            .ReplyEnded { reply: id_in(response, "id")?, how: ending_of(response), used: usage_in(response) }
+        }
+        "conversation.item.truncated" => .Shortened {
+            item: id_in(message, "item_id")?,
+            ms: up_to(message.field("audio_end_ms")?, MAX_HEARD_MS)?,
+        },
+        "error" => refusal_of(message)?,
+        _ => .Nothing,
+    }
+}
+
+/// An empty id could not tell two things apart.
+priv fn id_in(from: std.json.Cursor, key: str) -> str fails { std.json.Bad } {
+    let at = from.field(key)?
+    let id = at.as_str()?
+    if id.is_empty() { fail std.json.Bad { expected: "an id", found: .Str, at: at.offset() } }
+    id
+}
+
+priv fn up_to(from: std.json.Cursor, most: u64) -> u64 fails { std.json.Bad } {
+    let n = from.as_u64()?
+    if n > most { fail std.json.Bad { expected: "at most $most", found: .Number, at: from.offset() } }
+    n
+}
+
+/// How a reply ended. It has ended even if this can't be read, and the core must not wait for it forever.
+priv fn ending_of(response: std.json.Cursor) -> LiveEnding {
+    let status = word_in(response, "status")
+    if status == "completed" { return .Whole }
+    let details = try { response.opt_field("status_details")? } catch { _ => .None }
+    let reason = if details is .Some(d) { word_in(d, "reason") } else { "" }
+    if status == "cancelled" && reason == "turn_detected" { return .CutByPerson }
+    if status == "cancelled" && reason == "client_cancelled" { return .CutByApp }
+    if status == "cancelled" || status == "incomplete" {
+        return .CutByService { why: if reason.is_empty() { status } else { reason } }
+    }
+    if status == "failed" {
+        return .Failed { why: if details is .Some(d) { reason_in(d) } else { NO_REASON.clone() } }
+    }
+    .Failed { why: "the service did not say how the reply ended" }
+}
+
+priv const NO_REASON: str = "the service gave no reason"
+
+/// Why something failed: the words of the error, or else its code.
+priv fn reason_in(from: std.json.Cursor) -> str {
+    try { error_text(from)? } catch {
+        _ => {
+            let error = try { from.opt_field("error")? } catch { _ => .None }
+            let code = if error is .Some(e) { word_in(e, "code") } else { "" }
+            if code.is_empty() { NO_REASON.clone() } else { code }
+        }
+    }
+}
+
+priv fn refusal_of(message: std.json.Cursor) -> LiveHeard fails { std.json.Bad } {
+    let error = message.field("error")?
+    let code = word_in(error, "code")
+    let request = word_in(error, "event_id")
+    .Refused {
+        what: match code {
+            "conversation_already_has_active_response" => .Busy,
+            "response_cancel_not_active" => .NothingToCancel,
+            _ => .Other,
+        },
+        request: if request.is_empty() { .None } else { .Some(request) },
+        why: error_text(message)?,
+        code,
+    }
+}
+
+/// A short text that may be missing. One that can't be read is as good as missing.
+priv fn word_in(from: std.json.Cursor, key: str) -> str {
+    let word = try { from.opt_str(key)? } catch { _ => .None }
+    excerpt(word ?? "")
+}
+
+/// What the service says was used. Anything that can't be read is as good as nothing, and must not spoil the
+/// rest of the message. None means unknown, never zero.
+priv fn usage_in(from: std.json.Cursor) -> Option<LiveUsage> {
+    try {
+        let usage = from.field("usage")?
+        let amount: LiveAmount = if word_in(usage, "type") == "duration" {
+            let at = usage.field("seconds")?
+            let seconds = at.as_f64()?
+            if !(seconds >= 0.0 && seconds <= MAX_USED_SECONDS) {
+                fail std.json.Bad { expected: "a time", found: .Number, at: at.offset() }
+            }
+            .Time { ms: (seconds * 1000.0 + 0.5).to_u64() }
+        } else {
+            let input = usage.field("input_tokens")?.as_u64()?
+            .Tokens { tokens: Tokens { input, output: usage.field("output_tokens")?.as_u64()? } }
+        }
+        Option<LiveUsage>.Some(LiveUsage { amount, given: std.text.from_utf8_lossy(usage.raw()?) })
+    } catch { _ => .None }
+}

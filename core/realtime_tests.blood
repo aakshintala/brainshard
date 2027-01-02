@@ -1,0 +1,275 @@
+/// The harness for the OpenAI Realtime connector. To add a case, add a row to `recordings()`, `readable()` or
+/// `unreadable()`. See "Tests" in `docs/design.md`.
+namespace brainshard
+
+/// A recorded session, and what its messages mean. These are facts read from the recording by other means.
+struct Recording {
+    path: str,
+    /// Everything except sound, words and messages that mean nothing, in order. What a usage report says word
+    /// for word is left out.
+    heard: Vec<LiveHeard>,
+    /// All the sound and words of each spoken part, in order.
+    spoken: Vec<Spoken>,
+}
+
+@derive(Eq, Show)
+struct Spoken { reply: str, item: str, bytes: u64, words: str }
+
+fn person_said(move item: str, move text: str, seconds: u64) -> LiveHeard {
+    .PersonSaid { item, text, used: .Some(LiveUsage { amount: .Time { ms: seconds * 1000 }, given: "" }) }
+}
+
+fn ended(move reply: str, move how: LiveEnding, input: u64, output: u64) -> LiveHeard {
+    let amount: LiveAmount = .Tokens { tokens: Tokens { input, output } }
+    .ReplyEnded { reply, how, used: .Some(LiveUsage { amount, given: "" }) }
+}
+
+fn recordings() -> Vec<Recording> {
+    [
+        Recording {
+            path: "core/recordings/openai-talk.jsonl",
+            heard: [
+                .Ready,
+                .PersonBegan { item: "item_1" },
+                .PersonStopped { item: "item_1" },
+                .ReplyBegan { reply: "resp_1" },
+                person_said("item_1", "Hi there, what is the capital of France? And what is one nice thing to see there?", 6),
+                ended("resp_1", .Whole, 395, 293),
+                .PersonBegan { item: "item_3" },
+                .PersonStopped { item: "item_3" },
+                .ReplyBegan { reply: "resp_2" },
+                person_said("item_3", "Please tell me a long story about a lighthouse keeper and a whale.", 6),
+                .PersonBegan { item: "item_6" },
+                ended("resp_2", .CutByPerson, 499, 574),
+                .Shortened { item: "item_5", ms: 3310 },
+                .PersonStopped { item: "item_6" },
+                .ReplyBegan { reply: "resp_3" },
+                person_said("item_6", "Wait, stop. How old is the keeper?", 4),
+                ended("resp_3", .Whole, 601, 364),
+                .Refused {
+                    what: .Other, code: "invalid_value", request: .None,
+                    why: "Audio content of 13100ms is already shorter than 9999999ms",
+                },
+                .Refused {
+                    what: .NothingToCancel, code: "response_cancel_not_active", request: .None,
+                    why: "Cancellation failed: no active response found",
+                },
+                .ReplyBegan { reply: "resp_4" },
+                .Refused {
+                    what: .Busy, code: "conversation_already_has_active_response", request: .None,
+                    why: "Conversation already has an active response in progress: resp_4. Wait until the response is finished before creating a new one.",
+                },
+                ended("resp_4", .CutByApp, 643, 266),
+            ],
+            spoken: [
+                Spoken { reply: "resp_1", item: "item_2", bytes: 532800, words: "The capital of France is Paris, and one lovely thing to see there is the Eiffel Tower. It’s iconic, sparkly at night, and the view from the top is just magic." },
+                Spoken { reply: "resp_2", item: "item_4", bytes: 175200, words: "Alright, let’s settle in for a gentle tale by the sea." },
+                Spoken { reply: "resp_2", item: "item_5", bytes: 825600, words: "At the edge of a weather-beaten island, there stood a lighthouse that looked like it had been carved out of moonlight and old stories. Its keeper, Elias, lived alone with the sighing wind, a kettle that whistled like a gossiping friend, and a journal where he wrote down every strange dream he had." },
+                Spoken { reply: "resp_3", item: "item_7", bytes: 628800, words: "He’s 62. Old enough to have weathered a thousand storms, but still steady on the stairs and sharp-eyed when the fog rolls in. If you’d like, we can pick up the story from there, or I can adjust his age to fit the kind of tone you want." },
+                Spoken { reply: "resp_4", item: "item_8", bytes: 384000, words: "He’s 62—old enough to have stories tucked into every crease around his eyes, but still strong enough to climb the lighthouse steps with a steady rhythm. If you want, I can keep going with the story" },
+            ],
+        },
+        // The connection is lost during resp_2, which therefore has no ending and no usage.
+        Recording {
+            path: "core/recordings/openai-drop.jsonl",
+            heard: [
+                .Ready,
+                .PersonBegan { item: "item_1" },
+                .PersonStopped { item: "item_1" },
+                .ReplyBegan { reply: "resp_1" },
+                person_said("item_1", "Hi there, what is the capital of France? And what is one nice thing to see there?", 6),
+                ended("resp_1", .Whole, 395, 230),
+                .PersonBegan { item: "item_3" },
+                .PersonStopped { item: "item_3" },
+                .ReplyBegan { reply: "resp_2" },
+                person_said("item_3", "Please tell me a long story about a lighthouse keeper and a whale.", 6),
+                .Ready,
+                .PersonBegan { item: "item_8" },
+                .PersonStopped { item: "item_8" },
+                .ReplyBegan { reply: "resp_3" },
+                person_said("item_8", "Thanks. What was the very first thing I asked you about?", 5),
+                ended("resp_3", .Whole, 419, 164),
+            ],
+            spoken: [
+                Spoken { reply: "resp_1", item: "item_2", bytes: 405600, words: "The capital of France is Paris. A lovely thing to see there is the Eiffel Tower, especially at sunset when the whole city feels like it’s glowing." },
+                Spoken { reply: "resp_2", item: "item_4", bytes: 343200, words: "Alright, settle in—this will be a gentle, wandering tale with a bit of mystery and heart." },
+                Spoken { reply: "resp_2", item: "item_5", bytes: 115200, words: "On the far edge of a rocky coast, where the sea never" },
+                Spoken { reply: "resp_3", item: "item_9", bytes: 218400, words: "You asked, “What is the capital of France, and what is one nice thing to see there?”" },
+            ],
+        },
+    ]
+}
+
+/// Messages that the recordings lack, and what they mean.
+struct Readable { message: str, means: LiveHeard }
+
+/// A `response.done` for the reply "r". `rest` is what follows its id.
+fn done(rest: str, move how: LiveEnding, move used: Option<LiveUsage> = .None) -> Readable {
+    Readable {
+        message: "{\"type\":\"response.done\",\"response\":{\"id\":\"r\"$rest}}",
+        means: .ReplyEnded { reply: "r", how, used },
+    }
+}
+
+fn readable() -> Vec<Readable> {
+    [
+        Readable { message: r#"{"type":"something.new","item_id":7}"#, means: .Nothing },
+        // The service has not yet taken the settings.
+        Readable { message: r#"{"type":"session.created","session":{}}"#, means: .Nothing },
+        done(r#","status":"incomplete","status_details":{"reason":"max_output_tokens"}"#, .CutByService { why: "max_output_tokens" }),
+        done(r#","status":"failed","status_details":{"error":{"code":"c","message":"No room."}}"#, .Failed { why: "No room." }),
+        done(r#","status":"failed","status_details":{"error":{"code":"c"}}"#, .Failed { why: "c" }),
+        done(r#","status":"failed","status_details":null"#, .Failed { why: "the service gave no reason" }),
+        // A reason that we don't know must not pass for a person's or the app's.
+        done(r#","status":"cancelled","status_details":{"reason":"new"}"#, .CutByService { why: "new" }),
+        // The reply is over, even if the rest can't be used. Waiting for its end would hang the session.
+        done(r#","status":7,"usage":[]"#, .Failed { why: "the service did not say how the reply ended" }),
+        // Usage is the service's own, or unknown. It is never zero because it was missing.
+        done(
+            r#","status":"completed","usage":{"input_tokens":5,"output_tokens":0,"more":[1]}"#,
+            .Whole,
+            .Some(LiveUsage {
+                amount: .Tokens { tokens: Tokens { input: 5, output: 0 } },
+                given: r#"{"input_tokens":5,"output_tokens":0,"more":[1]}"#,
+            }),
+        ),
+        done(r#","status":"completed""#, .Whole),
+        done(r#","status":"completed","usage":null"#, .Whole),
+        done(r#","status":"completed","usage":{"input_tokens":5}"#, .Whole),
+        done(r#","status":"completed","usage":{"input_tokens":-5,"output_tokens":1}"#, .Whole),
+        done(r#","status":"completed","usage":{"input_tokens":99999999999999999999,"output_tokens":1}"#, .Whole),
+        done(r#","status":"completed","usage":{"type":"duration","seconds":1e300}"#, .Whole),
+        done(r#","status":"completed","usage":{"type":"duration","seconds":-1}"#, .Whole),
+        Readable {
+            message: r#"{"type":"conversation.item.input_audio_transcription.completed","item_id":"i","transcript":"","usage":{"type":"duration","seconds":1.5}}"#,
+            means: .PersonSaid {
+                item: "i", text: "",
+                used: .Some(LiveUsage { amount: .Time { ms: 1500 }, given: r#"{"type":"duration","seconds":1.5}"# }),
+            },
+        },
+        Readable {
+            message: r#"{"type":"conversation.item.input_audio_transcription.failed","item_id":"i","error":{"message":"Too quiet."}}"#,
+            means: .PersonUnclear { item: "i", why: "Too quiet." },
+        },
+        Readable {
+            message: r#"{"type":"error","error":{"message":"No.","event_id":"ours"}}"#,
+            means: .Refused { what: .Other, code: "", request: .Some("ours"), why: "No." },
+        },
+    ]
+}
+
+/// Messages that can't be read.
+fn unreadable() -> Vec<str> {
+    [
+        "",
+        "null",
+        "[]",
+        "{}",
+        r#"{"type":null}"#,
+        r#"{"type":"session.updated"} {}"#,
+        // Broken where nothing is read.
+        r#"{"type":"session.updated","session":{"a":tru}}"#,
+        "[".repeat(100000),
+        "{\"type\":\"session.updated\",\"a\":${"[".repeat(100000)}",
+        r#"{"type":"response.created","response":{"id":""}}"#,
+        r#"{"type":"response.created","response":"r"}"#,
+        r#"{"type":"response.done","response":{"status":"completed"}}"#,
+        // Sound that the host did not take out, and sizes that would overflow a sum.
+        r#"{"type":"response.output_audio.delta","response_id":"r","item_id":"i","delta":"AAAA"}"#,
+        r#"{"type":"response.output_audio.delta","response_id":"r","item_id":"i","delta":{"audio_bytes":-1}}"#,
+        r#"{"type":"response.output_audio.delta","response_id":"r","item_id":"i","delta":{"audio_bytes":18446744073709551615}}"#,
+        r#"{"type":"response.output_audio_transcript.delta","response_id":"r","item_id":"i","delta":7}"#,
+        r#"{"type":"conversation.item.truncated","item_id":"i","audio_end_ms":18446744073709551615}"#,
+        r#"{"type":"error","error":{"message":7}}"#,
+        "é".repeat(5000),
+    ]
+}
+
+/// The service's messages in a recording.
+fn incoming(path: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let messages: Vec<str> = []
+    for line in std.sys.Fs.read_text(path)?.lines() {
+        if line.is_empty() { continue }
+        let entry = std.json.Cursor.new(std.bytes.of_str(line))
+        if entry.field("dir")?.as_str()? == "in" {
+            messages.push(std.text.from_utf8_lossy(entry.field("msg")?.raw()?))
+        }
+    }
+    messages
+}
+
+fn without_given(used: Option<LiveUsage>) -> Option<LiveUsage> {
+    if used is .Some(u) { .Some(LiveUsage { amount: u.amount, given: "" }) } else { .None }
+}
+
+fn add_spoken(mut spoken: Vec<Spoken>, move reply: str, move item: str, bytes: u64, move words: str) {
+    for i in 0..spoken.len() {
+        if spoken[i].reply == reply && spoken[i].item == item {
+            spoken[i].bytes += bytes
+            spoken[i].words = "${spoken[i].words}$words"
+            return
+        }
+    }
+    spoken.push(Spoken { reply, item, bytes, words })
+}
+
+/// The report of a damaged message goes into the log, so it must stay short.
+fn check_unreadable(message: [u8], what: str) needs { std.test.Asserts } {
+    let heard = read_live(message)
+    if heard is .Unreadable { why } {
+        if why.len() > 2000 { std.test.fail_msg("$what: a report of ${why.len()} bytes") }
+    } else {
+        std.test.fail_msg("$what was read as $heard")
+    }
+}
+
+test "recorded sessions mean what was said, heard, refused and used" {
+    provide { std.sys.Host } {
+        for recording in recordings() {
+            let heard: Vec<LiveHeard> = []
+            let spoken: Vec<Spoken> = []
+            for message in incoming(recording.path)? {
+                match read_live(std.bytes.of_str(message)) {
+                    .Nothing => {}
+                    .Sound { reply, item, bytes } => add_spoken(mut spoken, reply, item, bytes, ""),
+                    .Words { reply, item, text } => add_spoken(mut spoken, reply, item, 0, text),
+                    .PersonSaid { item, text, used } => heard.push(.PersonSaid { item, text, used: without_given(used) }),
+                    .ReplyEnded { reply, how, used } => heard.push(.ReplyEnded { reply, how, used: without_given(used) }),
+                    other => heard.push(other),
+                }
+            }
+            std.test.assert_eq(recording.path, heard, recording.heard)
+            std.test.assert_eq(recording.path, spoken, recording.spoken)
+        }
+    }
+}
+
+test "odd messages keep their meaning, and damaged ones are reported" {
+    for row in readable() { std.test.assert_eq(row.message, read_live(std.bytes.of_str(row.message)), row.means) }
+    for message in unreadable() { check_unreadable(std.bytes.of_str(message), excerpt(message)) }
+}
+
+/// Takes the first recorded message of each type. Cuts it at every byte, and puts wrong bytes at every place.
+test "no damage to a recorded message stops the core" {
+    provide { std.sys.Host } {
+        let seen: Vec<str> = []
+        for recording in recordings() {
+            for message in incoming(recording.path)? {
+                let kind = std.json.Cursor.new(std.bytes.of_str(message)).field("type")?.as_str()?
+                if seen.contains(kind) { continue }
+                seen.push(kind.clone())
+                let whole = std.bytes.of_str(message)
+                for at in 0..whole.len() {
+                    check_unreadable(whole[0..at], "$kind cut at $at")
+                    for wrong in [0xFFu8, '"', '}', '9', '-'] {
+                        let broken = whole.clone()
+                        broken[at] = wrong
+                        // No JSON holds this byte. With another one the message may still be whole.
+                        if wrong == 0xFF { check_unreadable(broken, "$kind broken at $at") } else { let _ = read_live(broken) }
+                    }
+                }
+            }
+        }
+        assert seen.len() > 10
+    }
+}
