@@ -273,7 +273,7 @@ The machine was shared, the text was synthetic and the file was already cached b
 
 ## Where it runs
 
-One native library and one WASM build, each complete. Developers use bindings that feel natural in their language, and never need to build Brainshard or install Blood. One small set of exported functions served both Python and JavaScript in an experiment. TypeScript, Python, C and Rust come first, beside the native Blood API. The aim is to test every platform we claim. Support in Blood v0.0.28:
+One native library and one WASM build, each complete. Developers use bindings that feel natural in their language, and never need to build Brainshard or install Blood. One small set of exported functions served both Python and JavaScript in an experiment. TypeScript, Python, C and Rust come first, beside the native Blood API. The aim is to test every platform we claim. Support in Blood v0.0.30:
 
 | Platform | In Blood | Our tests |
 |---|---|---|
@@ -281,14 +281,14 @@ One native library and one WASM build, each complete. Developers use bindings th
 | Web page, in Chrome and Safari | Builds for it | Every change |
 | Windows x86-64 | Experimental | Every change; failures don't block at first |
 | iOS | Builds for it | In the simulator, once the loop runs |
-| Android arm64 | Builds for it, but not as a static library | Waits for Blood |
+| Android arm64 | Builds for it, as a static library too since v0.0.29 | Later; not tried yet |
 | Windows arm64 | Builds for it only | Later |
 
 In WebAssembly, a fault in the core ends the whole instance, and every conversation in it. So each conversation gets an instance of its own. It starts at about 1.1 MB, nearly all of it stack, which is over the core's 1 MiB before it has done anything. A build with a 128 KB stack started at 192 KB and ran the same. A message from a service must never be able to cause a fault: in the experiment, two huge sound sizes could. With that fixed, about 76,000 deliberately damaged messages caused none. Whatever the core can't read is logged, and the real core needs a cap on that, or a faulty service could fill the log. Ids and links from a service are not trusted: ids are escaped before they go into an address, and the app can refuse a link.
 
 In the native library, a fault of the kind Blood catches, such as a number overflow, ends only that conversation. In Python it arrived as an error, and the other conversations carried on. The lost one's memory can't be freed, about 5.7 KB. Running out of stack or memory was not tried.
 
-Android waits until Blood can build a library that an Android app can include. We build no workaround.
+Blood can build a static library for Android since v0.0.29, which is what we were waiting for. We have not yet built ours or put it in an Android app.
 
 Brainshard follows each Blood release. The version in use is written in the repo.
 

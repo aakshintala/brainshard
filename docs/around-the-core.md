@@ -47,7 +47,7 @@ Three words used below:
 
 If one of these is wrong, part of the above changes.
 
-1. Blood can produce a library that is small and dependable on every platform we name. Android waits until Blood supports it.
+1. Blood can produce a library that is small and dependable on every platform we name. For Android, Blood can since v0.0.29, by its release notes; we have not tried it.
 2. One design can serve all three ways of waiting. A rough live core did, in Python, Node and Chrome, with the same log every time ([the experiment](https://github.com/brainshards/brainshard/issues/11)). The code around it was written by hand for each language, so a kit written once in Blood is still untested.
 3. models.dev stays open, accurate enough and in a format we can rely on.
 4. Checking what a script could do before it runs will reduce the need for a reviewer model. This is untested.

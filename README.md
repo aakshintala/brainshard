@@ -8,7 +8,7 @@ Brainshard is an agent loop you put inside your own program: a coding agent, a w
 
 ## Building
 
-You need Blood v0.0.28.
+You need Blood v0.0.30.
 
 ```text
 blood check
