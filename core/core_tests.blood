@@ -64,9 +64,9 @@ fn cases() -> Vec<Case> {
         },
         Case {
             name: "a message whose save fails is not in the log, and can be given again",
-            before: [FORMAT, BRIEF],
-            steps: [open(), .FailNext, say("Lost"), say("Hello")],
+            steps: [open(), start(), .FailNext, say("Lost"), say("Hello")],
             events: [
+                .NeedsInstructions,
                 .Opened { items: [BRIEF_ITEM] },
                 .MessageFailed { why: "disk full" },
                 .MessageSaved { entry: 3 },
@@ -148,6 +148,9 @@ struct World {
     asked: Option<Output> = .None,
     held: bool = false,
     fail_next: bool = false,
+    /// The program dies when the store has taken this entry, before the core hears of it.
+    dies_at: Option<u64> = .None,
+    dead: bool = false,
     events: Vec<Event> = [],
 }
 
@@ -196,6 +199,10 @@ fn World.answer_all(mut w: World) {
                 .Save { entry, line } => {
                     assert entry == w.store.len() + 1
                     w.store.push(line)
+                    if w.dies_at == .Some(entry) {
+                        w.dead = true
+                        return
+                    }
                     .Saved { id }
                 }
             }
@@ -219,7 +226,39 @@ fn World.play(mut w: World, step: Step) {
     w.answer_all()
 }
 
-/// Kills the program when the log held `n` entries, and carries on from there.
+/// Plays the case until entry `n` is in the store and the program dies there. A new core then takes
+/// the rest of the case, and must do and say what the case expects.
+fn resume(case: Case, n: u64, page: u64) needs { std.test.Asserts } {
+    let label = "${case.name}, resumed after entry $n"
+    let w = World.new(1, page, case.before.clone())
+    w.dies_at = .Some(n)
+    let next = 0u64
+    while !w.dead {
+        w.play(case.steps[next])
+        next = next + 1
+    }
+    let told = w.events.len()
+    std.test.assert_eq("$label: events before", w.events, case.events.slice(0, told))
+
+    let again = World.new(2, page, w.store.clone())
+    again.play(open())
+    let want: Vec<Event> = []
+    if n < 2 {
+        // Only the format line was saved, so the app gives the instructions once more.
+        want.push(.NeedsInstructions)
+        next = next - 1
+    } else {
+        // Reading the log takes the place of the one event that the crash swallowed.
+        want.push(.Opened { items: case.items.slice(0, n - 1) })
+        told = told + 1
+    }
+    for step in case.steps.slice(next, case.steps.len()) { again.play(step) }
+    want.append_move(case.events.slice(told, case.events.len()))
+    std.test.assert_eq("$label: events", again.events, want)
+    std.test.assert_eq("$label: log", again.store, case.log)
+}
+
+/// Starts from the first `n` entries, also those a case began with, and says something new.
 fn restart(case: Case, n: u64, page: u64) needs { std.test.Asserts } {
     let w = World.new(2, page, case.log.slice(0, n))
     let want: Vec<Event> = []
@@ -247,6 +286,7 @@ test "the core's cases, straight through and from every start of the log" {
             for step in case.steps { w.play(step) }
             std.test.assert_eq("${case.name}: events", w.events, case.events)
             std.test.assert_eq("${case.name}: log", w.store, case.log)
+            for n in case.before.len() + 1..=case.log.len() { resume(case, n, page) }
             for n in 0..=case.log.len() { restart(case, n, page) }
         }
     }
