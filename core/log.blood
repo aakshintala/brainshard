@@ -27,16 +27,34 @@ priv enum Entry {
     ModelCall { id: u64, turn: u64, model: str },
     /// The answer to entry `call`. `output` is JSON, as the service sent it.
     Reply { id: u64, call: u64, model: str, @std.Json(raw) output: str },
+    /// A function is about to run, for the call `call_id` of entry `reply`.
+    FunctionRun { id: u64, reply: u64, call_id: str },
+    /// What the model is sent for that call. `output` is its exact text, also when there is no output.
+    FunctionResult { id: u64, reply: u64, call_id: str, how: Outcome, output: str },
     TurnEnded { id: u64, turn: u64, how: Ending, @std.Json(omit_empty) why: str },
 }
 
+/// How a function call ended.
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+priv enum Outcome {
+    Done,
+    /// The function failed, or the host could not run it.
+    Failed,
+    /// The call did not pass the core's checks, and the function did not run.
+    Refused,
+    /// A crash hid the result. Nobody here knows what the function did.
+    Unknown,
+}
+
 /// What the core keeps of an entry while it finds its place.
-@derive(Copy)
 priv enum Mark {
     Format,
     Item { kind: ItemKind },
     Call { turn: u64 },
-    Reply { call: u64 },
+    Reply { call: u64, calls: Vec<Call> },
+    Run { reply: u64, call_id: str },
+    Result { reply: u64, call_id: str },
     Ended { turn: u64, how: Ending },
 }
 
@@ -49,6 +67,7 @@ priv fn read_entry(line: str, want: u64) -> Result<Entry, BadLine> {
     let id = match entry {
         .Format { id, .. } | .Instructions { id, .. } | .Message { id, .. } => id,
         .ModelCall { id, .. } | .Reply { id, .. } | .TurnEnded { id, .. } => id,
+        .FunctionRun { id, .. } | .FunctionResult { id, .. } => id,
     }
     if id != want { return .Err(BadLine { why: "the id is $id" }) }
     if entry is .Format { version, .. } && version != FORMAT_VERSION {
@@ -66,7 +85,9 @@ priv fn mark_of(entry: Entry) -> Mark {
         .Instructions { .. } => .Item { kind: .Instructions },
         .Message { .. } => .Item { kind: .Message },
         .ModelCall { turn, .. } => .Call { turn },
-        .Reply { call, .. } => .Reply { call },
+        .Reply { call, output, .. } => .Reply { call, calls: calls_of(output) },
+        .FunctionRun { reply, call_id, .. } => .Run { reply, call_id: call_id.clone() },
+        .FunctionResult { reply, call_id, .. } => .Result { reply, call_id: call_id.clone() },
         .TurnEnded { turn, how, .. } => .Ended { turn, how },
     }
 }

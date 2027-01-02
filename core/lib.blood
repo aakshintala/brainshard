@@ -33,13 +33,17 @@ pub enum Input {
     Saved { id: RequestId },
     /// Answers `Request.Send`: the service replied with this HTTP status. The body follows.
     Status { id: RequestId, status: u64 },
+    /// Answers `Request.Run` with what the function returned, as the model will read it. The answers can
+    /// come in any order, and while another request is unanswered.
+    Result { id: RequestId, output: str },
     /// The next piece of the body, cut anywhere.
     Bytes { id: RequestId, bytes: Vec<u8> },
     /// The body is over.
     End { id: RequestId },
     /// Answers any request. After a save it means that the line is not in the log. A host that can't
     /// tell makes a new core and opens the log again. After a send it means that the connection
-    /// failed, before or during the reply.
+    /// failed, before or during the reply. After a run it means that the function failed or that the
+    /// host can't run it, and the model is told why.
     Failed { id: RequestId, why: str },
 }
 
@@ -54,6 +58,9 @@ pub enum Request {
     /// Post this JSON to the model's service, at most once. The host adds the address and the key.
     /// Once the turn has ended, the rest of the reply is not needed.
     Send { path: str, body: str },
+    /// Run this function with these arguments, which are JSON and match its schema. Several can run
+    /// side by side. The turn goes on once each of them has an answer.
+    Run { name: str, arguments: str },
 }
 
 @derive(Eq, Show)
@@ -61,15 +68,15 @@ pub enum Event {
     /// The log has no instructions yet. Nothing else can be done before `Input.Start`.
     NeedsInstructions,
     /// The log was read. `items` is what it holds for the model, and `functions` is what the
-    /// conversation declared. The model is not offered them yet. If the log ends inside a turn, the core
-    /// finishes that turn first, and `TurnEnded` follows. Text from before the restart is not told
-    /// again.
+    /// conversation declared. If the log ends inside a turn, the core finishes that turn first, and
+    /// `TurnEnded` follows. Text from before the restart is not told again.
     Opened { items: Vec<Item>, functions: Vec<Function> },
     /// A message is in the log.
     MessageSaved { entry: u64 },
     /// A message could not be saved, and is not in the log.
     MessageFailed { why: str },
-    /// The model said this. It is not in the log before the turn has ended as done.
+    /// The model said this. It is not in the log before the turn has ended as done, or before the
+    /// functions that the same reply calls begin to run.
     Text { text: str },
     /// The turn that message `turn` began is over. `why` is empty when it is done.
     TurnEnded { turn: u64, how: Ending, why: str },
@@ -105,10 +112,13 @@ pub enum Output {
 pub struct Item { pub entry: u64, pub kind: ItemKind, pub bytes: u64 }
 
 @derive(Copy, Eq, Show)
-pub enum ItemKind { Instructions, Message, Reply }
+pub enum ItemKind { Instructions, Message, Reply, FunctionResult }
 
 /// The most that one `Request.Fetch` asks for, unless a single entry is larger.
 priv const PAGE_BYTES: u64 = 65536
+
+/// What the model is told when a crash has hidden a result.
+priv const NO_RESULT: str = "The result is unknown: the program stopped while the function ran. It may have done its work, or a part of it. It was not run again."
 
 priv enum State {
     Closed,
@@ -119,7 +129,22 @@ priv enum State {
     /// The request to the model is being written. `next` is the first item not asked for yet.
     Fetching { request: RequestId, asked: Vec<u64>, next: u64, body: std.json.Writer },
     Receiving { request: RequestId, reply: Incoming },
+    /// Only functions are still to answer. `Core.calls` says which.
+    Running,
     Ready,
+}
+
+/// A function call of the last reply.
+priv struct Call { call_id: str, name: str, arguments: str, stage: Stage }
+
+priv enum Stage {
+    New,
+    /// It was about to run when the program stopped.
+    Lost,
+    Running { request: RequestId },
+    /// It has a result that is not in the log.
+    Ended { how: Outcome, output: str },
+    Saved { item: Item },
 }
 
 /// What follows a save.
@@ -127,8 +152,13 @@ priv enum Next {
     SaveInstructions { text: str, functions: Vec<Function> },
     Open { functions: Vec<Function> },
     BeginTurn,
+    /// Call `at` may run.
+    Run { at: u64 },
+    /// A result was saved.
+    GoOn,
     Send { body: str },
-    EndTurn,
+    /// The reply was saved. Its calls run, or the turn is done.
+    Replied,
     /// The turn is over, whether the line that says so was saved or not.
     TellEnd { how: Ending, why: str },
 }
@@ -144,8 +174,17 @@ pub struct Core {
     priv turn: u64,
     /// The model call still without a reply in the log, or 0.
     priv call: u64,
-    /// The reply of the turn still open. The model is sent it only once the turn has ended as done.
+    /// The last reply of the turn still open. The model is sent it only once the turn has ended as done
+    /// or, if it calls functions, once each call has a result.
     priv reply: Option<Item>,
+    /// The function calls of that reply, until the last of them has its result in the log.
+    priv calls: Vec<Call>,
+    /// The calls whose result is not in the log, in the order the results came.
+    priv arrived: Vec<u64>,
+    /// Why the store could not take an entry while calls were open. Nothing starts or is saved any more.
+    priv broken: Option<str>,
+    /// A message that waits for results that an earlier turn could not save.
+    priv waiting: Option<str>,
     priv items: Vec<Item>,
     priv functions: Vec<Function>,
     priv state: State,
@@ -154,7 +193,10 @@ pub struct Core {
 /// `run` must differ from that of every earlier core for the same log whose answers could still
 /// arrive. A counter will do. The core has no source of random numbers to choose one itself.
 pub fn Core.new(run: u64, move model: Model) -> Core {
-    Core { run, model, requests: 0, entries: 0, turn: 0, call: 0, reply: .None, items: [], functions: [], state: .Closed }
+    Core {
+        run, model, requests: 0, entries: 0, turn: 0, call: 0, reply: .None, calls: [], arrived: [],
+        broken: .None, waiting: .None, items: [], functions: [], state: .Closed,
+    }
 }
 
 /// Takes one input and returns what the host must do and what it may want to know, in order.
@@ -174,7 +216,11 @@ pub fn Core.step(mut c: Core, move input: Input) -> Vec<Output> {
             if !(c.state is .Receiving { .. }) { return [] }
             c.failed(id, "the reply was cut off")
         }
-        .Failed { id, why } => c.failed(id, move why),
+        .Result { id, output } => c.call_ended(id, .Done, move output),
+        .Failed { id, why } => {
+            if c.runs(id) { return c.call_ended(id, .Failed, "The function failed: $why") }
+            c.failed(id, move why)
+        }
     }
 }
 
@@ -185,6 +231,8 @@ priv fn Core.open(mut c: Core) -> Vec<Output> {
     c.turn = 0
     c.call = 0
     c.reply = .None
+    c.calls.clear()
+    c.arrived.clear()
     c.items.clear()
     c.functions.clear()
     c.read_on()
@@ -211,6 +259,14 @@ priv fn Core.save_instructions(mut c: Core, move text: str, move functions: Vec<
 
 priv fn Core.message(mut c: Core, move text: str) -> Vec<Output> {
     if c.refusal() is .Some(why) { return tell(.Refused { why }) }
+    if !c.calls.is_empty() {
+        c.waiting = .Some(text)
+        return c.go_on()
+    }
+    c.save_message(move text)
+}
+
+priv fn Core.save_message(mut c: Core, move text: str) -> Vec<Output> {
     c.save(.Message { id: c.entries + 1, text }, .BeginTurn)
 }
 
@@ -249,19 +305,22 @@ priv fn Core.lines_read(mut c: Core, id: RequestId, lines: Vec<str>) -> Vec<Outp
 }
 
 /// Counts the next entry of the log, unless it can't stand there.
-priv fn Core.add(mut c: Core, mark: Mark, bytes: u64) -> bool {
+priv fn Core.add(mut c: Core, move mark: Mark, bytes: u64) -> bool {
     let entry = c.entries + 1
+    let settled = c.calls.is_empty()
     // The format comes first, then the instructions, and neither comes again.
     let in_place = match mark {
         .Format => entry == 1,
-        .Item { kind } => if kind == .Instructions { entry == 2 } else { entry > 2 },
-        .Call { turn } => turn != 0 && turn == c.turn,
-        .Ended { turn, how } => turn != 0 && turn == c.turn && (how != .Done || c.reply.is_some()),
-        .Reply { call } => call != 0 && call == c.call,
+        .Item { kind } => if kind == .Instructions { entry == 2 } else { entry > 2 && settled },
+        .Call { turn } => turn != 0 && turn == c.turn && settled,
+        .Ended { turn, how } => turn != 0 && turn == c.turn && settled && (how != .Done || c.reply.is_some()),
+        .Reply { call, .. } => call != 0 && call == c.call,
+        .Run { reply, call_id } => if c.open_call(reply, call_id) is .Some(at) { c.can_run(c.calls[at]) } else { false },
+        .Result { reply, call_id } => c.open_call(reply, call_id).is_some(),
     }
     if !in_place { return false }
     c.entries = entry
-    match mark {
+    match move mark {
         .Format => {}
         .Item { kind } => {
             c.items.push(Item { entry, kind, bytes })
@@ -275,9 +334,19 @@ priv fn Core.add(mut c: Core, mark: Mark, bytes: u64) -> bool {
             c.call = entry
             c.reply = .None
         }
-        .Reply { .. } => {
+        .Reply { calls, .. } => {
             c.reply = .Some(Item { entry, kind: .Reply, bytes })
+            c.calls = calls
             c.call = 0
+        }
+        .Run { reply, call_id } => {
+            if c.open_call(reply, call_id) is .Some(at) { c.calls[at].stage = .Lost }
+        }
+        .Result { reply, call_id } => {
+            if c.open_call(reply, call_id) is .Some(at) {
+                c.calls[at].stage = .Saved { item: Item { entry, kind: .FunctionResult, bytes } }
+            }
+            c.settle()
         }
         .Ended { how, .. } => {
             if how == .Done && c.reply is .Some(reply) { c.items.push(reply) }
@@ -289,11 +358,41 @@ priv fn Core.add(mut c: Core, mark: Mark, bytes: u64) -> bool {
     true
 }
 
+/// The call of entry `reply` with this id, if it has no result in the log.
+priv fn Core.open_call(c: Core, reply: u64, call_id: str) -> Option<u64> {
+    let .Some(last) = c.reply else { return .None }
+    if last.entry != reply { return .None }
+    for at in 0..c.calls.len() {
+        if c.calls[at].call_id == call_id && !(c.calls[at].stage is .Saved { .. }) { return .Some(at) }
+    }
+    .None
+}
+
+/// Whether a run that starts now surprises nobody.
+priv fn Core.can_run(c: Core, call: Call) -> bool {
+    if call.stage is .New { return true }
+    if !(call.stage is .Lost) { return false }
+    for function in c.functions { if function.name == call.name { return function.safe_to_repeat } }
+    false
+}
+
+/// Once each call has its result in the log, the model is sent the reply and the results, in the order
+/// of the calls.
+priv fn Core.settle(mut c: Core) {
+    let results: Vec<Item> = []
+    for call in c.calls { if call.stage is .Saved { item } { results.push(item) } }
+    if results.len() < c.calls.len() { return }
+    if c.reply is .Some(reply) { c.items.push(reply) }
+    c.items.append_move(results)
+    c.reply = .None
+    c.calls.clear()
+}
+
 priv fn Core.saved(mut c: Core, id: RequestId) -> Vec<Output> {
     if !c.waits_for(id) || !(c.state is .Saving { .. }) { return [] }
     let .Saving { mark, bytes, then, .. } = move std.mem.replace(mut c.state, .Ready) else { return [] }
     let turn = c.turn
-    c.add(mark, bytes)
+    c.add(move mark, bytes)
     match move then {
         .SaveInstructions { text, functions } => c.save_instructions(move text, move functions),
         .Open { functions } => {
@@ -310,7 +409,19 @@ priv fn Core.saved(mut c: Core, id: RequestId) -> Vec<Output> {
             c.state = .Receiving { request, reply: Incoming.new() }
             [.Ask { id: request, request: .Send { path: RESPONSES_PATH.clone(), body } }]
         }
-        .EndTurn => c.end_turn(.Done, ""),
+        .Replied => if c.calls.is_empty() { c.end_turn(.Done, "") } else { c.begin_calls() },
+        .Run { at } => {
+            let request = c.next_request()
+            let (name, arguments) = (c.calls[at].name.clone(), c.calls[at].arguments.clone())
+            c.calls[at].stage = .Running { request }
+            let outputs: Vec<Output> = [.Ask { id: request, request: .Run { name, arguments } }]
+            outputs.append_move(c.go_on())
+            outputs
+        }
+        .GoOn => {
+            c.arrived.try_remove(0)
+            c.go_on()
+        }
         .TellEnd { how, why } => tell(.TurnEnded { turn, how, why }),
     }
 }
@@ -328,8 +439,94 @@ priv fn Core.failed(mut c: Core, id: RequestId, move why: str) -> Vec<Output> {
             let (how, what) = reply.cut_off(why)
             c.end_turn(how, move what)
         }
-        .Closed | .Blank | .Ready => [],
+        // `waits_for` has turned these away.
+        .Closed | .Blank | .Running | .Ready => [],
     }
+}
+
+/// Settles what needs no function to run: a call that fails its checks, and one whose result a crash
+/// has hidden.
+priv fn Core.begin_calls(mut c: Core) -> Vec<Output> {
+    for at in 0..c.calls.len() {
+        if c.calls[at].stage is .New {
+            if call_problem(c.functions, c.calls[at]) is .Some(why) {
+                c.end_call(at, .Refused, "The function did not run: $why")
+            }
+        } else if c.calls[at].stage is .Lost && !c.can_run(c.calls[at]) {
+            c.end_call(at, .Unknown, NO_RESULT.clone())
+        }
+    }
+    c.go_on()
+}
+
+priv fn Core.end_call(mut c: Core, at: u64, how: Outcome, move output: str) {
+    c.calls[at].stage = .Ended { how, output }
+    c.arrived.push(at)
+}
+
+/// The next step for the calls of the last reply. Each run is saved before it starts, and the starts go
+/// before the results, so that no function waits for more than the saves of those before it.
+priv fn Core.go_on(mut c: Core) -> Vec<Output> {
+    let reply = if c.reply is .Some(last) { last.entry } else { 0 }
+    let running = false
+    for at in 0..c.calls.len() {
+        if c.calls[at].stage is .Running { .. } { running = true }
+        if c.can_run(c.calls[at]) {
+            let entry: Entry = .FunctionRun { id: c.entries + 1, reply, call_id: c.calls[at].call_id.clone() }
+            return c.save(move entry, .Run { at })
+        }
+    }
+    if c.broken.is_none() && !c.arrived.is_empty() {
+        let call = c.calls[c.arrived[0]]
+        if call.stage is .Ended { how, output } {
+            let entry: Entry = .FunctionResult {
+                id: c.entries + 1, reply, call_id: call.call_id.clone(), how, output: output.clone(),
+            }
+            return c.save(move entry, .GoOn)
+        }
+    }
+    if running {
+        c.state = .Running
+        return []
+    }
+    c.state = .Ready
+    let waiting = std.mem.replace(mut c.waiting, .None)
+    if std.mem.replace(mut c.broken, .None) is .Some(why) {
+        if waiting.is_some() { return tell(.MessageFailed { why }) }
+        return tell(.TurnEnded { turn: c.turn, how: .Failed, why })
+    }
+    if move waiting is .Some(text) { return c.save_message(move text) }
+    c.ask_model()
+}
+
+/// The store could not take an entry. Nothing more starts. The functions that run can't be called back,
+/// so the turn ends once they have answered. The results wait for the next message, if one comes.
+priv fn Core.stop_calls(mut c: Core, move why: str) -> Vec<Output> {
+    for at in 0..c.calls.len() {
+        if c.calls[at].stage is .New {
+            c.end_call(at, .Failed, "The function did not run: $why")
+        } else if c.calls[at].stage is .Lost {
+            c.end_call(at, .Unknown, NO_RESULT.clone())
+        }
+    }
+    c.broken = .Some(why)
+    c.go_on()
+}
+
+/// Whether a function runs under this request.
+priv fn Core.runs(c: Core, id: RequestId) -> bool {
+    for call in c.calls { if call.stage is .Running { request } && request == id { return true } }
+    false
+}
+
+priv fn Core.call_ended(mut c: Core, id: RequestId, how: Outcome, move output: str) -> Vec<Output> {
+    for at in 0..c.calls.len() {
+        if !(c.calls[at].stage is .Running { request } && request == id) { continue }
+        c.end_call(at, how, move output)
+        // Otherwise a save is under way, and the result takes its turn.
+        return if c.state is .Running { c.go_on() } else { [] }
+    }
+    []
 }
 
 priv fn Core.save_failed(mut c: Core, move then: Next, move why: str) -> Vec<Output> {
@@ -340,8 +537,9 @@ priv fn Core.save_failed(mut c: Core, move then: Next, move why: str) -> Vec<Out
             tell(.StartFailed { why })
         }
         .BeginTurn => tell(.MessageFailed { why }),
+        .Run { .. } | .GoOn => c.stop_calls(move why),
         // The store can't take an entry, so the ending is told and not saved.
-        .Send { .. } | .EndTurn => tell(.TurnEnded { turn, how: .Failed, why }),
+        .Send { .. } | .Replied => tell(.TurnEnded { turn, how: .Failed, why }),
         .TellEnd { how, why: first } => {
             if how == .Done { return tell(.TurnEnded { turn, how: .Failed, why }) }
             tell(.TurnEnded { turn, how, why: first })
@@ -408,7 +606,7 @@ priv fn Core.received(mut c: Core, id: RequestId, bytes: Vec<u8>) -> Vec<Output>
                 let entry: Entry = .Reply {
                     id: c.entries + 1, call: c.call, model: c.model.name.clone(), output,
                 }
-                outputs.append_move(c.save(move entry, .EndTurn))
+                outputs.append_move(c.save(move entry, .Replied))
                 return outputs
             }
             .Failed { why } => {
@@ -431,7 +629,7 @@ priv fn Core.refusal(c: Core) -> Option<Refusal> {
     match c.state {
         .Closed => .Some(.NotOpen),
         .Blank => .Some(.NeedsInstructions),
-        .Reading { .. } | .Saving { .. } | .Fetching { .. } | .Receiving { .. } => .Some(.Busy),
+        .Reading { .. } | .Saving { .. } | .Fetching { .. } | .Receiving { .. } | .Running => .Some(.Busy),
         .Ready => .None,
     }
 }
@@ -440,7 +638,7 @@ priv fn Core.waits_for(c: Core, id: RequestId) -> bool {
     match c.state {
         .Reading { request } | .Saving { request, .. } => request == id,
         .Fetching { request, .. } | .Receiving { request, .. } => request == id,
-        .Closed | .Blank | .Ready => false,
+        .Closed | .Blank | .Running | .Ready => false,
     }
 }
 
@@ -464,6 +662,7 @@ priv fn Core.opened(mut c: Core) -> Vec<Output> {
 
 /// Carries on with the turn that the log leaves open.
 priv fn Core.finish_turn(mut c: Core) -> Vec<Output> {
+    if !c.calls.is_empty() { return c.begin_calls() }
     if c.reply.is_some() { return c.end_turn(.Done, "") }
     // The request may have been sent, and it must not be paid for twice.
     if c.call != 0 { return c.end_turn(.Unknown, "the log was opened again before the reply was saved") }

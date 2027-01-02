@@ -1,5 +1,5 @@
-/// The functions that a conversation declares. "Functions" in `docs/design.md` says which JSON Schema
-/// keywords the core checks.
+/// The functions that a conversation declares, and the check of a call to one. "Functions" in
+/// `docs/design.md` says which JSON Schema keywords the core checks.
 namespace brainshard
 
 /// A function that the model may be given. The list is fixed when the conversation begins.
@@ -182,8 +182,162 @@ priv fn find_properties_problem(value: std.json.Cursor, at: str) -> Option<str> 
     while properties.next_field()? is .Some(property) {
         let name = property.key_str()?
         let inner = "$at.${excerpt(name)}"
-        if !seen.insert(name) { return .Some("$inner: the property is there twice") }
+        if !seen.insert(name.clone()) { return .Some("$inner: the property is there twice") }
         if find_schema_problem(property.value, inner)? is .Some(why) { return .Some(why) }
     }
     .None
+}
+
+/// Why this call can't run.
+priv fn call_problem(functions: Vec<Function>, call: Call) -> Option<str> {
+    for function in functions {
+        if function.name == call.name { return arguments_problem(function.schema, call.arguments) }
+    }
+    .Some("there is no function ${excerpt(call.name)}")
+}
+
+/// Why these arguments don't match a schema that `schema_problem` has passed.
+priv fn arguments_problem(schema: str, arguments: str) -> Option<str> {
+    let bytes = std.bytes.of_str(arguments)
+    try {
+        // Checks the whole text, and how deep it nests, which bounds the recursion below.
+        std.json.Doc.parse_bytes_with(bytes, .{ surrogates: .Reject })?
+        find_mismatch(.Some(std.json.Cursor.new(std.bytes.of_str(schema))), std.json.Cursor.new(bytes), ROOT)?
+    } catch {
+        bad => .Some("the arguments can't be read: expected ${bad.expected} at byte ${bad.at} of them")
+    }
+}
+
+/// Where `value` differs from `schema`. Without a schema, only a property that is there twice counts.
+priv fn find_mismatch(schema: Option<std.json.Cursor>, value: std.json.Cursor, at: str) -> Option<str> fails { std.json.Bad } {
+    let kind = value.kind()?
+    if schema is .Some(rules) {
+        if rules.get_field("type")? is .Some(wanted) && !has_type(wanted, value)? {
+            return .Some("$at: the type has to be ${quoted(wanted)?}")
+        }
+        if rules.get_field("enum")? is .Some(allowed) && !is_one_of(allowed, value)? {
+            return .Some("$at: has to be one of ${quoted(allowed)?}")
+        }
+    }
+    if kind == .Object { return find_property_mismatch(schema, value, at)? }
+    if kind != .Array { return .None }
+    let inner = rule(schema, "items")?
+    let elements = value
+    while elements.next_elem()? is .Some(element) {
+        if find_mismatch(inner, element, "$at[]")? is .Some(why) { return .Some(why) }
+    }
+    .None
+}
+
+priv fn find_property_mismatch(schema: Option<std.json.Cursor>, value: std.json.Cursor, at: str) -> Option<str> fails { std.json.Bad } {
+    let known = rule(schema, "properties")?
+    let closed = if rule(schema, "additionalProperties")? is .Some(more) { !more.as_bool()? } else { false }
+    let seen = Set<str>.new()
+    let properties = value
+    while properties.next_field()? is .Some(property) {
+        let name = property.key_str()?
+        let inner = "$at.${excerpt(name)}"
+        let found = rule(known, name)?
+        if closed && found.is_none() { return .Some("$inner: the schema has no such property") }
+        // Readers of JSON differ on which of two counts, so the function could go by the other one.
+        if !seen.insert(name.clone()) { return .Some("$inner: the property is there twice") }
+        if find_mismatch(found, property.value, inner)? is .Some(why) { return .Some(why) }
+    }
+    let .Some(required) = rule(schema, "required")? else { return .None }
+    while required.next_elem()? is .Some(one) {
+        let name = one.as_str()?
+        if !seen.contains(name) { return .Some("$at.${excerpt(name)}: the property is missing") }
+    }
+    .None
+}
+
+priv fn rule(schema: Option<std.json.Cursor>, keyword: str) -> Option<std.json.Cursor> fails { std.json.Bad } {
+    let .Some(rules) = schema else { return .None }
+    rules.get_field(keyword)?
+}
+
+priv fn quoted(rule: std.json.Cursor) -> str fails { std.json.Bad } {
+    excerpt(std.text.from_utf8_lossy(rule.raw()?))
+}
+
+/// `wanted` is the name of a type, or a list of them.
+priv fn has_type(wanted: std.json.Cursor, value: std.json.Cursor) -> bool fails { std.json.Bad } {
+    if wanted.kind()? == .Str { return is_of_type(wanted.as_str()?, value)? }
+    let names = wanted
+    while names.next_elem()? is .Some(name) {
+        if is_of_type(name.as_str()?, value)? { return true }
+    }
+    false
+}
+
+priv fn is_of_type(name: str, value: std.json.Cursor) -> bool fails { std.json.Bad } {
+    let kind = value.kind()?
+    match name {
+        "null" => kind == .Null,
+        "boolean" => kind == .Bool,
+        "object" => kind == .Object,
+        "array" => kind == .Array,
+        "number" => kind == .Number,
+        // To JSON Schema, `1.0` and `1e2` are integers.
+        "integer" => kind == .Number && Decimal.read(value.raw()?).exponent >= 0,
+        _ => kind == .Str,
+    }
+}
+
+priv fn is_one_of(allowed: std.json.Cursor, value: std.json.Cursor) -> bool fails { std.json.Bad } {
+    let kind = value.kind()?
+    let values = allowed
+    while values.next_elem()? is .Some(one) {
+        if one.kind()? != kind { continue }
+        let same = match kind {
+            .Null => true,
+            .Bool => one.as_bool()? == value.as_bool()?,
+            .Number => Decimal.read(one.raw()?) == Decimal.read(value.raw()?),
+            .Str => one.as_str()? == value.as_str()?,
+            .Array | .Object => false,
+        }
+        if same { return true }
+    }
+    false
+}
+
+/// A number of any size, exactly: `digits` times ten to the power `exponent`. The digits neither begin
+/// nor end with a zero, so equal numbers have equal fields. Zero has no digits.
+@derive(Eq)
+priv struct Decimal { negative: bool, digits: Vec<u8>, exponent: i64 }
+
+/// Exponents beyond this count as this. No text that fits in memory brings them back near zero.
+priv const MAX_EXPONENT: i64 = 1000000000000000
+
+/// Reads a number of valid JSON.
+priv fn Decimal.read(text: [u8]) -> Decimal {
+    let digits: Vec<u8> = []
+    let places = 0i64
+    let power = 0i64
+    let in_fraction = false
+    let in_power = false
+    let power_negative = false
+    for b in text {
+        if b == '.' {
+            in_fraction = true
+        } else if b == 'e' || b == 'E' {
+            in_power = true
+        } else if b == '-' {
+            if in_power { power_negative = true }
+        } else if b >= '0' && b <= '9' {
+            if in_power {
+                power = std.num.min(power * 10 + (b - '0').to_i64(), MAX_EXPONENT)
+            } else {
+                if in_fraction { places = places + 1 }
+                if b != '0' || !digits.is_empty() { digits.push(b) }
+            }
+        }
+    }
+    let exponent = (if power_negative { -power } else { power }) - places
+    while !digits.is_empty() && digits[digits.len() - 1] == '0' {
+        digits.truncate(digits.len() - 1)
+        exponent = exponent + 1
+    }
+    if digits.is_empty() { return Decimal { negative: false, digits, exponent: 0 } }
+    Decimal { negative: text[0] == '-', digits, exponent }
 }
