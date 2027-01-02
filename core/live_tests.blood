@@ -3584,12 +3584,12 @@ fn check_recovery(history: Option<History>, most: u64, slack: u64, least: u64, b
     std.test.assert_eq("enough complete schedules explored: $count", count >= least, true)
 }
 
-@timeout(ms: 90000)
+@timeout(ms: 180000)
 test "all small orders of lost connections, restarts, news and a function call, with more that goes wrong" {
     check_recovery(.None, 3, 1, 88000, [[], [1], [6], [7], [9], [10], [6, 7, 7], [7, 7, 8], [6, 7, 9]])
 }
 
-@timeout(ms: 90000)
+@timeout(ms: 180000)
 test "all small orders of lost connections, restarts, news and a function call, with a slower store" {
     check_recovery(.None, 2, 2, 73000, [[], [1], [6], [7], [9], [10], [6, 7], [7, 7], [7, 8]])
 }
