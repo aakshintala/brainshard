@@ -868,7 +868,7 @@ Every line of test code has to pay for itself many times over.
   3. *The finished library,* in Python and in a web page: a few of the core's cases, to prove the wiring.
 - **The harness does the multiplying.** The core's harness runs each case straight through, then again from every start of its log, as if the program had been killed there, and checks the rules each time: nothing is sent before its `model_call` is saved, or twice for one; each request holds what the log up to it leads to; every turn ends once; no function starts before its `function_run` is saved, or twice unless it is safe to repeat; each call has one result; a log that the core wrote opens again; and late, repeated or older answers change nothing. What a restart should do follows from the last entry, so a case does not say it. A case with functions says what each one returns and in which order. After a restart a safe function may run again and results may come in another order, so those logs are compared without their `function_run` entries and numbers. A case about the policy says what the policy answers. It is restarted from every start of its log with each answer, for an app with and without a policy; the harness works out how the turn must end, and does not compare the rest of the log. It also checks that each question is saved before it is asked, that a model call or a function has its saved yes, that the question about a function call names the right earlier call, that the limits reach the service and the host, that each allowed call has its usage, and that each turn has its ending in the log before the next message. A new check in the harness covers every case already written.
 - **Live sessions have their own harness for the core,** in `core/live_tests.blood`, because their connection stays open while other requests come and go. A case says what happens and lists what the host did, the events and the log. The harness checks that the opening and a yes are saved before the connection is asked for, and that nothing is sent on a closed one. It starts again from every start of each case's log, with the saves and answers after that failing in turn, and another session must then open and close. With functions, it also checks that none starts before its run is saved, that no call runs twice, and that each call in the log has exactly one result at the end, with one `live_handed` at most. The same result may still be sent more than once: the harness allows that only after the session was ready again on a new connection, and the explorations of recovery check that no reply has begun since it was last sent. Cases about going on after a lost connection cover it while nothing happens, during replies and while functions run, with failed saves, refusals and damaged messages. They too start again from every start of their logs. A table of logs says exactly what opening each of them does. The orders of playback, interruptions, function calls, news, saves, lost connections, restarts and crashes are explored too ("Model checking").
-- **Single calls have their own harness for the core too,** in `core/single_tests.blood`, because their inputs and their log are their own. A case says what the policy and the service do, and what fails or comes in while which request waits. The harness checks that `single_sending` is the last entry when the request is sent, after a saved yes if there is a policy. It opens every start of each case's log again: the request may then be sent only if that start holds no `single_sending`, no ending and no "no", and the log must end with one ending and a cost. The damaged replies are those of the core's table. For media, each reply in JSON is also cut at every byte and gets wrong bytes at every place. One image case is a recorded request and reply. The other replies of the media services are written by hand, in the shape of OpenAI's published description. Orders of events are not explored yet.
+- **Single calls have their own harness for the core too,** in `core/single_tests.blood`, because their inputs and their log are their own. A case says what the policy and the service do, and what fails or comes in while which request waits. The harness checks that `single_sending` is the last entry when the request is sent, after a saved yes if there is a policy. It opens every start of each case's log again: the request may then be sent only if that start holds no `single_sending`, no ending and no "no", and the log must end with one ending and a cost. The damaged replies are those of the core's table. For media, each reply in JSON is also cut at every byte and gets wrong bytes at every place. One image case is a recorded request and reply. The other replies of the media services are written by hand, in the shape of OpenAI's published description. "Model checking" below says which orders of events and crashes are explored.
 - **Tests of the core go only through its outer door:** inputs in, requests and events out. They never look inside. If the door changes, the harness is adapted and the cases stay as they are.
 - **A harness grows when a case needs it.** It is not designed in full beforehand. Cases saved from a session driven by hand are rows of the same table, in `core/saved_tests.blood`.
 - **The time to compile the tests is one of the figures measured on every merge.**
@@ -1026,6 +1026,49 @@ They leave this out:
 - More than one call, a function that fails, and a second piece of news.
 
 They follow each state once. The state is the log, the pending request, whether the connection is open and ready, the reply that the service has begun or was asked for, what it got, what it was told and what it answered, whether the function runs or has returned, which extra things happened, whether a save failed, where the log ended at the crash, and what happened since the core last had nothing to save. A crash at the same log, after the same extra things, return and answers, is made once.
+
+Run `blood test core/single_tests.blood` for single calls. Two explorations, one without a policy and one with it, each follow a call that makes text, one that makes an image and one that makes speech, from an empty log. The host sends as soon as it is asked to. In between, in every order:
+
+- The store answers the request that is waiting, or fails at it.
+- The policy says yes, with limits, or no, or it waits and then decides.
+- The reply comes piece by piece. For text these are the status, the words, and the last message with the usage. For an image they are the status, what the host stored, the rest of the body with the usage, and the end. Speech is over once it is stored.
+- The reply ends early: the connection is lost, the service refuses, the host can't store the media, the policy's time runs out, or the host can't keep that time.
+- The app cancels, also while a save or the policy is waited for.
+- The host gives a price, and later another, as soon as the log says that the request was sent.
+- After a failure to open the log or to save the call, the app tries again.
+
+The program can also crash at every one of these steps: between two pieces of a reply, after the ending, and after a save reached the store but before the answer. The log is then opened again, and the same goes on. The bounds, for one whole run with its restarts, are:
+
+| | Failures of the store or the policy | Crashes | Waits of the policy, cancels and prices, of each |
+| --- | --- | --- | --- |
+| Without a policy | 2 | 2 | 2 (no waits) |
+| With a policy | 2 | 2 | 1 |
+
+The harness checks that:
+
+- the request is sent at most once over all restarts, only when `single_sending` is the last entry in the log, with a policy only after a saved yes, and with its limits;
+- the ending says what happened to the call, with what the host stored. It is `unknown` if the log has `single_sending` and no ending when it is opened;
+- an ending or a cost is told as saved only if the log has it, and as unsaved only when a save has just failed;
+- a call that was sent never costs `nothing`, and each cost that is saved has exactly the newest figures that the host gave, and older ones that were saved, also over a crash. The harness works these out itself and does not read them from the log;
+- no save or other request waits while a reply is open: figures that come during it are saved after the ending. So a reply never overlaps with the save of a cost, and there is no such order to explore;
+- a cancel, a price, a second call or a second opening is refused exactly when it can't be used, and then changes nothing. The same holds for an answer to a request that the core has moved on from;
+- a run never stops before the call has an ending, which was told;
+- the log then opens again, twice, with what it had unchanged, one ending, and nothing sent for a second time.
+
+Each exploration also has a list of the endings, with the basis of the cost, that it must reach, so it can't pass by exploring too little.
+
+They leave this out:
+
+- More than these bounds.
+- A save that fails although the entry reached the store, or that reaches it only after the restart.
+- Messages that are cut elsewhere, or damaged. Cases cover these.
+- Transcripts, estimates, a yes without limits, a limit on tokens for media, other errors of the service, and a log of more than one page. Cases cover these.
+- An app that changes the call or the policy between two starts.
+- Whether the host really closes the connection when it is told to, and what a real service does or charges.
+
+A cancel is not in the log until its ending is. If the program crashes before that, the call goes on when the log is opened again, unless `single_sending` was saved. The explorations allow this.
+
+They follow each state once. The state is the log, the pending request, whether the reply is open and which pieces came, what has decided the ending, whether the app cancelled, the last ending and cost that were told, the last price, how often the request was sent, and how often each thing in the table happened. If the core kept something else, these explorations could miss it.
 
 ### CI
 

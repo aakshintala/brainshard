@@ -654,6 +654,10 @@ struct SingleWorld {
     timer: Option<(RequestId, u64)> = .None,
     /// The question that the policy has put off.
     parked: Option<u64> = .None,
+    /// The reply comes in pieces, when the test says so, and not at once.
+    held: bool = false,
+    /// The request whose reply is still to come, if it is held.
+    open: Option<RequestId> = .None,
     events: Vec<SingleEvent> = [],
 }
 
@@ -764,7 +768,7 @@ fn SingleWorld.answer(mut w: SingleWorld) needs { std.test.Asserts } {
         }
         _ => { assert false }
     }
-    w.ignores(id)
+    if w.open.is_none() { w.ignores(id) }
 }
 
 fn SingleWorld.stream(mut w: SingleWorld, id: RequestId) needs { std.test.Asserts } {
@@ -777,6 +781,10 @@ fn SingleWorld.stream(mut w: SingleWorld, id: RequestId) needs { std.test.Assert
     // The limits of that yes reach the host.
     let seconds = if w.timer is .Some((_, seconds)) { "$seconds" } else { "" }
     std.test.assert_eq("seconds", seconds, number_after(w.store[last - 1], "\"seconds\":"))
+    if w.held {
+        w.open = .Some(id)
+        return
+    }
     let .Some(reply) = w.reply.clone() else {
         std.test.assert_eq("nothing may be sent", w.store, [])
         return
@@ -928,3 +936,505 @@ test "no damage to a reply about media stops a single call" {
         }
     }
 }
+
+/// A choice at one moment of an exploration.
+@derive(Copy, Eq, Show)
+enum SingleMove {
+    /// The store answers.
+    Answer,
+    /// The store or the policy can't do what it was asked.
+    Fail,
+    /// The policy answers. A yes has limits.
+    Yes, No, Wait,
+    Crash,
+    /// The store has written the entry, and the program dies before it hears that.
+    CrashWritten,
+    /// The next piece of the reply. See `SingleRun.piece`.
+    Piece,
+    Lose,
+    /// The service answers with an error.
+    Refuse,
+    NotStored,
+    TimeUp,
+    TimerBreaks,
+    Cancel,
+    /// The host gives a price: 2500, and then 5000.
+    Price,
+    /// The app tries again after the log or the call failed.
+    Again,
+}
+
+/// One schedule as it is replayed, and what the host knows of it. What a restart forgets is reset by `restart`.
+struct SingleRun {
+    w: SingleWorld,
+    label: str,
+    fails: u64 = 0,
+    crashes: u64 = 0,
+    waits: u64 = 0,
+    cancels: u64 = 0,
+    prices: u64 = 0,
+    /// How the call has to end, once something has decided it.
+    cause: Option<SingleEnding> = .None,
+    /// The app has given the call up before it was sent.
+    cancelled: bool = false,
+    /// And that was while `single_sending` was saved.
+    taken_back: bool = false,
+    /// Pieces of the reply that came.
+    pieces: u64 = 0,
+    /// The reply came to its end.
+    whole: bool = false,
+    stored: bool = false,
+    /// The last price that the host gave.
+    price: u64 = 0,
+    /// The cost that the pending save must write, worked out when the store was asked and not read from its line.
+    due: Cost = Cost { basis: .Nothing },
+    /// The figures of the last cost that was due and reached the store. A restart keeps them.
+    kept: Figures = Figures {},
+    /// Events that were checked.
+    heard: u64 = 0,
+}
+
+/// What an exploration is about, and what it has found.
+struct SingleSearch {
+    call: SingleCall,
+    policy: bool,
+    /// How often in a run the policy waits, the app cancels, and the host gives a price: so often each.
+    most: u64,
+    seen: Set<str> = Set<str>.new(),
+    /// How the calls ended, with the basis of the cost.
+    endings: Set<str> = Set<str>.new(),
+    count: u64 = 0,
+}
+
+const SINGLE_FAILS: u64 = 2
+const SINGLE_CRASHES: u64 = 2
+
+fn single_price(n: u64) -> SingleInput {
+    .CostKnown { figures: Figures { price: .Some(Price { billionths: n * 2500, currency: "USD" }) } }
+}
+
+/// The last entry of this kind, or "".
+fn last_of(log: Vec<str>, kind: str) -> str {
+    let found = ""
+    for line in log { if is_kind(line, kind) { found = line.clone() } }
+    found
+}
+
+/// The line of an ending or a cost that the app was told of.
+fn single_told_line(event: SingleEvent, id: u64) -> str {
+    match event {
+        .Ended { how, why, text, media, .. } => {
+            let rest = if why.is_empty() { "" } else { ",\"why\":${std.json.encode(why)}" }
+            if !text.is_empty() { rest = "$rest,\"text\":${std.json.encode(text)}" }
+            if !media.is_empty() { rest = "$rest,\"media\":${std.json.encode(media)}" }
+            "{\"kind\":\"single_ended\",\"id\":$id,\"call\":2,\"how\":${std.json.encode(how)}$rest}"
+        }
+        .Cost { cost, .. } => {
+            let all = if cost.figures is .Some(figures) { std.json.encode(figures) } else { "" }
+            cost_line(id, quoted_after(std.json.encode(cost.basis), "\""), all)
+        }
+        _ => "",
+    }
+}
+
+/// The app is told that something is saved only when the log has it. The last cost counts.
+fn told_as_saved(label: str, event: SingleEvent, log: Vec<str>) needs { std.test.Asserts } {
+    let line = last_of(log, if event is .Cost { .. } { "single_cost" } else { "single_ended" })
+    let id = std.num.parse_u64(number_after(line, "\"id\":")) ?? 0
+    std.test.assert_eq("$label: told as saved", single_told_line(event, id), line)
+}
+
+/// The entry that the store is asked to save, or "".
+fn SingleRun.saving(r: SingleRun) -> str {
+    if r.w.asked is .Some((_, .Save { line, .. })) { line.clone() } else { "" }
+}
+
+fn SingleRun.logged(r: SingleRun, kind: str) -> bool { count(r.w.store, kind) > 0 }
+
+/// Why the call can't be given up or paid for yet: it is not in this core.
+fn SingleRun.absent(r: SingleRun) -> Option<SingleRefusal> {
+    if r.w.asked is .Some((_, .Read { .. })) { return .Some(.NotOpen) }
+    if r.w.events.is_empty() { return .None }
+    match r.w.events[r.w.events.len() - 1] {
+        .OpenFailed { .. } => .Some(.NotOpen),
+        .MakeFailed { .. } => if r.w.asked.is_none() { .Some(.NoCall) } else { .None },
+        _ => .None,
+    }
+}
+
+/// The ending was told or is being saved, so no cancel can change it.
+fn SingleRun.over(r: SingleRun) -> bool {
+    if r.logged("single_ended") || is_kind(r.saving(), "single_ended") { return true }
+    for event in r.w.events { if event is .Ended { .. } { return true } }
+    false
+}
+
+/// The log says that the request was sent, and this core does not know better.
+fn SingleRun.may_cost(r: SingleRun) -> bool {
+    r.logged("single_sending") && !r.taken_back && !last_of(r.w.store, "single_cost").contains("\"nothing\"")
+}
+
+/// Nothing waits, and the app was told how the call ended.
+fn SingleRun.finished(r: SingleRun) -> bool {
+    r.w.asked.is_none() && r.w.open.is_none() && r.w.parked.is_none() && r.absent().is_none() && r.over()
+}
+
+/// A new program opens the log.
+fn SingleRun.restart(mut r: SingleRun) needs { std.test.Asserts } {
+    let old = r.w.clone_host()
+    r.w = move old
+    r.cause = if r.logged("single_sending") && !r.logged("single_ended") { .Some(.Unknown) } else { .None }
+    r.cancelled = false
+    r.taken_back = false
+    r.pieces = 0
+    r.whole = false
+    r.stored = false
+    r.price = 0
+    r.heard = 0
+    r.w.give(.Open)
+}
+
+/// The same host with a new core, which has the next run number.
+fn SingleWorld.clone_host(w: SingleWorld) -> SingleWorld {
+    let run = w.run + 1
+    SingleWorld {
+        single: if w.policy { Single.with_policy(run) } else { Single.new(run) }, run, page: w.page, policy: w.policy,
+        call: w.call.clone(), store: w.store.clone(), decisions: [], reply: .None, stores: [], store_fails: false, acts: [],
+        sent: w.sent.clone(), held: true,
+    }
+}
+
+/// A text call gets its status, its words, and then its last message with the usage. An image gets its status, what
+/// the host stored, the rest of the body with the usage, and the end. Speech is over once it is stored.
+fn SingleRun.piece(mut r: SingleRun, id: RequestId) needs { std.test.Asserts } {
+    let n = r.pieces
+    r.pieces = n + 1
+    if n == 0 { return r.w.give(.Status { id, status: 200 }) }
+    let .Some(makes) = r.w.call.makes.clone() else {
+        let body = used(hi()).body
+        let cut = body.find("event: response.completed") ?? 0
+        r.whole = n == 2
+        return r.w.give(.Bytes { id, bytes: std.bytes.of_str(if n == 1 { body[0..cut] } else { body[cut..body.len()] }) })
+    }
+    let speech = makes is .Speech { .. }
+    if n == 1 {
+        r.stored = true
+        r.whole = speech
+        r.w.give(.Stored { id, media: if speech { SOUND } else { PICTURE } })
+    } else if n == 2 {
+        r.w.give(.Bytes { id, bytes: std.bytes.of_str(IMAGE_REPLY) })
+    } else {
+        r.whole = true
+        r.w.give(.End { id })
+    }
+}
+
+/// Does one thing to the reply that is open. Most of them end it.
+fn SingleRun.hear(mut r: SingleRun, one: SingleMove) needs { std.test.Asserts } {
+    let .Some(id) = r.w.open else { assert false; return }
+    let timer = if r.w.timer is .Some((timer, _)) { timer } else { RequestId { run: 0, n: 0 } }
+    match one {
+        .Piece => {
+            r.piece(id)
+            if !r.whole { return }
+            r.cause = .Some(.Done)
+        }
+        .Lose => {
+            r.cause = .Some(.Unknown)
+            r.w.give(.Failed { id, why: "connection lost" })
+        }
+        .Refuse => {
+            r.cause = .Some(.Failed)
+            r.w.give(.Status { id, status: 400 })
+            r.w.give(.Bytes { id, bytes: std.bytes.of_str("{\"error\":{\"message\":\"Not that\"}}") })
+            r.w.give(.End { id })
+        }
+        .NotStored => {
+            r.cause = .Some(.Lost)
+            r.w.give(.NotStored { id, why: "disk full" })
+        }
+        .Cancel => {
+            r.cause = .Some(.Cancelled)
+            r.w.give(.Cancel)
+        }
+        _ => {
+            r.cause = .Some(.Unknown)
+            r.w.give(if one == .TimeUp { .TimeUp { id: timer } } else { .Failed { id: timer, why: "no clock" } })
+        }
+    }
+    r.w.open = .None
+    r.w.timer = .None
+    r.w.ignores(id)
+    r.w.ignores(timer)
+}
+
+fn SingleRun.act(mut r: SingleRun, one: SingleMove) needs { std.test.Asserts } {
+    let line = r.saving()
+    if is_kind(line, "single_cost") && (one == .Answer || one == .CrashWritten) { r.kept = r.due.figures.clone() ?? Figures {} }
+    match one {
+        .Answer => {
+            r.taken_back = r.taken_back || (r.cancelled && is_kind(line, "single_sending"))
+            r.w.answer()
+        }
+        .Fail => {
+            r.fails = r.fails + 1
+            let before_sending = is_kind(line, "single_question") || is_kind(line, "policy_answer") || is_kind(line, "single_sending")
+            if before_sending { r.cause = .Some(if r.cancelled { .Cancelled } else { .Failed }) }
+            if is_kind(line, "single_ended") && r.may_cost() { r.cause = .Some(.Unknown) }
+            if is_kind(line, "format") || is_kind(line, "single_call") { r.cancelled = false }
+            let at = if !line.is_empty() { "save ${r.w.store.len() + 1}" } else if r.w.asked is .Some((_, .Read { .. })) { "read" } else { "policy" }
+            r.w.acts = [fails(at)]
+            r.w.answer()
+            assert r.w.acts.is_empty()
+        }
+        .Yes | .No | .Wait => {
+            // No limit on tokens can be kept for media.
+            let limit = if r.w.call.makes.is_some() { Limit { seconds: .Some(30) } } else { LIMITS }
+            let decision: Decision = match one {
+                .Yes => .Yes { limit },
+                .No => .No { why: "No" },
+                _ => .Wait,
+            }
+            if one == .Wait { r.waits = r.waits + 1 }
+            r.w.decisions = [decision]
+            if r.w.parked is .Some(question) { r.w.decide(question) } else { r.w.answer() }
+        }
+        .Crash | .CrashWritten => {
+            r.crashes = r.crashes + 1
+            if one == .CrashWritten { r.w.store.push(line.clone()) }
+            r.restart()
+        }
+        .Cancel => {
+            r.cancels = r.cancels + 1
+            if r.w.open.is_some() {
+                r.hear(one)
+            } else {
+                r.cancelled = true
+                r.w.parked = .None
+                // The core no longer waits for the policy.
+                if r.w.asked is .Some((_, .AskPolicy { .. })) { r.w.asked = .None }
+                r.w.give(.Cancel)
+            }
+        }
+        .Price => {
+            r.prices = r.prices + 1
+            r.price = r.prices * 2500
+            r.w.give(single_price(r.prices))
+        }
+        .Again => if r.absent() == .Some(.NotOpen) { r.w.give(.Open) } else { r.w.give(.Make { call: r.w.call.clone() }) },
+        _ => r.hear(one),
+    }
+    // The host sends at once.
+    if r.w.asked is .Some((_, .Send { .. })) || r.w.asked is .Some((_, .SendMedia { .. })) { r.w.answer() }
+    // A price that comes during a save gets an entry of its own, so what is due stays.
+    if is_kind(r.saving(), "single_cost") && r.saving() != line { r.due = r.cost() }
+    r.check(one == .Fail)
+}
+
+/// What has to be true after every choice. `failed` says that the last one was a failure.
+fn SingleRun.check(mut r: SingleRun, failed: bool) needs { std.test.Asserts } {
+    let label = r.label.clone()
+    std.test.assert_eq("$label: sent more than once", r.w.sent.len() > 1, false)
+    while r.heard < r.w.events.len() {
+        let event = r.w.events[r.heard].clone()
+        r.heard = r.heard + 1
+        match event {
+            .Ended { how, saved, .. } => if saved { told_as_saved(label, event, r.w.store) } else {
+                std.test.assert_eq("$label: a save failed", failed, true)
+                std.test.assert_eq("$label: the unsaved ending", r.expected(), .Some(how))
+            },
+            .Cost { cost, saved } => {
+                if saved { told_as_saved(label, event, r.w.store) } else { std.test.assert_eq("$label: a save failed", failed, true) }
+                if !r.w.sent.is_empty() { std.test.assert_eq("$label: a call that was sent is free", cost.basis == .Nothing, false) }
+            }
+            .Made { .. } | .Opened { .. } => std.test.assert_eq("$label: the call is saved", r.logged("single_call"), true),
+            .MakeFailed { .. } | .OpenFailed { .. } => std.test.assert_eq("$label: something failed", failed, true),
+            .LogRefused { .. } | .Refused { .. } => std.test.assert_eq("$label: $event", true, false),
+            .NeedsCall | .Text { .. } => {}
+        }
+    }
+    // The cost is saved after the ending, so a reply and a save never overlap, and `choices` need not mix them.
+    std.test.assert_eq("$label: a request while the reply is open", r.w.open.is_some() && r.w.asked.is_some(), false)
+    let line = r.saving()
+    if is_kind(line, "single_ended") { r.check_ending(line) }
+    if is_kind(line, "single_cost") {
+        let due = single_told_line(.Cost { cost: r.due.clone(), saved: true }, r.w.store.len() + 1)
+        std.test.assert_eq("$label: the cost to save", line, due)
+    }
+    if r.finished() { r.check_cost() }
+    r.refusals()
+}
+
+fn SingleRun.expected(r: SingleRun) -> Option<SingleEnding> {
+    if r.cause.is_some() { return r.cause }
+    if r.cancelled { return .Some(.Cancelled) }
+    if last_of(r.w.store, "policy_answer").contains("\"how\":\"no\"") { .Some(.Failed) } else { .None }
+}
+
+/// The ending that is about to be saved says what happened, as far as this core can know.
+fn SingleRun.check_ending(r: SingleRun, line: str) needs { std.test.Asserts } {
+    let .Some(how) = r.expected() else { std.test.assert_eq("${r.label}: nothing ended it", line, ""); return }
+    let why = quoted_after(line, "\"why\":\"")
+    std.test.assert_eq("${r.label}: a reason", why.is_empty(), how == .Done)
+    if how == .Cancelled { why = CANCELLED.clone() }
+    // This core did not send it, and the log says that one did.
+    if how == .Unknown && r.w.open.is_none() && r.w.events[0] is .Opened { .. } && r.pieces == 0 && why.starts_with("the log") { why = NEVER_SAVED.clone() }
+    let speech = r.w.call.makes is .Some(.Speech { .. })
+    let media: Vec<Media> = if !r.stored { [] } else if speech { [SOUND] } else { [PICTURE] }
+    let text = if how == .Done && r.w.call.makes.is_none() { "Hi" } else { "" }
+    let id = r.w.store.len() + 1
+    std.test.assert_eq("${r.label}: the ending", line, single_told_line(.Ended { how, why, text, media, saved: true }, id))
+}
+
+/// What the call costs, from what the host gave since the program started and the figures that were saved before.
+fn SingleRun.cost(r: SingleRun) -> Cost {
+    let speech = r.w.call.makes is .Some(.Speech { .. })
+    let figures = Figures {
+        tokens: if r.whole && !speech { TOKENS } else { r.kept.tokens },
+        price: if r.price != 0 { .Some(Price { billionths: r.price, currency: "USD" }) } else { r.kept.price.clone() },
+    }
+    if figures.tokens.is_some() || figures.price.is_some() { return Cost { basis: .Given, figures: .Some(figures) } }
+    Cost { basis: if r.may_cost() { .Unknown } else { .Nothing } }
+}
+
+/// Once nothing waits, the app was told that cost last.
+fn SingleRun.check_cost(r: SingleRun) needs { std.test.Asserts } {
+    let told: Option<Cost> = .None
+    for event in r.w.events { if event is .Cost { cost, .. } { told = .Some(cost.clone()) } }
+    std.test.assert_eq("${r.label}: the cost", told, .Some(r.cost()))
+}
+
+/// Gives what can't be used now. The replay goes on after it, so it also shows that it changed nothing.
+fn SingleRun.refusals(mut r: SingleRun) needs { std.test.Asserts } {
+    let label = r.label.clone()
+    let absent = r.absent()
+    let rows: Vec<(SingleInput, Option<SingleRefusal>)> = [
+        (.Cancel, if absent.is_some() { absent } else if r.over() { .Some(.TooLate) } else { .None }),
+        (single_price(9), if absent.is_some() { absent } else if r.may_cost() { .None } else { .Some(.NotSent) }),
+        (.Make { call: r.w.call.clone() }, if absent == .Some(.NoCall) { .None } else if absent.is_some() { absent } else { .Some(.AlreadyMade) }),
+        (.Open, if absent == .Some(.NotOpen) && r.w.asked.is_none() { .None } else { .Some(.AlreadyOpen) }),
+    ]
+    for (input, why) in rows {
+        let .Some(why) = why else { continue }
+        let wanted: Vec<SingleOutput> = [.Tell { event: .Refused { why } }]
+        std.test.assert_eq("$label: $input is refused", r.w.single.step(input.clone()), wanted)
+    }
+    let asking = r.w.parked.is_some() || r.w.asked is .Some((_, .AskPolicy { .. }))
+    if !asking { assert r.w.single.step(.Decided { question: 3, decision: yes() }).is_empty() }
+}
+
+/// All that can still matter to what follows, as the host sees it. The core can't be looked into.
+fn SingleRun.state(r: SingleRun) -> str {
+    let request = if r.w.asked is .Some((_, request)) { "$request" } else { "" }
+    let ended = ""
+    let cost = ""
+    for event in r.w.events {
+        if event is .Ended { .. } { ended = "$event" }
+        if event is .Cost { .. } { cost = "$event" }
+    }
+    "${r.fails} ${r.crashes} ${r.waits} ${r.cancels} ${r.prices} ${r.cause} ${r.cancelled} ${r.taken_back} ${r.pieces} ${r.whole} ${r.stored} ${r.price} ${r.w.sent.len()} ${r.w.open.is_some()} ${r.w.parked} ${r.absent()} $ended $cost $request\n${std.text.join(r.w.store, "\n")}"
+}
+
+fn SingleRun.choices(r: SingleRun, most: u64) -> Vec<SingleMove> {
+    let all: Vec<SingleMove> = []
+    let more = r.fails < SINGLE_FAILS
+    let asks = r.w.asked is .Some((_, .AskPolicy { .. }))
+    if asks || r.w.parked.is_some() {
+        all.append_move([.Yes, .No])
+        if asks && r.waits < most { all.push(.Wait) }
+    } else if r.w.asked.is_some() {
+        all.push(.Answer)
+    } else if r.w.open.is_some() {
+        all.append_move([.Piece, .Lose])
+        if r.pieces == 0 { all.push(.Refuse) }
+        if r.pieces == 1 && r.w.call.makes.is_some() { all.push(.NotStored) }
+        if r.w.timer.is_some() { all.append_move([.TimeUp, .TimerBreaks]) }
+    } else if r.absent().is_some() {
+        all.push(.Again)
+    }
+    if all.is_empty() { return all }
+    if r.w.asked.is_some() && more { all.push(.Fail) }
+    all
+}
+
+/// Replays a schedule on a fresh core, checks it after every choice, and goes on with each choice that is left.
+/// "Model checking" in `docs/design.md` says what this leaves out.
+fn explore_single(trace: Vec<SingleMove>, mut s: SingleSearch) needs { std.test.Asserts } {
+    let host = SingleWorld {
+        single: Single.new(0), run: 0, page: 100, policy: s.policy, call: s.call.clone(), store: [], decisions: [],
+        reply: .None, stores: [], store_fails: false, acts: [],
+    }
+    let r = SingleRun { w: move host, label: "single schedule $trace" }
+    r.restart()
+    for one in trace { r.act(one) }
+    if !s.seen.insert(r.state()) { return }
+    assert trace.len() < 80
+    let choices = r.choices(s.most)
+    let finished = r.finished()
+    std.test.assert_eq("${r.label}: the call is stuck", choices.is_empty(), finished)
+    if r.absent().is_none() {
+        if !r.over() && !r.cancelled && r.cancels < s.most { choices.push(.Cancel) }
+        if r.may_cost() && r.prices < s.most { choices.push(.Price) }
+    }
+    if r.crashes < SINGLE_CRASHES {
+        choices.push(.Crash)
+        if !r.saving().is_empty() { choices.push(.CrashWritten) }
+    }
+    if finished { s.finish(r) }
+    for one in choices {
+        let next = trace.clone()
+        next.push(one)
+        explore_single(next, mut s)
+    }
+}
+
+/// The log is opened again, and now all goes well. What it already said stays, and nothing is sent for a second time.
+fn SingleSearch.finish(mut s: SingleSearch, r: SingleRun) needs { std.test.Asserts } {
+    let label = r.label.clone()
+    let n = r.w.store.len()
+    let again = SingleCase { name: label.clone(), call: s.call.clone(), policy: s.policy, reply: .Some(hi()), events: [], log: [] }
+    let w = play_single(again, r.w.run + 1, 100, r.w.store)
+    std.test.assert_eq("$label: the log stays", w.store.slice(0, n), r.w.store)
+    std.test.assert_eq("$label: sent again", w.sent.len() > 0 && r.logged("single_sending"), false)
+    std.test.assert_eq("$label: endings", count(w.store, "single_ended"), 1)
+    if r.logged("single_cost") { std.test.assert_eq("$label: nothing is left to save", w.store.len(), n) }
+    if r.logged("single_sending") && !r.logged("single_ended") {
+        std.test.assert_eq("$label: the ending", w.store[n], ended_line(n + 1, "unknown", NEVER_SAVED))
+    }
+    for event in w.events { if event is .Ended { .. } { told_as_saved(label, event, w.store) } }
+    let last = play_single(again, r.w.run + 2, 100, w.store)
+    std.test.assert_eq("$label: opened once more", last.store, w.store)
+    assert last.sent.is_empty()
+    if r.logged("single_cost") {
+        let how = quoted_after(last_of(w.store, "single_ended"), "\"how\":\"")
+        s.endings.insert("$how ${quoted_after(last_of(w.store, "single_cost"), "\"basis\":\"")}")
+    }
+    s.count = s.count + 1
+}
+
+/// Explores a call that makes text, an image or speech. They must reach each of these endings, with the basis of the cost.
+fn explore_single_calls(policy: bool, most: u64) needs { std.test.Asserts } {
+    for call in [ONE_CALL, IMAGE_CALL, SPEECH_CALL] {
+        let s = SingleSearch { call: call.clone(), policy, most }
+        explore_single([], mut s)
+        let found: Vec<str> = []
+        for ending in s.endings.items_view() { found.push(ending.clone()) }
+        found.sort()
+        let endings: Vec<str> = ["cancelled given", "cancelled nothing", "cancelled unknown", "done given", "done unknown", "failed given"]
+        // Before the request is sent, only a no can end a call as failed in the log.
+        if policy { endings.push("failed nothing") }
+        endings.push("failed unknown")
+        // Only the host of a media call can fail to store the result.
+        if call.makes.is_some() { endings.append_move(["lost given", "lost unknown"]) }
+        endings.append_move(["unknown given", "unknown unknown"])
+        std.test.assert_eq("endings of ${std.json.encode(call)}", found, endings)
+        std.test.assert_eq("enough ends of ${std.json.encode(call)} explored", s.count >= 4000, true)
+    }
+}
+
+// Each harm here costs money or hides it: a request sent twice or after a "no", or an ending or a cost that is not true.
+@timeout(ms: 180000)
+test "all small schedules and crashes of a single call" { explore_single_calls(false, 2) }
+
+@timeout(ms: 180000)
+test "all small schedules and crashes of a single call with a policy" { explore_single_calls(true, 1) }
