@@ -538,6 +538,9 @@ priv fn Core.cut_live(mut c: Core, how: LiveEnd, move code: str, move why: str) 
 /// again does so too, and then knows only what the log says.
 fn Core.live_unsaved(mut c: Core, move untold: Vec<Event>, move why: str) -> Vec<Output> {
     let outputs = c.cut_live(.Failed, "", why.clone())
+    // What the log already decides about a call still holds.
+    c.check_calls()
+    c.obey_all()
     c.end_pending(why)
     let facts = move untold
     facts.append_move(move std.mem.replace(mut c.live.facts, []))

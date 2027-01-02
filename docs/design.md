@@ -274,7 +274,7 @@ The app can also be told `refused`, when the policy said no. The log then has th
 
 **When a save fails,** the session closes as failed, and the app is told that and what was heard. An end that was already decided keeps its own reason. Before the next message or session, the core saves the end that the log lacks, and before that how each reply in the log was finished, heard or interrupted. It does not tell them again. A reply whose beginning is not in the log is left out. So is what a person said, news, and a usage report, that could not be saved, but the sum in `live_closed` counts it. An entry that is not in the log does not count, so a yes that could not be saved opens nothing.
 
-The same goes for functions: calls whose `live_calls` could not be saved never run, though the app is told of them, and a call whose run could not be saved does not start. The app is told that the session closed once no function runs. The results that the log lacks are saved with the end, before it.
+The same goes for functions: calls whose `live_calls` could not be saved never run, though the app is told of them, and a call whose run could not be saved does not start. The app is told that the session closed once no function runs. The results that the log lacks are saved with the end, before it. A call that has a no in the log, or that fails its check, is still `refused` with its reason.
 
 **After a crash,** opening the log leads to this:
 
@@ -760,7 +760,7 @@ Every line of test code has to pay for itself many times over.
   2. *Each service connector:* recorded messages in, their meaning out, and damaged messages. For OpenAI's Realtime API it is `core/realtime_tests.blood`. It cuts one recorded message of each type at every byte and puts wrong bytes at every place. The recordings are in `core/recordings`: a talk with an interruption and three refusals, and a talk whose connection was lost and replaced. Each connection is a case of its own, and its recorded end is given to the connector like its messages. They are unchanged, and only those that a test uses are there. Tests may read files for this; the core itself may not.
   3. *The finished library,* in Python and in a web page: a few of the core's cases, to prove the wiring.
 - **The harness does the multiplying.** The core's harness runs each case straight through, then again from every start of its log, as if the program had been killed there, and checks the rules each time: nothing is sent before its `model_call` is saved, or twice for one; each request holds what the log up to it leads to; every turn ends once; no function starts before its `function_run` is saved, or twice unless it is safe to repeat; each call has one result; a log that the core wrote opens again; and late, repeated or older answers change nothing. What a restart should do follows from the last entry, so a case does not say it. A case with functions says what each one returns and in which order. After a restart a safe function may run again and results may come in another order, so those logs are compared without their `function_run` entries and numbers. A case about the policy says what the policy answers. It is restarted from every start of its log with each answer, for an app with and without a policy; the harness works out how the turn must end, and does not compare the rest of the log. It also checks that each question is saved before it is asked, that a model call or a function has its saved yes, that the question about a function call names the right earlier call, that the limits reach the service and the host, that each allowed call has its usage, and that each turn has its ending in the log before the next message. A new check in the harness covers every case already written.
-- **Live sessions have their own harness for the core,** in `core/live_tests.blood`, because their connection stays open while other requests come and go. A case says what happens and lists what the host did, the events and the log. The harness checks that the opening and a yes are saved before the connection is asked for, and that nothing is sent on a closed one. It starts again from every start of each case's log, with the saves and answers after that failing in turn, and another session must then open and close. With functions, it also checks that none starts before its run is saved, that no call runs or is handed over twice, and that each call in the log has exactly one result at the end. A table of logs says exactly what opening each of them does. The orders of playback, interruptions, saves and crashes are explored too ("Model checking").
+- **Live sessions have their own harness for the core,** in `core/live_tests.blood`, because their connection stays open while other requests come and go. A case says what happens and lists what the host did, the events and the log. The harness checks that the opening and a yes are saved before the connection is asked for, and that nothing is sent on a closed one. It starts again from every start of each case's log, with the saves and answers after that failing in turn, and another session must then open and close. With functions, it also checks that none starts before its run is saved, that no call runs or is handed over twice, and that each call in the log has exactly one result at the end. A table of logs says exactly what opening each of them does. The orders of playback, interruptions, function calls, news, saves and crashes are explored too ("Model checking").
 - **Tests of the core go only through its outer door:** inputs in, requests and events out. They never look inside. If the door changes, the harness is adapted and the cases stay as they are.
 - **A harness grows when a case needs it.** It is not designed in full beforehand. Cases saved from a session driven by hand are rows of the same table, in `core/saved_tests.blood`.
 - **The time to compile the tests is one of the figures measured on every merge.**
@@ -810,7 +810,7 @@ To stay small, the third exploration leaves out what the other two cover, and so
 
 In these three a time limit that runs out does so after the first piece of text and before the end of the reply. A time limit that runs out after the end is an answer to a request that is over: the harness gives it after every reply and checks that nothing changes.
 
-Run `blood test core/live_tests.blood` for three explorations of a live session. All start from a session that is ready, without a policy. The service begins a reply, gives its words and 6 seconds of sound in one spoken part, and finishes it with its usage, always in that order. In the second and third, a reply without sound begins after that and ends. In between, in every order:
+Run `blood test core/live_tests.blood` for five explorations of a live session. Three are about playback, and two about functions. The first three start from a session that is ready, without a policy. The service begins a reply, gives its words and 6 seconds of sound in one spoken part, and finishes it with its usage, always in that order. In the second and third, a reply without sound begins after that and ends. In between, in every order:
 
 - The store answers the save that is waiting.
 - The host reports that 5 seconds were heard, or all 6. It answers a request to stop the sound with half a second more than it last reported, but no more than 6.
@@ -826,15 +826,54 @@ Each run ends with the session closed and another one opened and closed. The har
 - news goes out at once, also while a save is waiting, with a request for a reply if none is under way. If one is, the request follows when it ends, unless the app said `Interrupt`. Without a crash or a failed save, the log has the news once;
 - each session has one end, and the log opens again unchanged.
 
-The explorations of live sessions leave this out:
+These three leave this out:
 
-- The opening, the policy, its limits and the timer, `AskReply`, a refusal by the service, what a person said, and functions. Cases cover these.
+- The opening, the policy, its limits and the timer, `AskReply`, a refusal by the service, and what a person said. Cases cover these. Functions have the two explorations below.
 - A second piece of news, and news with two more things in a session of two replies.
 - Two replies with sound, a reply of several spoken parts, messages of the service in another order, and replies after the second.
 - More than three things happening before the store has caught up.
 - A second crash or a second failed save in one run. After a crash, one save can still fail.
 
 Two schedules that lead to the same state are followed once, as in the third exploration. The state is the log, the pending save, what the host has done, and what happened since the core last had nothing to save.
+
+The other two explore function calls, late results and news, one without a policy and one with. Both start from a session that is ready and has begun a reply. The service ends that reply with two calls, one to a function that is safe to repeat and one to a function that is not. It then begins a second reply and ends it, and the app stops the session. In between, in every order:
+
+- The store answers the save that is waiting.
+- Each function that runs returns, also after the session is over.
+- The policy says yes or no to each call, also after the session ended, until the log has what follows from the end. A second, opposite answer comes right after each.
+- Extra things happen, each at most once: a save fails; a function fails; the policy waits first; the app gives news; the app says `Interrupt`; the connection is lost; the app stops the session before the service has said everything.
+
+At every one of these steps the program can also crash, and while a save waits it can crash after the save reached the store but before the answer. A crash is not counted as an extra thing, so it can follow each of them. Each exploration is made twice, with different bounds, to stay small:
+
+| | Extra things in a run | Things that happen before the store has caught up |
+| --- | --- | --- |
+| Without a policy | 2 | 1 |
+| | 1 | 2 |
+| With a policy | 1 | 1 |
+| | none | 2 |
+
+At most one crash and one failed save come in a run. After a crash, one save can fail beyond these bounds. Each run ends with another session opened and closed, and with a late yes to each question still open. The harness checks that:
+
+- each call in the log has exactly one result, runs at most once, and is handed over at most once;
+- no function starts before its run is saved, or after a crash, and a call with a no never runs;
+- each result says how the call ended, as the tables in "Live sessions, as built" have it, and holds the output of its own function, or the policy's reason for a no;
+- a saved result is handed over as soon as its save is answered, and news goes out at once, also while a save is waiting;
+- a reply is asked for after a result or news, unless one is under way or the app said `Interrupt`;
+- stopping closes the connection at once, and a save under way goes on;
+- the second answer to a question changes nothing;
+- the log has each hand-over and the news once, if there was no crash and no failed save;
+- each session has one end, and the log opens again unchanged.
+
+They leave this out:
+
+- More than these bounds: for example news, `Interrupt` and a lost connection in one run; with a policy, two extra things in one run, such as news and then a function that fails, or an extra thing while something else waits for the store.
+- Crashes before the first reply, which the harness makes from the start of every case's log.
+- Sound and playback, damaged messages, and usage that is missing. The first three explorations have these, without functions.
+- A call that fails its check, more than two calls, calls in more than one reply, a second piece of news, and `AskReply`. Cases cover the check, and calls in several replies.
+- A policy that waits twice, and its limits.
+- A second crash or a second failed save in one run.
+
+They too follow each state once. Here the state is the log, the pending save, the open connection, the running functions, the open questions, which extra things happened, how many results were handed over, whether a reply is owed or asked for, and what happened since the core last had nothing to save. After the connection is closed, only the number of extra things counts, with whether a save failed and why the session ended. After a crash only the log and the pending save count, with whether a save failed and which functions returned before it, because a new core knows nothing else. A crash at the same log, after the same extra things and returns, is made once. If the core kept something else, these explorations could miss it.
 
 ### CI
 
