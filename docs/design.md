@@ -1472,7 +1472,7 @@ They follow each state once. The state is the log, what the service keeps, how o
 
 ### CI
 
-- **Every pull request** runs everything that can block a merge, with fixed random seeds. The same checks run on `main`, so nothing that blocks is first seen after a merge. The aim is under 5 minutes. If it gets slower, the tests are made faster before any are skipped.
+- **Every pull request** runs everything that can block a merge, with fixed random seeds. The same checks run on `main`, so nothing that blocks is first seen after a merge. The aim is under 5 minutes, including on a slow runner. If it gets slower, the tests are made faster before any are skipped. Blood tests run in release mode, with assertions still active; no test, bound, minimum, crash point or assertion is reduced to save time.
 - **Every night,** once there is something to run: new random seeds, deeper model checking and more damaged messages. What fails becomes a case.
 
 Five more programs test that the kit fits into any host. They are listed in [around-the-core.md](around-the-core.md).
