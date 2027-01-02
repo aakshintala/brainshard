@@ -1,0 +1,5 @@
+# One plain turn.
+open
+start Be brief.
+reply Hi
+say Hello

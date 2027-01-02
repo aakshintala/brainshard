@@ -1,0 +1,357 @@
+/// The made-up world that the core is driven in by hand: a store in memory, and replies that the
+/// steps give. It answers each request at once, as the core's test harness does.
+namespace drive
+
+/// The harness writes this name into the logs it makes up, so a saved case must use it.
+const MODEL: str = "m"
+
+/// What one step led to.
+pub struct Done {
+    out: Vec<str> = [],
+    /// Why the step was bad; empty when it was not.
+    problem: str = "",
+    /// A case to add to the harness's file.
+    row: Option<str> = .None,
+}
+
+pub struct Session {
+    core: brainshard.Core,
+    run: u64 = 1,
+    store: Vec<str> = [],
+    /// Replies the steps have given that no request has taken yet, each as a row of a case.
+    replies: Vec<Reply> = [],
+    asked: Option<brainshard.Output> = .None,
+    held: bool = false,
+    /// How many requests go well before one fails.
+    fail_after: Option<u64> = .None,
+    /// The turn under way, or 0.
+    turn: u64 = 0,
+    /// The case so far.
+    steps: Vec<str> = [],
+    used: Vec<str> = [],
+    events: Vec<str> = [],
+    /// Why the session can't be saved as a case; empty when it can.
+    unsaved: str = "",
+}
+
+pub struct Reply { status: u64 = 200, body: str = "", breaks: bool = false }
+
+pub fn Session.new() -> Session {
+    Session { core: new_core(1) }
+}
+
+fn new_core(run: u64) -> brainshard.Core {
+    brainshard.Core.new(run, brainshard.Model { name: MODEL.clone() })
+}
+
+/// Runs one line: a step, a comment or nothing.
+pub fn Session.step(mut s: Session, line: str) -> Done {
+    let done = Done {}
+    if line.is_empty() || line.starts_with("#") { return done }
+    done.out.push("> $line")
+    for c in line.chars() {
+        let code: u32 = c
+        if code < 32 && code != 9 {
+            done.problem = "the line holds a control character"
+            return done
+        }
+    }
+    let space = try { line.find(" ")? } catch { _ => line.len() }
+    let word = line[0..space].clone()
+    let rest = line[space..line.len()].trim()
+    let bare = word == "open" || word == "drop" || word == "hold" || word == "answer" || word == "kill" || word == "log"
+    if bare && !rest.is_empty() {
+        done.problem = "`$word` takes nothing after it"
+        return done
+    }
+    if (word == "start" || word == "say" || word == "reply" || word == "cut" || word == "save") && rest.is_empty() {
+        done.problem = "`$word` needs something after it"
+        return done
+    }
+    if word == "open" {
+        s.give(.Open, ".Give { input: .Open }", mut done)
+    } else if word == "start" {
+        let row = ".Give { input: .Start { instructions: ${quoted(rest)} } }"
+        s.give(.Start { instructions: rest.clone() }, row, mut done)
+    } else if word == "say" {
+        s.give(.Message { text: rest.clone() }, ".Give { input: .Message { text: ${quoted(rest)} } }", mut done)
+    } else if word == "reply" {
+        s.replies.push(Reply { body: "${delta(rest)}${completed(rest)}" })
+        s.answer_all(mut done)
+    } else if word == "cut" {
+        s.replies.push(Reply { body: delta(rest) })
+        s.answer_all(mut done)
+    } else if word == "drop" {
+        s.replies.push(Reply { status: 0 })
+        s.answer_all(mut done)
+    } else if word == "error" {
+        s.error_reply(rest, mut done)
+    } else if word == "hold" {
+        s.before_a_step()
+        s.held = true
+        s.steps.push(".Hold".clone())
+    } else if word == "answer" {
+        s.before_a_step()
+        s.held = false
+        s.steps.push(".Answer".clone())
+        s.answer_all(mut done)
+    } else if word == "fail" {
+        s.fail(rest, mut done)
+    } else if word == "kill" {
+        s.run = s.run + 1
+        s.core = new_core(s.run)
+        s.asked = .None
+        s.held = false
+        s.fail_after = .None
+        s.turn = 0
+        s.unsaved = "it has a `kill`; the harness already restarts every case from each entry of its log"
+    } else if word == "log" {
+        for i in 0..s.store.len() { done.out.push("log ${i + 1}: ${s.store[i]}") }
+    } else if word == "save" {
+        s.save(rest, mut done)
+    } else {
+        done.problem = "unknown step `$word`; the steps are open, start, say, reply, cut, error, drop, hold, answer, fail, kill, log and save"
+    }
+    done
+}
+
+fn Session.error_reply(mut s: Session, rest: str, mut done: Done) {
+    let space = try { rest.find(" ")? } catch { _ => rest.len() }
+    let status = try { std.num.parse_u64(rest[0..space])? } catch { _ => 0u64 }
+    let words = rest[space..rest.len()].trim()
+    if status < 300 || status > 599 || words.is_empty() {
+        done.problem = "write `error STATUS MESSAGE`, with a status from 300 to 599"
+        return
+    }
+    s.replies.push(Reply { status, body: "{\"error\":{\"message\":${std.json.encode(words)}}}" })
+    s.answer_all(mut done)
+}
+
+fn Session.fail(mut s: Session, rest: str, mut done: Done) {
+    let n = if rest.is_empty() { 0u64 } else {
+        try { std.num.parse_u64(rest)? } catch {
+            _ => {
+                done.problem = "write `fail`, or `fail N` to let N requests go well first"
+                return
+            }
+        }
+    }
+    s.before_a_step()
+    s.fail_after = .Some(n)
+    s.steps.push(if n == 0 { ".FailNext".clone() } else { ".FailAfter { n: $n }" })
+    // A request that waits for its reply can be failed at once.
+    s.answer_all(mut done)
+}
+
+/// The harness has every reply at hand, so nothing there happens while a request waits for one.
+fn Session.before_a_step(mut s: Session) {
+    if s.asked is .Some(.Ask { request: .Send { .. }, .. }) && !s.held {
+        s.unsaved = "a step came while a request waited for its reply; give the reply before that step"
+    }
+}
+
+fn Session.give(mut s: Session, move input: brainshard.Input, row: str, mut done: Done) {
+    s.before_a_step()
+    s.steps.push(row.clone())
+    let outputs = s.core.step(move input)
+    s.take(move outputs, mut done)
+    s.answer_all(mut done)
+}
+
+fn Session.take(mut s: Session, move outputs: Vec<brainshard.Output>, mut done: Done) {
+    for output in move outputs {
+        match move output {
+            .Ask { id, request } => {
+                done.out.push("request ${id.run}.${id.n}: ${shown_request(request)}")
+                s.asked = .Some(.Ask { id, request })
+            }
+            .Tell { event } => {
+                match event {
+                    .MessageSaved { entry } => { s.turn = entry }
+                    .Opened { .. } => { s.turn = open_turn(s.store) }
+                    .TurnEnded { .. } => { s.turn = 0 }
+                    _ => {}
+                }
+                let text = shown_event(event)
+                done.out.push("event: $text")
+                s.events.push(move text)
+            }
+        }
+    }
+}
+
+/// Answers requests until none is left, or one has to wait.
+fn Session.answer_all(mut s: Session, mut done: Done) {
+    let answered = false
+    while !s.held && s.answer(mut done) { answered = true }
+    // A case restarts the core in the middle of turns, and a failure meant for a later one is lost.
+    if answered && !s.held && s.fail_after.is_some() {
+        s.unsaved = "a `fail` reached past the step after it; use a smaller number"
+    }
+}
+
+/// False when there is nothing to answer, or no reply for the request yet.
+fn Session.answer(mut s: Session, mut done: Done) -> bool {
+    let .Some(.Ask { id, request }) = std.mem.replace(mut s.asked, .None) else { return false }
+    let fails = s.fail_after == .Some(0)
+    if !fails && request is .Send { .. } && s.replies.is_empty() {
+        s.asked = .Some(.Ask { id, request })
+        return false
+    }
+    if s.fail_after is .Some(n) { s.fail_after = if n == 0 { .None } else { .Some(n - 1) } }
+    if fails {
+        if request is .Send { .. } { s.unsaved = "a `fail` hit the request to the model; use `drop` for that" }
+        s.tell_core(.Failed { id, why: "disk full" }, mut done)
+        return true
+    }
+    match move request {
+        .Read { from } => {
+            let first = std.num.min(from - 1, s.store.len())
+            s.tell_core(.Lines { id, lines: s.store.slice(first, s.store.len()) }, mut done)
+        }
+        .Save { line, .. } => {
+            s.store.push(line)
+            s.tell_core(.Saved { id }, mut done)
+        }
+        .Fetch { entries } => {
+            let lines: Vec<str> = []
+            for entry in entries { lines.push(s.store[entry - 1].clone()) }
+            s.tell_core(.Lines { id, lines }, mut done)
+        }
+        .Send { .. } => s.reply(id, mut done),
+    }
+    true
+}
+
+fn Session.tell_core(mut s: Session, move input: brainshard.Input, mut done: Done) {
+    let outputs = s.core.step(move input)
+    s.take(move outputs, mut done)
+}
+
+fn Session.reply(mut s: Session, id: brainshard.RequestId, mut done: Done) {
+    let reply = std.Vec.remove(mut s.replies, 0) ?? Reply {}
+    s.used.push("Reply { status: ${reply.status}, body: ${quoted(reply.body)}, breaks: ${reply.breaks} }")
+    if reply.status != 0 { s.tell_core(.Status { id, status: reply.status }, mut done) }
+    if !reply.body.is_empty() { s.tell_core(.Bytes { id, bytes: std.bytes.of_str(reply.body) }, mut done) }
+    if reply.status == 0 || reply.breaks {
+        s.tell_core(.Failed { id, why: "connection lost" }, mut done)
+    } else {
+        s.tell_core(.End { id }, mut done)
+    }
+}
+
+fn Session.save(s: Session, name: str, mut done: Done) {
+    if !s.unsaved.is_empty() {
+        done.problem = "this session can't be saved: ${s.unsaved}"
+    } else if s.fail_after.is_some() {
+        done.problem = "a `fail` has not happened yet"
+    } else if s.asked.is_some() || s.turn != 0 {
+        done.problem = "a case must end with every request answered and every turn over"
+    } else {
+        done.row = .Some(
+            "        Case {\n            name: ${quoted(name)},\n${field("steps", s.steps)}${field("replies", s.used)}${field("events", s.events)}${field("log", quoted_all(s.store))}        },\n",
+        )
+    }
+}
+
+fn field(name: str, rows: Vec<str>) -> str {
+    let out = "            $name: ["
+    for row in rows { out.push("\n                $row,") }
+    if !rows.is_empty() { out.push("\n            ") }
+    out.push("],\n")
+    out
+}
+
+fn quoted_all(texts: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for text in texts { out.push(quoted(text)) }
+    out
+}
+
+/// `text` as a string in Blood.
+fn quoted(text: str) -> str {
+    let escaped = text.replace("\\", "\\\\").replace("\"", "\\\"").replace("$$", "$$$$")
+    "\"${escaped.replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")}\""
+}
+
+/// The stream of a reply that says `text`, up to its last message.
+fn delta(text: str) -> str {
+    "data: {\"type\":\"response.output_text.delta\",\"delta\":${std.json.encode(text)}}\n\n"
+}
+
+fn completed(text: str) -> str {
+    "data: {\"type\":\"response.completed\",\"response\":{\"output\":[{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":${std.json.encode(text)}}]}]}}\n\n"
+}
+
+/// The turn that the log leaves open, or 0.
+fn open_turn(log: Vec<str>) -> u64 {
+    let turn = 0u64
+    for i in 0..log.len() {
+        if log[i].starts_with("{\"kind\":\"message\"") { turn = i + 1 }
+        if log[i].starts_with("{\"kind\":\"turn_ended\"") { turn = 0 }
+    }
+    turn
+}
+
+fn shown_request(request: brainshard.Request) -> str {
+    match request {
+        .Read { from } => "read the log from entry $from",
+        .Save { entry, line } => "save entry $entry: $line",
+        .Fetch { entries } => {
+            let list = ""
+            for entry in entries { list.push(" $entry") }
+            "fetch entries$list"
+        }
+        .Send { path, body } => "send to $path: $body",
+    }
+}
+
+/// An event as a case writes it.
+fn shown_event(event: brainshard.Event) -> str {
+    match event {
+        .NeedsInstructions => ".NeedsInstructions".clone(),
+        .Opened { items } => {
+            let list: Vec<str> = []
+            for item in items {
+                let kind = match item.kind {
+                    .Instructions => ".Instructions",
+                    .Message => ".Message",
+                    .Reply => ".Reply",
+                }
+                list.push("Item { entry: ${item.entry}, kind: $kind, bytes: ${item.bytes} }")
+            }
+            ".Opened { items: [${std.text.join(list, ", ")}] }"
+        }
+        .MessageSaved { entry } => ".MessageSaved { entry: $entry }",
+        .MessageFailed { why } => ".MessageFailed { why: ${quoted(why)} }",
+        .Text { text } => ".Text { text: ${quoted(text)} }",
+        .TurnEnded { turn, how, why } => {
+            let ending = match how {
+                .Done => ".Done",
+                .Failed => ".Failed",
+                .Unknown => ".Unknown",
+            }
+            ".TurnEnded { turn: $turn, how: $ending, why: ${quoted(why)} }"
+        }
+        .StartFailed { why } => ".StartFailed { why: ${quoted(why)} }",
+        .OpenFailed { why } => ".OpenFailed { why: ${quoted(why)} }",
+        .LogRefused { entry, why } => ".LogRefused { entry: $entry, why: ${quoted(why)} }",
+        .Refused { why } => {
+            let reason = match why {
+                .Busy => ".Busy",
+                .NotOpen => ".NotOpen",
+                .AlreadyOpen => ".AlreadyOpen",
+                .NeedsInstructions => ".NeedsInstructions",
+            }
+            ".Refused { why: $reason }"
+        }
+    }
+}
+
+const MARKER: str = "        // `save` in `drive/` adds cases above this line."
+
+/// The harness's file of saved cases with one more row, unless it has lost the line they go above.
+pub fn add_row(file: str, row: str) -> Option<str> {
+    if !file.contains(MARKER) { return .None }
+    .Some(file.replace(MARKER, "$row$MARKER"))
+}
