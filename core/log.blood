@@ -51,16 +51,22 @@ priv enum Entry {
     FunctionResult { id: u64, reply: u64, call_id: str, how: Outcome, output: str },
     TurnEnded { id: u64, turn: u64, how: Ending, @std.Json(omit_empty) why: str },
     /// The policy is about to be asked whether a live session may open. A `policy_answer` answers it.
-    LiveQuestion { id: u64, model: str, voice: str },
+    /// `history` is as in `live_opening`.
+    LiveQuestion { id: u64, model: str, voice: str, @std.Json(omit_empty) history: Option<History> },
     /// The connection is about to be opened. `question` is the one that the policy said yes to. `at` is the time, in
-    /// seconds since 1970 began, if that yes had a limit in seconds.
-    LiveOpening { id: u64, @std.Json(omit_empty) question: Option<u64>, model: str, voice: str, @std.Json(omit_empty) at: Option<u64> },
+    /// seconds since 1970 began, if that yes had a limit in seconds. `history` is how a service
+    /// that starts empty is told what happened, if the session may go on that way.
+    LiveOpening {
+        id: u64, @std.Json(omit_empty) question: Option<u64>, model: str, voice: str, @std.Json(omit_empty) at: Option<u64>,
+        @std.Json(omit_empty) history: Option<History>,
+    },
     /// The service took the settings of session `live`, which is its `live_opening`.
     LiveReady { id: u64, live: u64 },
     /// The service will take the session up again for whoever shows it this handle. The last one counts.
     LiveHandle { id: u64, live: u64, handle: str },
     /// The connection was lost, or went with the program, and another is about to be opened for the same session.
-    /// A `live_ready` follows once the service has taken it up.
+    /// A `live_ready` follows once the service has taken it up. Without a `live_handle` before this, the service starts
+    /// empty, and the `live_ready` follows once it was sent the history.
     LiveResuming { id: u64, live: u64 },
     /// The news or the result in entry `entry` was sent once the session went on. It had not been sent before, or may
     /// have been lost.
@@ -104,6 +110,16 @@ priv enum Entry {
         id: u64, live: u64, how: LiveEnd, @std.Json(omit_empty) code: str, @std.Json(omit_empty) why: str,
         tokens: Option<Tokens>, exact: bool,
     },
+}
+
+/// How a service that starts empty is told what happened in the session before.
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum History {
+    /// As items of their own kind: messages, function calls and results.
+    Items,
+    /// As one text that labels each thing.
+    Text,
 }
 
 /// How the service finished with a spoken reply.
@@ -205,8 +221,8 @@ priv enum Mark {
     Run { reply: u64, call_id: str, earlier: Option<Outcome> },
     Result { reply: u64, call_id: str, how: Outcome },
     Ended { turn: u64, how: Ending },
-    LiveQuestion { model: str, voice: str },
-    LiveOpening { question: Option<u64>, model: str, voice: str, at: Option<u64> },
+    LiveQuestion { model: str, voice: str, history: Option<History> },
+    LiveOpening { question: Option<u64>, model: str, voice: str, at: Option<u64>, history: Option<History> },
     LiveReady { live: u64 },
     LiveHandle { live: u64, handle: str },
     LiveResuming { live: u64 },
@@ -276,8 +292,10 @@ priv fn mark_of(entry: Entry) -> Mark {
         .FunctionRun { reply, call_id, earlier, .. } => .Run { reply, call_id: call_id.clone(), earlier },
         .FunctionResult { reply, call_id, how, .. } => .Result { reply, call_id: call_id.clone(), how },
         .TurnEnded { turn, how, .. } => .Ended { turn, how },
-        .LiveQuestion { model, voice, .. } => .LiveQuestion { model: model.clone(), voice: voice.clone() },
-        .LiveOpening { question, model, voice, at, .. } => .LiveOpening { question, model: model.clone(), voice: voice.clone(), at },
+        .LiveQuestion { model, voice, history, .. } => .LiveQuestion { model: model.clone(), voice: voice.clone(), history },
+        .LiveOpening { question, model, voice, at, history, .. } => .LiveOpening {
+            question, model: model.clone(), voice: voice.clone(), at, history,
+        },
         .LiveReady { live, .. } => .LiveReady { live },
         .LiveHandle { live, handle, .. } => .LiveHandle { live, handle: handle.clone() },
         .LiveResuming { live, .. } => .LiveResuming { live },

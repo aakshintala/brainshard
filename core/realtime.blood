@@ -369,6 +369,85 @@ priv fn result_message(name: str, call_id: str, output: str) -> str {
     w.finish()
 }
 
+/// One thing that happened before the service started empty.
+priv enum Told {
+    Person { text: str },
+    News { text: str },
+    /// What was heard of a reply, which is not all of it if it was `cut`.
+    Reply { text: str, cut: bool },
+    Call { call_id: str, name: str, arguments: str },
+    Result { call_id: str, output: str },
+}
+
+/// What the history begins with if it is told as one text. Each thing follows on a line of its own.
+priv const STORY_OPENING: str = "The conversation was cut off, and goes on now. This is what happened before, in order, with one JSON object on each line. person_said is what a person said. you_said is what you, the model, said and the person heard, and you_said_until_cut_off is the part of a reply that was heard before it was cut off. news is news that you were given, and no person said it. you_called is a function that you called, and function_returned is what the call with that call_id returned. If you have not told the last result yet, or one comes after this, tell it. Do not repeat the rest."
+
+/// Adds one thing of the history to the conversation, as an item of its own kind. An error about it gives `name`.
+priv fn told_message(name: str, told: Told) -> str {
+    match told {
+        .Person { text } | .News { text } => news_message(name, text),
+        .Result { call_id, output } => result_message(name, call_id, output),
+        .Reply { text, .. } => {
+            let w = std.json.Writer.new()
+            w.begin_object()
+            w.field_str("type", "conversation.item.create")
+            w.field_str("event_id", name)
+            w.key("item")
+            w.begin_object()
+            w.field_str("type", "message")
+            w.field_str("role", "assistant")
+            w.key("content")
+            w.begin_array()
+            w.begin_object()
+            w.field_str("type", "output_text")
+            w.field_str("text", text)
+            w.end_object()
+            w.end_array()
+            w.end_object()
+            w.end_object()
+            w.finish()
+        }
+        .Call { call_id, name: function, arguments } => {
+            let w = std.json.Writer.new()
+            w.begin_object()
+            w.field_str("type", "conversation.item.create")
+            w.field_str("event_id", name)
+            w.key("item")
+            w.begin_object()
+            w.field_str("type", "function_call")
+            w.field_str("call_id", call_id)
+            w.field_str("name", function)
+            w.field_str("arguments", arguments)
+            w.end_object()
+            w.end_object()
+            w.finish()
+        }
+    }
+}
+
+/// One thing of the history as a line of the text. The label is a key, and JSON keeps the words inside their quotes, so
+/// no words can pass for another line or another label.
+priv fn told_line(told: Told) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    match told {
+        .Person { text } => w.field_str("person_said", text),
+        .News { text } => w.field_str("news", text),
+        .Reply { text, cut } => w.field_str(if cut { "you_said_until_cut_off" } else { "you_said" }, text),
+        .Call { call_id, name, arguments } => {
+            w.field_str("you_called", name)
+            w.field_str("call_id", call_id)
+            w.field_str("arguments", arguments)
+        }
+        .Result { call_id, output } => {
+            w.field_str("function_returned", output)
+            w.field_str("call_id", call_id)
+        }
+    }
+    w.end_object()
+    w.finish()
+}
+
 /// Stops reply `reply`, if it is not finished. If it is, the service says that there is nothing to cancel.
 priv fn cancel_request(reply: str) -> str {
     let w = std.json.Writer.new()

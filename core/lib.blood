@@ -79,8 +79,10 @@ pub enum Input {
     /// `Request.Reconnect`, and before the service has taken the settings again, it means that the host gives up, and
     /// the session closes.
     Failed { id: RequestId, why: str },
-    /// Open a live session. It ends with `Event.LiveClosed`, and no turn can begin before that.
-    OpenLive { model: str, voice: str },
+    /// Open a live session. It ends with `Event.LiveClosed`, and no turn can begin before that. With `history`, a
+    /// session whose connection is lost goes on also without a handle: another `Request.Connect` opens an empty
+    /// conversation, and the service is told in this form what happened in the session so far.
+    OpenLive { model: str, voice: str, history: Option<History> = .None },
     /// One whole message on the connection that `Request.Connect` opened. The host has put
     /// `{"audio_bytes":N}` in the place of any sound in it.
     Live { id: RequestId, message: Vec<u8> },
@@ -89,7 +91,8 @@ pub enum Input {
     /// than this.
     LiveClosed { id: RequestId, code: u64, reason: str },
     /// The service on that connection will take the session up again for whoever shows it this handle, which takes the
-    /// place of any earlier one. A session without one ends with its connection. The log keeps it.
+    /// place of any earlier one. A session without one, and without `history`, ends with its connection. The log keeps
+    /// it, unless it comes before the service was sent all of the history: it might stand for a part of that.
     LiveHandle { id: RequestId, handle: str },
     /// Ask the model to speak now. If a reply is under way, it is asked once that one has ended.
     AskReply,
@@ -302,7 +305,7 @@ priv enum State {
     LiveClock { request: RequestId },
     /// The instructions for a live session are being fetched.
     LiveFetching { request: RequestId },
-    /// So is what a session that goes on has to send.
+    /// So is what a session that goes on has to send, and before that the history, while `Live.telling`.
     LiveResending { request: RequestId, entries: Vec<u64> },
     /// A live session is under way, or waits for its functions to end, and nothing is being saved.
     Talking,
@@ -313,7 +316,7 @@ priv enum State {
 priv enum Waiting {
     Message { text: str },
     /// `stopped` once the app has asked to stop it again.
-    Live { model: str, voice: str, stopped: bool },
+    Live { model: str, voice: str, history: Option<History>, stopped: bool },
 }
 
 /// A function call of the last reply, or of the live session.
@@ -384,7 +387,7 @@ priv enum Next {
     /// A result was saved.
     GoOn,
     /// The result of a call in the live session was saved, and can be handed over.
-    LiveResult { call_id: str, output: str },
+    LiveResult { reply: u64, call_id: str, output: str },
     /// So was one that an earlier live session still owed the log.
     ResultSettled,
     Send { body: str, limit: Limit },
@@ -511,7 +514,7 @@ pub fn Core.step(mut c: Core, move input: Input) -> Vec<Output> {
             if c.times(id) { return c.lose_reply(.Unknown, "the host could not keep the policy's time limit: $why", .None) }
             c.failed(id, move why)
         }
-        .OpenLive { model, voice } => c.take(.Live { model, voice, stopped: false }),
+        .OpenLive { model, voice, history } => c.take(.Live { model, voice, history, stopped: false }),
         .Live { id, message } => if c.live.link == .Some(id) { c.hear(read_live(.Message { bytes: message })) } else { [] },
         .LiveClosed { id, code, reason } => if c.live.link == .Some(id) {
             c.hear(read_live(.Closed { code, reason }))
@@ -596,8 +599,8 @@ priv fn Core.take_waiting(mut c: Core) -> Vec<Output> {
     if !(c.live.stage is .None) { return c.save(c.live_ending(), .Settled) }
     match move std.mem.replace(mut c.waiting, .None) {
         .Some(.Message { text }) => c.save(.Message { id: c.entries + 1, text }, .BeginTurn),
-        .Some(.Live { model, voice, stopped }) => {
-            c.live = Live { stage: .New, model, voice }
+        .Some(.Live { model, voice, history, stopped }) => {
+            c.live = Live { stage: .New, model, voice, history }
             if stopped { c.live.end = .Some(stopped_by_app()) }
             c.live_on()
         }
@@ -621,7 +624,7 @@ priv fn Core.lines_read(mut c: Core, id: RequestId, lines: Vec<str>) -> Vec<Outp
     if !c.waits_for(id) { return [] }
     if c.state is .Fetching { .. } { return c.fetched(lines) }
     if c.state is .LiveFetching { .. } { return c.live_fetched(lines) }
-    if c.state is .LiveResending { .. } { return c.send_again(lines) }
+    if c.state is .LiveResending { .. } { return if c.live.telling { c.tell_history(lines) } else { c.send_again(lines) } }
     if !(c.state is .Reading { .. }) { return [] }
     if lines.is_empty() {
         if c.items.is_empty() {
@@ -777,7 +780,10 @@ priv fn Core.add(mut c: Core, move mark: Mark, bytes: u64) -> bool {
                 c.calls[at].arguments = ""
                 c.calls[at].stage = .Saved { item: Item { entry, kind: .FunctionResult, bytes } }
             }
-            if c.in_live() { c.live.unhanded.push(Owed { entry, first: true, bytes }) }
+            if c.in_live() {
+                c.live.past.push(Owed { entry, first: false, bytes })
+                c.live.unhanded.push(Owed { entry, first: true, bytes })
+            }
             c.settle()
         }
         .Ended { how, .. } => {
@@ -788,14 +794,16 @@ priv fn Core.add(mut c: Core, move mark: Mark, bytes: u64) -> bool {
             c.gate = .Unasked
             c.unsaved = .None
         }
-        .LiveQuestion { model, voice } => {
+        .LiveQuestion { model, voice, history } => {
             c.live.stage = .Asked
+            c.live.history = history
             c.live.entry = entry
             c.live.model = model
             c.live.voice = voice
         }
-        .LiveOpening { model, voice, at, .. } => {
+        .LiveOpening { model, voice, at, history, .. } => {
             c.live.stage = .Opened
+            c.live.history = history
             c.live.opened = at
             c.live.entry = entry
             c.live.model = model
@@ -806,27 +814,37 @@ priv fn Core.add(mut c: Core, move mark: Mark, bytes: u64) -> bool {
             if replay { c.live.ready = true }
         }
         .LiveHandle { handle, .. } => c.live.handle = handle,
-        .LiveResuming { .. } => c.live.resume(replay),
+        .LiveResuming { .. } => c.live.resume(entry, replay),
         .LiveUsage { tokens, .. } => if replay { c.live.count(tokens) },
-        .LiveSaid { .. } | .LiveRefused { .. } | .LiveGap { .. } => {}
+        .LiveSaid { .. } => c.live.past.push(Owed { entry, first: false, bytes }),
+        .LiveRefused { .. } | .LiveGap { .. } => {}
         .LiveNews { waits, .. } => {
             let owed = Owed { entry, first: false, bytes }
+            c.live.past.push(owed)
             if waits { c.live.unhanded.push(owed) } else { c.live.unsure.push(owed) }
         }
-        .LiveCalls { calls, .. } => for call in calls {
-            if replay { c.live.called.push(call.call_id.clone()) }
-            c.remember(entry, call.call_id, call.name, call.arguments)
-            c.calls.push(Call {
-                reply: entry, call_id: call.call_id.clone(), name: call.name.clone(), arguments: call.arguments.clone(), stage: .New, whole: call.whole,
-            })
-        },
+        .LiveCalls { calls, .. } => {
+            c.live.past.push(Owed { entry, first: false, bytes })
+            for call in calls {
+                if replay { c.live.called.push(call.call_id.clone()) }
+                c.remember(entry, call.call_id, call.name, call.arguments)
+                c.calls.push(Call {
+                    reply: entry, call_id: call.call_id.clone(), name: call.name.clone(), arguments: call.arguments.clone(), stage: .New, whole: call.whole,
+                })
+            }
+        }
         .LiveHanded { result, .. } => c.live.hand(result),
         .LiveSent { entry, .. } => c.live.hand(entry),
         .LiveReply { name, .. } => c.live.log_reply(entry, move name, replay),
-        .LiveFinished { reply, ms, text } => c.live.log_finished(reply, ms, move text, replay),
+        .LiveFinished { reply, ms, text } => c.live.log_finished(reply, Owed { entry, first: false, bytes }, ms, move text, replay),
         .LivePlaying { reply, ms } => c.live.log_played(reply, ms, false, replay),
-        .LiveHeard { reply, ms } => c.live.log_played(reply, ms, true, replay),
+        .LiveHeard { reply, ms } => {
+            // The words are in its `live_finished`.
+            if c.live.words_of(reply) is .Some(words) { c.live.past.push(words) }
+            c.live.log_played(reply, ms, true, replay)
+        }
         .LiveInterrupted { reply, by, ms } => {
+            c.live.past.push(Owed { entry, first: false, bytes })
             c.live.log_stopped(reply, by)
             c.live.log_played(reply, ms, true, replay)
         }
@@ -988,9 +1006,9 @@ priv fn Core.saved(mut c: Core, id: RequestId) -> Vec<Output> {
             c.arrived.try_remove(0)
             c.go_on()
         }
-        .LiveResult { call_id, output } => {
+        .LiveResult { reply, call_id, output } => {
             c.arrived.try_remove(0)
-            let outputs = c.hand_over(c.entries, move call_id, output)
+            let outputs = c.hand_over(c.entries, reply, move call_id, output)
             outputs.append_move(c.live_on())
             outputs
         }
@@ -1228,8 +1246,8 @@ fn Core.save_call_step(mut c: Core) -> Option<Vec<Output>> {
     }
     if c.broken.is_none() && c.result_entry() is .Some(entry) {
         let then: Next = .GoOn
-        if c.in_live() && entry is .FunctionResult { call_id, output, .. } {
-            then = .LiveResult { call_id: call_id.clone(), output: output.clone() }
+        if c.in_live() && entry is .FunctionResult { reply, call_id, output, .. } {
+            then = .LiveResult { reply, call_id: call_id.clone(), output: output.clone() }
         }
         return .Some(c.save(entry, move then))
     }
