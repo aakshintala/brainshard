@@ -469,6 +469,15 @@ Blood can build a static library for Android since v0.0.29, which is what we wer
 
 Brainshard follows each Blood release. The version in use is written in the repo.
 
+### How it looks to a developer
+
+None of this is built yet, and names can change until the rebuild.
+
+- **Each language follows its own habits** for names, errors, waiting and declaring functions. What happens, and what the log holds, is the same in all of them.
+- **An agent gets its functions when it is made,** with its model, instructions and log. In Python: `Agent(model=..., instructions=..., functions=[find_order, refund], log=...)`. There is no way to add one to an agent that already exists, because the instructions and functions are saved together in one entry (see **Declaring, as built** under [Functions](#functions)).
+- **In Python, a plain function can go in the list.** Its name, docstring and type hints give the name, description and schema. A decorator, `@brainshard.function(safe_to_repeat=True)`, is needed only to set options. It marks the function and ties it to no agent.
+- **In Python, a turn that fails or ends as unknown raises,** with a separate error for each. An error raised inside a developer's function goes to the model as that call's result, and the library also shows it to the developer.
+
 ## Proving it
 
 Throwaway experiments came before the real core. Each one answered an open question, and the answer went into this document. Their code is never merged: the real core is written fresh, and the experiments are deleted once their recordings and useful tests have moved over. They are listed on [the map](https://github.com/brainshards/brainshard/issues/4).
