@@ -1,0 +1,328 @@
+/// A live session: one spoken conversation over a connection that stays open. "Live sessions, as built" in
+/// `docs/design.md` gives its steps. What the service says is read in `core/realtime.blood`.
+namespace brainshard
+
+/// The live session under way, or the last one while the log still lacks its end.
+priv struct Live {
+    stage: LiveStage = .None,
+    model: str = "",
+    voice: str = "",
+    /// The `live_opening`, or the `live_question` before that, or 0.
+    entry: u64 = 0,
+    limit: Limit = Limit {},
+    /// The request that opened the connection, until the session is over.
+    link: Option<RequestId> = .None,
+    timer: Option<RequestId> = .None,
+    /// The service has taken the settings.
+    ready: bool = false,
+    /// That is in the log and the app was told, so the app can ask for replies.
+    told: bool = false,
+    /// The sum of the reports so far.
+    tokens: Tokens = Tokens { input: 0, output: 0 },
+    /// There was a report.
+    reported: bool = false,
+    /// Every use that the core knows of is in `tokens`.
+    exact: bool = true,
+    /// The reply under way, by the service's own id.
+    reply: Option<str> = .None,
+    ask: ReplyAsk = .None,
+    /// The name of our last request for a reply, or empty once the service has refused it. It stays after a reply
+    /// that was taken for its answer, because the service may have begun that one by itself.
+    asked: str = "",
+    /// What was heard and is not in the log, in order.
+    facts: Vec<Event> = [],
+    /// Why the session is over. The first reason stands.
+    end: Option<End> = .None,
+}
+
+/// How far a session has come. The log says all but `New`.
+@derive(Copy, Eq)
+priv enum LiveStage {
+    None,
+    New,
+    /// The policy has the question.
+    Asked,
+    /// The policy said yes.
+    Allowed,
+    /// The connection is open, or was about to be.
+    Opened,
+}
+
+/// Our request for a reply.
+priv enum ReplyAsk {
+    None,
+    /// The service has it. `begun` once a reply began after it, which is taken for the answer.
+    Sent { begun: bool },
+    /// It has to wait until the reply under way has ended. `open` if the service also has one that it has not
+    /// answered.
+    Owed { open: bool },
+}
+
+priv struct End { how: LiveEnd, code: str = "", why: str }
+
+priv fn stopped_by_app() -> End { End { how: .Stopped, why: "" } }
+
+fn Live.can_begin(l: Live) -> bool { l.stage is .None || l.stage is .New }
+
+fn Live.asked(l: Live, question: u64) -> bool { l.stage is .Asked && l.entry == question }
+
+/// Whether a saved yes to this question covers this session.
+fn Live.allows(l: Live, question: u64, model: str, voice: str) -> bool {
+    l.stage is .Allowed && l.entry == question && l.model == model && l.voice == voice
+}
+
+fn Live.is_open(l: Live, live: u64) -> bool { l.stage is .Opened && l.entry == live }
+
+fn Live.can_close(l: Live, live: u64) -> bool { (l.stage is .Opened || l.stage is .Allowed) && l.entry == live }
+
+fn Live.count(mut l: Live, tokens: Option<Tokens>) {
+    let .Some(more) = tokens else { return }
+    l.reported = true
+    l.tokens = Tokens { input: add_up(l.tokens.input, more.input), output: add_up(l.tokens.output, more.output) }
+}
+
+/// A damaged report can hold any number, and must not fault the core.
+priv fn add_up(a: u64, b: u64) -> u64 { if a > u64.MAX - b { u64.MAX } else { a + b } }
+
+/// What the session used as far as is known. Nothing known is not zero.
+priv fn Live.known(l: Live) -> Option<Tokens> { if l.reported || l.exact { .Some(l.tokens) } else { .None } }
+
+fn Live.closed(l: Live, end: End) -> Event {
+    .LiveClosed { live: l.entry, how: end.how, code: end.code.clone(), why: end.why.clone(), tokens: l.known(), exact: l.exact }
+}
+
+/// The next step of the session, from what the log says and what was heard since.
+fn Core.live_on(mut c: Core) -> Vec<Output> {
+    c.state = .Talking
+    if c.live.facts.try_remove(0) is .Some(event) {
+        if c.fact_entry(event) is .Some(entry) { return c.save(entry, .LiveNoted { event }) }
+    }
+    if c.live.end is .Some(end) {
+        let event = c.live.closed(end)
+        if c.live.stage is .New {
+            c.live = Live {}
+            c.state = .Ready
+            return tell(move event)
+        }
+        return c.save(c.live_ending(), .LiveEnded { event })
+    }
+    if c.live.stage is .Allowed {
+        // A limit of nothing is reached before anything is opened.
+        if c.over_limit() is .Some(why) { return c.end_live(.Limit, "", why) }
+        if c.live.limit.seconds == .Some(0) { return c.end_live(.Limit, "", "the policy's limit is 0 seconds") }
+    }
+    match c.live.stage {
+        .New if c.policy => c.save(
+            .LiveQuestion { id: c.entries + 1, model: c.live.model.clone(), voice: c.live.voice.clone() }, .LiveGoOn,
+        ),
+        .New | .Allowed => {
+            let request = c.next_request()
+            c.state = .LiveFetching { request }
+            [.Ask { id: request, request: .Fetch { entries: [INSTRUCTIONS_ENTRY].to_vec() } }]
+        }
+        .Asked => {
+            let request = c.next_request()
+            c.state = .Asking { request: .Some(request), question: c.live.entry }
+            [.Ask { id: request, request: .AskLive { question: c.live.entry, model: c.live.model.clone() } }]
+        }
+        // The log was opened again, and the connection went with the program that stopped.
+        .Opened if c.live.link.is_none() => {
+            c.live.exact = false
+            c.end_live(.Unknown, "", "the log was opened again before the session was closed")
+        }
+        .Opened | .None => [],
+    }
+}
+
+/// The entry that ends the session in the log. An open question is closed with a no.
+fn Core.live_ending(c: Core) -> Entry {
+    let id = c.entries + 1
+    let end = if c.live.end is .Some(end) { End { how: end.how, code: end.code.clone(), why: end.why.clone() } } else { stopped_by_app() }
+    if c.live.stage is .Asked {
+        let why = if end.how == .Stopped { "the app stopped the session before it opened" } else { end.why }
+        return .PolicyAnswer { id, question: c.live.entry, how: .No, tokens: .None, seconds: .None, why }
+    }
+    .LiveClosed { id, live: c.live.entry, how: end.how, code: end.code, why: end.why, tokens: c.live.known(), exact: c.live.exact }
+}
+
+/// How the log puts what was heard.
+priv fn Core.fact_entry(c: Core, event: Event) -> Option<Entry> {
+    let id = c.entries + 1
+    match event {
+        .LiveReady { live } => .Some(.LiveReady { id, live }),
+        .LiveUsage { live, usage: .None } => .Some(.LiveUsage { id, live, tokens: .None, ms: .None, given: "null" }),
+        .LiveUsage { live, usage: .Some(usage) } => {
+            let (tokens, ms): (Option<Tokens>, Option<u64>) = match usage.amount {
+                .Tokens { tokens } => (.Some(tokens), .None),
+                .Time { ms } => (.None, .Some(ms)),
+            }
+            .Some(.LiveUsage { id, live, tokens, ms, given: one_line(usage.given) })
+        }
+        .LiveRefused { live, code, why } => .Some(.LiveRefused { id, live, code: code.clone(), why: why.clone() }),
+        _ => .None,
+    }
+}
+
+fn Core.live_fetched(mut c: Core, lines: Vec<str>) -> Vec<Output> {
+    c.state = .Talking
+    if lines.len() != 1 { return c.end_live(.Failed, "", "the store returned ${lines.len()} of 1 entries") }
+    let first = match move read_entry(lines[0], INSTRUCTIONS_ENTRY) {
+        .Ok(.Instructions { text, .. }) => live_settings(text, c.live.voice),
+        .Ok(_) => { return c.end_live(.Failed, "", "entry $INSTRUCTIONS_ENTRY does not hold the instructions") }
+        .Err(bad) => { return c.end_live(.Failed, "", "entry $INSTRUCTIONS_ENTRY can't be read: ${bad.why}") }
+    }
+    let question: Option<u64> = if c.live.stage is .Allowed { .Some(c.live.entry) } else { .None }
+    let entry: Entry = .LiveOpening { id: c.entries + 1, question, model: c.live.model.clone(), voice: c.live.voice.clone() }
+    c.save(move entry, .LiveConnect { first })
+}
+
+/// The opening is in the log, so the connection can be opened.
+fn Core.connect(mut c: Core, move first: str) -> Vec<Output> {
+    if c.live.end.is_some() { return c.live_on() }
+    let outputs: Vec<Output> = []
+    if c.live.limit.seconds is .Some(seconds) {
+        let id = c.next_request()
+        c.live.timer = .Some(id)
+        outputs.push(.Ask { id, request: .Timer { seconds } })
+    }
+    let id = c.next_request()
+    c.live.link = .Some(id)
+    c.state = .Talking
+    outputs.push(.Ask { id, request: .Connect { model: c.live.model.clone(), first } })
+    outputs
+}
+
+/// Takes what the service said on the open connection. What the log needs is saved before it is told.
+fn Core.hear(mut c: Core, move heard: LiveHeard) -> Vec<Output> {
+    let live = c.live.entry
+    let outputs: Vec<Output> = []
+    match move heard {
+        .Ready => if !c.live.ready {
+            c.live.ready = true
+            c.live.facts.push(.LiveReady { live })
+        },
+        .ReplyBegan { reply } => {
+            // The end of the reply before this one never came, and its usage with it.
+            if c.live.reply is .Some(last) && last != reply { c.live.exact = false }
+            c.live.reply = .Some(reply)
+            if c.live.ask is .Sent { .. } { c.live.ask = .Sent { begun: true } }
+        }
+        .ReplyEnded { how, used, .. } => {
+            c.live.reply = .None
+            if used.is_none() { c.live.exact = false }
+            c.note_usage(move used)
+            if c.live.ask is .Sent { begun: true } { c.live.ask = .None }
+            if how is .Failed { code, why } { return c.end_live(.Failed, code.clone(), why.clone()) }
+            if c.over_limit() is .Some(why) { return c.end_live(.Limit, "", why) }
+            if c.live.ask is .Owed { .. } { outputs.append_move(c.send_ask()) }
+        }
+        .PersonSaid { used, .. } => if used.is_some() {
+            c.note_usage(move used)
+            if c.over_limit() is .Some(why) { return c.end_live(.Limit, "", why) }
+        },
+        .Refused { what: .NothingToCancel, .. } => {}
+        .Refused { what, code, request, why } => {
+            let busy = what is .Busy
+            let ours = match request {
+                .Some(named) => named == c.live.asked,
+                // Only a request for a reply is refused as busy, so this is ours if one has no answer yet.
+                .None => busy && (c.live.ask is .Sent { .. } || c.live.ask is .Owed { open: true }),
+            }
+            if !ours { return c.end_live(.Failed, move code, move why) }
+            c.live.asked = ""
+            c.live.ask = if busy || c.live.ask is .Owed { .. } { .Owed { open: false } } else { .None }
+            if !busy { c.live.facts.push(.LiveRefused { live, code, why }) }
+        }
+        .Unreadable { why } => {
+            // It may have been a usage report.
+            c.live.exact = false
+            outputs.push(.Tell { event: .LiveUnreadable { live, why } })
+        }
+        .Closed { code, why } => { return c.lose_link("$code", move why) }
+        .Nothing | .PersonBegan { .. } | .PersonStopped { .. } | .PersonUnclear { .. } => {}
+        .Sound { .. } | .Words { .. } | .Shortened { .. } => {}
+    }
+    if c.state is .Talking { outputs.append_move(c.live_on()) }
+    outputs
+}
+
+priv fn Core.note_usage(mut c: Core, move usage: Option<LiveUsage>) {
+    if usage is .Some(LiveUsage { amount: .Tokens { tokens }, .. }) { c.live.count(.Some(tokens)) }
+    c.live.facts.push(.LiveUsage { live: c.live.entry, usage })
+}
+
+priv fn Core.over_limit(c: Core) -> Option<str> {
+    let .Some(most) = c.live.limit.tokens else { return .None }
+    let used = add_up(c.live.tokens.input, c.live.tokens.output)
+    if used < most { return .None }
+    .Some("the session used $used tokens, and the policy's limit is $most")
+}
+
+fn Core.ask_reply(mut c: Core) -> Vec<Output> {
+    if !c.live.told || c.live.end.is_some() { return tell(.Refused { why: .NoLive }) }
+    if c.live.reply.is_some() {
+        c.live.ask = .Owed { open: c.live.ask is .Sent { .. } || c.live.ask is .Owed { open: true } }
+        return []
+    }
+    // One that is still unanswered will do for both.
+    if c.live.ask is .None { c.send_ask() } else { [] }
+}
+
+priv fn Core.send_ask(mut c: Core) -> Vec<Output> {
+    let .Some(on) = c.live.link else { return [] }
+    let id = c.next_request()
+    let name = "ask_${id.run}_${id.n}"
+    let message = reply_request(name)
+    c.live.ask = .Sent { begun: false }
+    c.live.asked = name
+    [.Ask { id, request: .SendLive { on, message } }]
+}
+
+fn Core.stop_live(mut c: Core) -> Vec<Output> {
+    if c.waiting is .Some(.Live { model, voice, .. }) {
+        c.waiting = .Some(.Live { model: model.clone(), voice: voice.clone(), stopped: true })
+        return []
+    }
+    // A session that is told as closed can still lack its end in the log.
+    if c.live.stage is .None || c.state is .Ready || c.waiting.is_some() { return tell(.Refused { why: .NoLive }) }
+    c.end_live(.Stopped, "", "")
+}
+
+/// The connection ended by itself. What was under way on a session that had begun is unknown.
+fn Core.lose_link(mut c: Core, move code: str, move why: str) -> Vec<Output> {
+    c.live.link = .None
+    if c.live.ready { c.live.exact = false }
+    c.end_live(.Lost, move code, move why)
+}
+
+/// Ends the session for this reason, unless it is ending already. The connection closes at once, and does not
+/// wait for the log.
+fn Core.end_live(mut c: Core, how: LiveEnd, move code: str, move why: str) -> Vec<Output> {
+    let outputs = c.cut_live(how, move code, move why)
+    // Otherwise a save is under way, and the end is saved after it.
+    if c.state is .Talking || c.state is .Asking { .. } || c.state is .LiveFetching { .. } { outputs.append_move(c.live_on()) }
+    outputs
+}
+
+priv fn Core.cut_live(mut c: Core, how: LiveEnd, move code: str, move why: str) -> Vec<Output> {
+    if c.live.end.is_some() { return [] }
+    if c.live.reply.is_some() || c.live.ask is .Sent { .. } { c.live.exact = false }
+    c.live.end = .Some(End { how, code, why })
+    c.live.timer = .None
+    let facts = move std.mem.replace(mut c.live.facts, [])
+    for fact in facts { if !(fact is .LiveReady { .. }) { c.live.facts.push(fact.clone()) } }
+    let .Some(on) = move std.mem.replace(mut c.live.link, .None) else { return [] }
+    [.Ask { id: c.next_request(), request: .CloseLive { on } }]
+}
+
+/// The store could not take an entry, so the session ends. What was heard is told and not saved. The next
+/// message or session saves the end first, and so does opening the log again.
+fn Core.live_unsaved(mut c: Core, move untold: Vec<Event>, move why: str) -> Vec<Output> {
+    let outputs = c.cut_live(.Failed, "", move why)
+    for event in untold { if !(event is .LiveReady { .. }) { outputs.push(.Tell { event: event.clone() }) } }
+    for event in move std.mem.replace(mut c.live.facts, []) { outputs.push(.Tell { event }) }
+    if c.live.end is .Some(end) { outputs.push(.Tell { event: c.live.closed(end) }) }
+    if c.live.stage is .New { c.live = Live {} }
+    c.state = .Ready
+    outputs
+}

@@ -48,11 +48,13 @@ priv fn bad_function(functions: Vec<Function>) -> Option<BadFunction> {
 /// The functions as the log gives them back.
 priv fn on_one_line(move functions: Vec<Function>) -> Vec<Function> {
     for function in mut functions {
-        // JSON allows a line break only where a space can stand, and the log needs one line.
-        function.schema = function.schema.trim().replace("\n", " ").replace("\r", " ")
+        function.schema = one_line(function.schema)
     }
     functions
 }
+
+/// JSON allows a line break only where a space can stand, and the log needs one line.
+priv fn one_line(json: str) -> str { json.trim().replace("\n", " ").replace("\r", " ") }
 
 priv fn name_problem(name: str) -> Option<str> {
     let fits = name.len() > 0 && name.len() <= MAX_NAME
