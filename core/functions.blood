@@ -1,0 +1,166 @@
+/// The functions that a conversation declares. "Functions" in `docs/design.md` says which JSON Schema
+/// keywords the core checks.
+namespace brainshard
+
+/// A function that the model may be given. The list is fixed when the conversation begins.
+@derive(Eq, Show, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Function {
+    /// 1 to 64 ASCII letters, digits, `_` and `-`, and no other function of the conversation has it.
+    pub name: str,
+    pub description: str,
+    /// JSON Schema for the input, which is an object. One that needs a check the core does not make is
+    /// refused. The log holds it on one line: a line break becomes a space.
+    @std.Json(raw)
+    pub schema: str,
+    /// Whether the core may run it again when a crash has hidden its result.
+    pub safe_to_repeat: bool = false,
+}
+
+priv const MAX_NAME: u64 = 64
+/// How deep a schema can nest. The log and a request wrap it in more levels, and a line nested deeper
+/// than `std.json.MAX_DEPTH` could not be read back. It also bounds the recursion below.
+priv const MAX_SCHEMA_DEPTH: u64 = 64
+
+/// Names the function that can't be declared, and why.
+priv struct BadFunction { name: str, why: str }
+
+/// The first function that can't be declared.
+priv fn bad_function(functions: Vec<Function>) -> Option<BadFunction> {
+    let names = Set<str>.new()
+    for function in functions {
+        let why = name_problem(function.name) ?? {
+            if names.insert(function.name.clone()) {
+                let .Some(found) = schema_problem(function.schema) else { continue }
+                found
+            } else {
+                "another function has this name"
+            }
+        }
+        return .Some(BadFunction { name: excerpt(function.name), why })
+    }
+    .None
+}
+
+/// The functions as the log gives them back.
+priv fn on_one_line(move functions: Vec<Function>) -> Vec<Function> {
+    for function in mut functions {
+        // JSON allows a line break only where a space can stand, and the log needs one line.
+        function.schema = function.schema.trim().replace("\n", " ").replace("\r", " ")
+    }
+    functions
+}
+
+priv fn name_problem(name: str) -> Option<str> {
+    let fits = name.len() > 0 && name.len() <= MAX_NAME
+    for b in std.bytes.of_str(name) {
+        let letter = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+        if !letter && !(b >= '0' && b <= '9') && b != '_' && b != '-' { fits = false }
+    }
+    if fits { return .None }
+    .Some("a name is 1 to $MAX_NAME ASCII letters, digits, _ and -")
+}
+
+priv fn schema_problem(schema: str) -> Option<str> {
+    let bytes = std.bytes.of_str(schema)
+    try {
+        // Checks the whole text, also what is not looked at below.
+        std.json.Doc.parse_bytes_with(bytes, .{ max_depth: MAX_SCHEMA_DEPTH, surrogates: .Reject })?
+        let root = std.json.Cursor.new(bytes)
+        if find_schema_problem(root, "input")? is .Some(why) { return .Some(why) }
+        let kind = root.get_field("type")?
+        if kind is .Some(named) && named.kind()? == .Str && named.as_str()? == "object" { return .None }
+        .Some("input: the type has to be \"object\"")
+    } catch {
+        bad => .Some("the schema can't be read: expected ${bad.expected} at byte ${bad.at} of it")
+    }
+}
+
+/// Why the core can't check a value against this schema. `at` says which value.
+priv fn find_schema_problem(schema: std.json.Cursor, at: str) -> Option<str> fails { std.json.Bad } {
+    if schema.kind()? != .Object { return .Some("$at: a schema has to be an object") }
+    let seen = Set<str>.new()
+    let keywords = schema
+    while keywords.next_field()? is .Some(field) {
+        let keyword = field.key_str()?
+        // Readers of JSON differ on which of two counts, so the service could go by the other one.
+        if !seen.insert(keyword.clone()) { return .Some("$at: ${excerpt(keyword)} is there twice") }
+        let problem: Option<str> = match keyword {
+            "type" => find_type_problem(field.value)?,
+            "enum" => find_enum_problem(field.value)?,
+            "properties" => {
+                if find_properties_problem(field.value, at)? is .Some(why) { return .Some(why) }
+                .None
+            }
+            "required" => find_names_problem(field.value)?,
+            "additionalProperties" => if field.value.kind()? == .Bool { .None } else { .Some("has to be true or false") },
+            "items" => {
+                if find_schema_problem(field.value, "$at[]")? is .Some(why) { return .Some(why) }
+                .None
+            }
+            // These say something about a value and ask for no check.
+            "$$schema" | "$$comment" | "title" | "description" | "default" | "examples" => .None,
+            _ => .Some("is not a keyword that the core checks"),
+        }
+        if problem is .Some(why) { return .Some("$at: ${excerpt(keyword)} $why") }
+    }
+    .None
+}
+
+priv fn find_type_problem(value: std.json.Cursor) -> Option<str> fails { std.json.Bad } {
+    if value.kind()? == .Str {
+        return if is_type(value.as_str()?) { .None } else { .Some("names a type that JSON Schema does not have") }
+    }
+    if find_names_problem(value)? is .Some(why) { return .Some(why) }
+    let names = value
+    let count = 0u64
+    while names.next_elem()? is .Some(name) {
+        if !is_type(name.as_str()?) { return .Some("names a type that JSON Schema does not have") }
+        count = count + 1
+    }
+    if count == 0 { .Some("is empty") } else { .None }
+}
+
+priv fn is_type(name: str) -> bool {
+    match name {
+        "null" | "boolean" | "object" | "array" | "number" | "integer" | "string" => true,
+        _ => false,
+    }
+}
+
+priv fn find_enum_problem(value: std.json.Cursor) -> Option<str> fails { std.json.Bad } {
+    if value.kind()? != .Array { return .Some("has to be a list") }
+    let values = value
+    let count = 0u64
+    while values.next_elem()? is .Some(one) {
+        let kind = one.kind()?
+        if kind == .Array || kind == .Object { return .Some("can't hold a list or an object") }
+        count = count + 1
+    }
+    if count == 0 { .Some("is empty") } else { .None }
+}
+
+/// A list of strings, each there once.
+priv fn find_names_problem(value: std.json.Cursor) -> Option<str> fails { std.json.Bad } {
+    if value.kind()? != .Array { return .Some("has to be a list of names") }
+    let seen = Set<str>.new()
+    let names = value
+    while names.next_elem()? is .Some(name) {
+        if name.kind()? != .Str { return .Some("has to be a list of names") }
+        if !seen.insert(name.as_str()?) { return .Some("holds a name twice") }
+    }
+    .None
+}
+
+priv fn find_properties_problem(value: std.json.Cursor, at: str) -> Option<str> fails { std.json.Bad } {
+    if value.kind()? != .Object { return .Some("$at: properties has to be an object") }
+    let seen = Set<str>.new()
+    let properties = value
+    while properties.next_field()? is .Some(property) {
+        let name = property.key_str()?
+        let inner = "$at.${excerpt(name)}"
+        if !seen.insert(name) { return .Some("$inner: the property is there twice") }
+        if find_schema_problem(property.value, inner)? is .Some(why) { return .Some(why) }
+    }
+    .None
+}
