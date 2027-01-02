@@ -847,7 +847,9 @@ priv fn Core.saved(mut c: Core, id: RequestId) -> Vec<Output> {
         .LiveConnect { first } => c.connect(move first),
         .LiveNoted { event } => {
             // Once the session is ending, it is too late to be ready.
-            let outputs = if event is .LiveReady { .. } && c.live.end.is_some() { [] } else { tell(move event) }
+            let ready = event is .LiveReady { .. }
+            if ready { c.live.told = true }
+            let outputs = if ready && c.live.end.is_some() { [] } else { tell(move event) }
             outputs.append_move(c.live_on())
             outputs
         }

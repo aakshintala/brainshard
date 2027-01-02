@@ -133,13 +133,13 @@ fn readable() -> Vec<Readable> {
         // The service has not yet taken the settings.
         Readable { input: message(r#"{"type":"session.created","session":{}}"#), means: .Nothing },
         done(r#","status":"incomplete","status_details":{"reason":"max_output_tokens"}"#, .CutByService { why: "max_output_tokens" }),
-        done(r#","status":"failed","status_details":{"error":{"code":"c","message":"No room."}}"#, .Failed { why: "No room." }),
-        done(r#","status":"failed","status_details":{"error":{"code":"c"}}"#, .Failed { why: "c" }),
-        done(r#","status":"failed","status_details":null"#, .Failed { why: "the service gave no reason" }),
+        done(r#","status":"failed","status_details":{"error":{"code":"c","message":"No room."}}"#, .Failed { code: "c", why: "No room." }),
+        done(r#","status":"failed","status_details":{"error":{"code":"c"}}"#, .Failed { code: "c", why: "c" }),
+        done(r#","status":"failed","status_details":null"#, .Failed { code: "", why: "the service gave no reason" }),
         // A reason that we don't know must not pass for a person's or the app's.
         done(r#","status":"cancelled","status_details":{"reason":"new"}"#, .CutByService { why: "new" }),
         // The reply is over, even if the rest can't be used. Waiting for its end would hang the session.
-        done(r#","status":7,"usage":[]"#, .Failed { why: "the service did not say how the reply ended" }),
+        done(r#","status":7,"usage":[]"#, .Failed { code: "", why: "the service did not say how the reply ended" }),
         // Usage is the service's own, or unknown. It is never zero because it was missing.
         done(
             r#","status":"completed","usage":{"input_tokens":5,"output_tokens":0,"more":[1]}"#,

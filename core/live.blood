@@ -13,7 +13,10 @@ priv struct Live {
     /// The request that opened the connection, until the session is over.
     link: Option<RequestId> = .None,
     timer: Option<RequestId> = .None,
+    /// The service has taken the settings.
     ready: bool = false,
+    /// That is in the log and the app was told, so the app can ask for replies.
+    told: bool = false,
     /// The sum of the reports so far.
     tokens: Tokens = Tokens { input: 0, output: 0 },
     /// There was a report.
@@ -23,6 +26,9 @@ priv struct Live {
     /// The reply under way, by the service's own id.
     reply: Option<str> = .None,
     ask: ReplyAsk = .None,
+    /// The name of our last request for a reply, or empty once the service has refused it. It stays after a reply
+    /// that was taken for its answer, because the service may have begun that one by itself.
+    asked: str = "",
     /// What was heard and is not in the log, in order.
     facts: Vec<Event> = [],
     /// Why the session is over. The first reason stands.
@@ -46,9 +52,10 @@ priv enum LiveStage {
 priv enum ReplyAsk {
     None,
     /// The service has it. `begun` once a reply began after it, which is taken for the answer.
-    Sent { name: str, begun: bool },
-    /// It has to wait until the reply under way has ended.
-    Owed,
+    Sent { begun: bool },
+    /// It has to wait until the reply under way has ended. `open` if the service also has one that it has not
+    /// answered.
+    Owed { open: bool },
 }
 
 priv struct End { how: LiveEnd, code: str = "", why: str }
@@ -98,6 +105,11 @@ fn Core.live_on(mut c: Core) -> Vec<Output> {
             return tell(move event)
         }
         return c.save(c.live_ending(), .LiveEnded { event })
+    }
+    if c.live.stage is .Allowed {
+        // A limit of nothing is reached before anything is opened.
+        if c.over_limit() is .Some(why) { return c.end_live(.Limit, "", why) }
+        if c.live.limit.seconds == .Some(0) { return c.end_live(.Limit, "", "the policy's limit is 0 seconds") }
     }
     match c.live.stage {
         .New if c.policy => c.save(
@@ -193,27 +205,33 @@ fn Core.hear(mut c: Core, move heard: LiveHeard) -> Vec<Output> {
             // The end of the reply before this one never came, and its usage with it.
             if c.live.reply is .Some(last) && last != reply { c.live.exact = false }
             c.live.reply = .Some(reply)
-            if c.live.ask is .Sent { name, .. } { c.live.ask = .Sent { name: name.clone(), begun: true } }
+            if c.live.ask is .Sent { .. } { c.live.ask = .Sent { begun: true } }
         }
-        .ReplyEnded { used, .. } => {
+        .ReplyEnded { how, used, .. } => {
             c.live.reply = .None
             if used.is_none() { c.live.exact = false }
             c.note_usage(move used)
-            if c.live.ask is .Sent { begun: true, .. } { c.live.ask = .None }
+            if c.live.ask is .Sent { begun: true } { c.live.ask = .None }
+            if how is .Failed { code, why } { return c.end_live(.Failed, code.clone(), why.clone()) }
             if c.over_limit() is .Some(why) { return c.end_live(.Limit, "", why) }
-            if c.live.ask is .Owed { outputs.append_move(c.send_ask()) }
+            if c.live.ask is .Owed { .. } { outputs.append_move(c.send_ask()) }
         }
         .PersonSaid { used, .. } => if used.is_some() {
             c.note_usage(move used)
             if c.over_limit() is .Some(why) { return c.end_live(.Limit, "", why) }
         },
-        .Refused { what: .Busy, .. } => if c.live.ask is .Sent { .. } { c.live.ask = .Owed },
         .Refused { what: .NothingToCancel, .. } => {}
-        .Refused { what: .Other, code, request, why } => {
-            let ours = request is .Some(named) && c.live.ask is .Sent { name, .. } && named == name
+        .Refused { what, code, request, why } => {
+            let busy = what is .Busy
+            let ours = match request {
+                .Some(named) => named == c.live.asked,
+                // Only a request for a reply is refused as busy, so this is ours if one has no answer yet.
+                .None => busy && (c.live.ask is .Sent { .. } || c.live.ask is .Owed { open: true }),
+            }
             if !ours { return c.end_live(.Failed, move code, move why) }
-            c.live.ask = .None
-            c.live.facts.push(.LiveRefused { live, code, why })
+            c.live.asked = ""
+            c.live.ask = if busy || c.live.ask is .Owed { .. } { .Owed { open: false } } else { .None }
+            if !busy { c.live.facts.push(.LiveRefused { live, code, why }) }
         }
         .Unreadable { why } => {
             // It may have been a usage report.
@@ -241,9 +259,9 @@ priv fn Core.over_limit(c: Core) -> Option<str> {
 }
 
 fn Core.ask_reply(mut c: Core) -> Vec<Output> {
-    if !c.live.ready || c.live.end.is_some() { return tell(.Refused { why: .NoLive }) }
+    if !c.live.told || c.live.end.is_some() { return tell(.Refused { why: .NoLive }) }
     if c.live.reply.is_some() {
-        c.live.ask = .Owed
+        c.live.ask = .Owed { open: c.live.ask is .Sent { .. } || c.live.ask is .Owed { open: true } }
         return []
     }
     // One that is still unanswered will do for both.
@@ -255,7 +273,8 @@ priv fn Core.send_ask(mut c: Core) -> Vec<Output> {
     let id = c.next_request()
     let name = "ask_${id.run}_${id.n}"
     let message = reply_request(name)
-    c.live.ask = .Sent { name, begun: false }
+    c.live.ask = .Sent { begun: false }
+    c.live.asked = name
     [.Ask { id, request: .SendLive { on, message } }]
 }
 

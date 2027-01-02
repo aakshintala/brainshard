@@ -61,7 +61,8 @@ priv enum LiveEnding {
     CutByApp,
     /// The service stopped early by itself, for instance at a limit.
     CutByService { why: str },
-    Failed { why: str },
+    /// `code` is empty if the service gave none.
+    Failed { code: str, why: str },
 }
 
 @derive(Copy, Eq, Show)
@@ -175,19 +176,24 @@ priv fn ending_of(response: std.json.Cursor) -> LiveEnding {
         return .CutByService { why: if reason.is_empty() { status } else { reason } }
     }
     if status == "failed" {
-        return .Failed { why: if details is .Some(d) { reason_in(d) } else { NO_REASON.clone() } }
+        let .Some(d) = details else { return .Failed { code: "", why: NO_REASON.clone() } }
+        return .Failed { code: code_in(d), why: reason_in(d) }
     }
-    .Failed { why: "the service did not say how the reply ended" }
+    .Failed { code: "", why: "the service did not say how the reply ended" }
 }
 
 priv const NO_REASON: str = "the service gave no reason"
+
+priv fn code_in(from: std.json.Cursor) -> str {
+    let error = try { from.opt_field("error")? } catch { _ => .None }
+    if error is .Some(e) { word_in(e, "code") } else { "" }
+}
 
 /// Why something failed: the words of the error, or else its code.
 priv fn reason_in(from: std.json.Cursor) -> str {
     try { error_text(from)? } catch {
         _ => {
-            let error = try { from.opt_field("error")? } catch { _ => .None }
-            let code = if error is .Some(e) { word_in(e, "code") } else { "" }
+            let code = code_in(from)
             if code.is_empty() { NO_REASON.clone() } else { code }
         }
     }

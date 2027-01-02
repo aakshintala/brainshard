@@ -211,19 +211,20 @@ A reply with no function call ends the turn. **Proposed:** before it ends, the c
 - **A policy that fails to answer has said no.**
 - **The limit in tokens** counts the input and output of all reports together. When they reach it, the session closes. Reports come after the fact, so it can go over. Usage that is unknown, or that the service gives in seconds, can't be counted.
 - **The limit in seconds** runs from just before the connection is asked for. If the host can't keep the time, the session closes as failed.
+- **A limit of 0** tokens or seconds is reached at once, so the session closes without being opened.
 - **The first reason to end counts,** and what comes later on that connection is ignored. Closing the connection does not wait for the log.
 
 | `how` | The session closed because |
 | --- | --- |
 | `stopped` | the app said `StopLive` |
 | `limit` | the policy's limit was reached |
-| `failed` | the service reported an error, the host could not keep the time, or the log could not be saved |
+| `failed` | the service reported an error or a reply failed, the host could not keep the time, or the log could not be saved |
 | `lost` | the connection ended by itself, or was never made |
 | `unknown` | the log was opened again and the session had no end |
 
 The app can also be told `refused`, when the policy said no. The log then has the no and no `live_closed`. The same goes for a session that is stopped while its question is open: that is logged as a no, and told as `stopped`. If the yes was saved and the session ends before its `live_opening`, `live_closed` names the question.
 
-**Requests for a reply.** `AskReply` asks the service for a reply. If one is under way, or the service says so, the core asks again when that one ends. Each request has a name of ours, and an error that gives that name back is logged as `live_refused` and dropped, and the session goes on. An error that there was nothing to cancel means nothing. Any other error closes the session, and the app gets the service's code and words. OpenAI says that most errors leave a session open, so this is stricter than the service needs.
+**Requests for a reply.** `AskReply` asks the service for a reply. Until `LiveReady` was saved and told, it is refused and nothing is sent. If a reply is under way, or the service refuses our request because one is, the core asks again when that one ends. Each request has a name of ours, which the service's error gives back. A refusal as busy without a name counts as ours only while a request of ours has no answer. An error that names our request and has any other reason is logged as `live_refused` and dropped, and the session goes on. An error that there was nothing to cancel means nothing. Any other error closes the session, and the app gets the service's code and words. So does a reply that failed, or that does not say how it ended, after its usage is logged. OpenAI says that most errors leave a session open, so this is stricter than the service needs.
 
 **What the session used.** `live_closed` and its event hold the sum of the token reports. `exact` is false if something may be missing: a reply or a request for one was still open, a reply came without a report, a message could not be read, the connection was lost after the session was ready, or the program stopped. If nothing is known and it is not exact, the sum is `null`, never zero. It is exact only as far as the core heard, and holds no usage in seconds.
 
@@ -234,7 +235,7 @@ The app can also be told `refused`, when the policy said no. The log then has th
 | The log ends after | What happens |
 | --- | --- |
 | `live_question` | it is asked again |
-| a yes to it | the session opens, with the limits of that yes, and the policy is not asked again |
+| a yes to it | the session opens, with the limits of that yes, and the policy is not asked again. If a limit is 0, it closes instead |
 | `live_opening`, or any later entry of the session | the session is closed as `unknown`, with the usage that the log has and `exact` false. It is not opened again |
 
 ## The policy

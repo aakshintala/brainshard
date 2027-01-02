@@ -44,6 +44,7 @@ const OVER: LiveStep = .Hears { message: r#"{"type":"response.done","response":{
 const BUSY: LiveStep = .Hears { message: r#"{"type":"error","error":{"code":"conversation_already_has_active_response","message":"Wait."}}"# }
 const NOTHING_TO_CANCEL: LiveStep = .Hears { message: r#"{"type":"error","error":{"code":"response_cancel_not_active","message":"None."}}"# }
 const SPOKEN: LiveStep = .Hears { message: r#"{"type":"conversation.item.input_audio_transcription.completed","item_id":"i","transcript":"Hi","usage":{"type":"duration","seconds":1.5}}"# }
+const NAMED_BUSY: LiveStep = .Hears { message: r#"{"type":"error","error":{"code":"conversation_already_has_active_response","message":"Wait.","event_id":"ASKED"}}"# }
 const SERVICE_ERROR: LiveStep = .Hears { message: r#"{"type":"error","error":{"code":"bad_key","message":"Wrong key."}}"# }
 
 /// What the core sends first, for the instructions in `BRIEF`.
@@ -106,6 +107,23 @@ fn live_cases() -> Vec<LiveCase> {
                 r#"{"kind":"live_usage","id":7,"live":5,"tokens":{"input":30,"output":20},"given":{"input_tokens":30,"output_tokens":20}}"#,
                 r#"{"kind":"live_usage","id":8,"live":5,"tokens":{"input":30,"output":20},"given":{"input_tokens":30,"output_tokens":20}}"#,
                 r#"{"kind":"live_closed","id":9,"live":5,"how":"limit","why":"the session used 100 tokens, and the policy's limit is 80","tokens":{"input":60,"output":40},"exact":true}"#,
+            ],
+        },
+        LiveCase {
+            name: "a limit of no tokens or no seconds is reached before anything opens",
+            policy: true,
+            decisions: [.Yes { limit: Limit { tokens: .Some(0), seconds: .None } }, .Yes { limit: Limit { tokens: .None, seconds: .Some(0) } }],
+            steps: [OPEN_SESSION, OPEN_SESSION],
+            does: ["ask 3", "ask 6"],
+            events: [
+                closed_event(3, .Limit, "", "the session used 0 tokens, and the policy's limit is 0", ZERO, true),
+                closed_event(6, .Limit, "", "the policy's limit is 0 seconds", ZERO, true),
+            ],
+            log: [
+                LIVE_QUESTION, r#"{"kind":"policy_answer","id":4,"question":3,"how":"yes","tokens":0}"#,
+                r#"{"kind":"live_closed","id":5,"live":3,"how":"limit","why":"the session used 0 tokens, and the policy's limit is 0","tokens":{"input":0,"output":0},"exact":true}"#,
+                r#"{"kind":"live_question","id":6,"model":"live","voice":"v"}"#, r#"{"kind":"policy_answer","id":7,"question":6,"how":"yes","seconds":0}"#,
+                r#"{"kind":"live_closed","id":8,"live":6,"how":"limit","why":"the policy's limit is 0 seconds","tokens":{"input":0,"output":0},"exact":true}"#,
             ],
         },
         LiveCase {
@@ -211,6 +229,43 @@ fn live_cases() -> Vec<LiveCase> {
             log: [OPENING, r#"{"kind":"live_closed","id":4,"live":3,"how":"failed","code":"bad_key","why":"Wrong key.","tokens":{"input":0,"output":0},"exact":true}"#],
         },
         LiveCase {
+            name: "a reply that fails closes the session with the service's error, after its usage",
+            steps: [
+                OPEN_SESSION, READY, BEGUN,
+                .Hears { message: r#"{"type":"response.done","response":{"id":"r","status":"failed","status_details":{"error":{"code":"c","message":"No room."}},"usage":{"input_tokens":30,"output_tokens":20}}}"# },
+            ],
+            does: ["connect", "close"],
+            events: [.LiveReady { live: 3 }, used_event(3), closed_event(3, .Failed, "c", "No room.", FIFTY, true)],
+            log: [OPENING, READY_LINE, USED_LINE, r#"{"kind":"live_closed","id":6,"live":3,"how":"failed","code":"c","why":"No room.","tokens":{"input":30,"output":20},"exact":true}"#],
+        },
+        LiveCase {
+            name: "a refusal as busy closes the session if the service has no request of ours",
+            // In the second session the app has asked, and the core has not yet sent it.
+            steps: [OPEN_SESSION, READY, BUSY, OPEN_SESSION, READY, BEGUN, ASK, BUSY],
+            does: ["connect", "close", "connect", "close"],
+            events: [
+                .LiveReady { live: 3 }, closed_event(3, .Failed, "conversation_already_has_active_response", "Wait.", ZERO, true),
+                .LiveReady { live: 6 }, closed_event(6, .Failed, "conversation_already_has_active_response", "Wait.", .None, false),
+            ],
+            log: [
+                OPENING, READY_LINE,
+                r#"{"kind":"live_closed","id":5,"live":3,"how":"failed","code":"conversation_already_has_active_response","why":"Wait.","tokens":{"input":0,"output":0},"exact":true}"#,
+                r#"{"kind":"live_opening","id":6,"model":"live","voice":"v"}"#, r#"{"kind":"live_ready","id":7,"live":6}"#,
+                r#"{"kind":"live_closed","id":8,"live":6,"how":"failed","code":"conversation_already_has_active_response","why":"Wait.","tokens":null,"exact":false}"#,
+            ],
+        },
+        LiveCase {
+            name: "no reply is asked for until the log says that the session is ready",
+            steps: [.Hold, OPEN_SESSION, .Answer, .Answer, READY, ASK, .FailAfter { n: 0 }, .GoOn, OPEN_SESSION, STOP],
+            does: ["connect", "close", "connect", "close"],
+            events: [.Refused { why: .NoLive }, closed_event(3, .Failed, "", "disk full", ZERO, true), closed_event(5, .Stopped, "", "", ZERO, true)],
+            log: [
+                OPENING, r#"{"kind":"live_closed","id":4,"live":3,"how":"failed","why":"disk full","tokens":{"input":0,"output":0},"exact":true}"#,
+                r#"{"kind":"live_opening","id":5,"model":"live","voice":"v"}"#,
+                r#"{"kind":"live_closed","id":6,"live":5,"how":"stopped","tokens":{"input":0,"output":0},"exact":true}"#,
+            ],
+        },
+        LiveCase {
             name: "a lost connection closes the session, and what was under way is unknown",
             steps: [OPEN_SESSION, READY, BEGUN, .HangsUp { code: 1006, reason: "" }, OVER],
             does: ["connect"],
@@ -236,7 +291,7 @@ fn live_cases() -> Vec<LiveCase> {
         },
         LiveCase {
             name: "a request for a reply waits for the one under way, also if the service says so first",
-            steps: [OPEN_SESSION, ASK, READY, ASK, ASK, BUSY, BEGUN, OVER, BEGUN, ASK, OVER, BUSY, OVER, BEGUN, OVER, STOP],
+            steps: [OPEN_SESSION, ASK, READY, ASK, ASK, BUSY, BEGUN, OVER, BEGUN, ASK, NAMED_BUSY, OVER, BUSY, OVER, BEGUN, OVER, STOP],
             does: ["connect", "reply", "reply", "reply", "reply", "close"],
             events: [
                 .Refused { why: .NoLive }, .LiveReady { live: 3 }, used_event(3), used_event(3), used_event(3), used_event(3),
@@ -501,6 +556,12 @@ fn crashes() -> Vec<Crash> {
         Crash {
             name: "a saved yes still holds, with its limits",
             log: [LIVE_QUESTION, LIVE_LIMITED], does: ["timer 30", "connect"], adds: [ALLOWED_OPENING],
+        },
+        Crash {
+            name: "a saved yes to nothing opens nothing",
+            log: [LIVE_QUESTION, r#"{"kind":"policy_answer","id":4,"question":3,"how":"yes","tokens":0}"#],
+            events: [closed_event(3, .Limit, "", "the session used 0 tokens, and the policy's limit is 0", ZERO, true)],
+            adds: [r#"{"kind":"live_closed","id":5,"live":3,"how":"limit","why":"the session used 0 tokens, and the policy's limit is 0","tokens":{"input":0,"output":0},"exact":true}"#],
         },
         Crash {
             name: "a session that may have opened is closed as unknown",
