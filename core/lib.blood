@@ -16,7 +16,8 @@ pub struct Model {
     pub reasons: bool = false,
 }
 
-/// The most that one model call may use. The policy can set either, both or neither.
+/// The most that one model call may use. The policy can set either, both or neither. A function call has
+/// no limit, and one that comes with a yes to it is ignored.
 @derive(Copy, Eq, Show)
 pub struct Limit {
     /// Tokens of output, private reasoning included. The service holds the reply to it.
@@ -51,8 +52,9 @@ pub enum Input {
     Saved { id: RequestId },
     /// Answers `Request.Send`: the service replied with this HTTP status. The body follows.
     Status { id: RequestId, status: u64 },
-    /// Answers `Request.AskPolicy`. It names the question and not the request, because the answer can
-    /// come much later, also after a restart. Only the first yes or no to a question counts.
+    /// Answers `Request.AskPolicy` or `Request.AskFunction`. It names the question and not the request,
+    /// because the answer can come much later, also after a restart. Questions can be answered in any
+    /// order. Only the first yes or no to a question counts.
     Decided { question: u64, decision: Decision },
     /// Answers `Request.Timer`.
     TimeUp { id: RequestId },
@@ -82,6 +84,10 @@ pub enum Request {
     /// May `model` be called? `question` is the number of the question in the log. It is asked again
     /// under that number each time the log is opened, until `Input.Decided` says yes or no.
     AskPolicy { question: u64, model: str },
+    /// May this function run with these arguments, which match its schema? `question` is as in `AskPolicy`.
+    /// `same_as` is the last earlier call of the conversation that had the same function and the same
+    /// arguments. It is only told: the policy decides what it means. Other functions can run meanwhile.
+    AskFunction { question: u64, name: str, arguments: str, same_as: Option<PastCall> },
     /// Say when this many seconds have passed. It comes just before the `Send` whose reply it limits, and
     /// is not needed any more once that reply has ended.
     Timer { seconds: u64 },
@@ -91,6 +97,16 @@ pub enum Request {
     /// Run this function with these arguments, which are JSON and match its schema. Several can run
     /// side by side. The turn goes on once each of them has an answer.
     Run { name: str, arguments: str },
+}
+
+/// An earlier function call.
+@derive(Eq, Show)
+pub struct PastCall {
+    /// The entry of the reply that made the call. `call_id` is unique only within it.
+    pub reply: u64,
+    pub call_id: str,
+    /// How it ended, or none if it has no result in the log yet, as can be with a call of the same reply.
+    pub how: Option<Outcome>,
 }
 
 @derive(Eq, Show)
@@ -167,7 +183,7 @@ priv enum State {
     /// The policy has the question. There is no request once it has said that the answer comes later.
     Asking { request: Option<RequestId>, question: u64 },
     Receiving { request: RequestId, timer: Option<RequestId>, reply: Incoming },
-    /// Only functions are still to answer. `Core.calls` says which.
+    /// Only functions, and the policy's answers about them, are still to come. `Core.calls` says which.
     Running,
     Ready,
 }
@@ -176,8 +192,10 @@ priv enum State {
 priv struct Call {
     call_id: str,
     name: str,
+    /// Empty once the function was started or the call has its result.
     arguments: str,
     stage: Stage,
+    ask: Ask = .Unasked,
     /// A run before the last one was cut off by a crash.
     ran_before: bool = false,
 }
@@ -191,6 +209,22 @@ priv enum Stage {
     Ended { how: Outcome, output: str },
     Saved { item: Item },
 }
+
+/// What the policy has said about a function call.
+priv enum Ask {
+    Unasked,
+    /// There is no request once the policy has said that the answer comes later. `said` is its answer until
+    /// that is in the log.
+    Open { question: u64, request: Option<RequestId>, said: Option<Verdict> },
+    /// This holds for each run of the call.
+    Allowed,
+    Refused { why: str },
+}
+
+priv struct Verdict { how: Ruling, why: str }
+
+/// What the core keeps of each function call of the conversation, to know the same call again.
+priv struct Past { reply: u64, call_id: str, print: [u8; 32], how: Option<Outcome> }
 
 /// What the policy has said about the next model call, or why there is none.
 priv enum Gate {
@@ -209,6 +243,10 @@ priv enum Next {
     SaveInstructions { text: str, functions: Vec<Function> },
     Open { functions: Vec<Function> },
     BeginTurn,
+    /// The question about call `at` can be put to the policy.
+    AskFunction { at: u64 },
+    /// The policy's answer about call `at` holds now.
+    Ruled { at: u64 },
     /// Call `at` may run.
     Run { at: u64 },
     /// A result was saved.
@@ -230,7 +268,7 @@ priv enum Next {
 pub struct Core {
     priv run: u64,
     priv model: Model,
-    /// The app has a policy, which is asked before each model call.
+    /// The app has a policy, which is asked before each model call and each function call.
     priv policy: bool,
     priv requests: u64,
     /// How many entries the log has.
@@ -247,6 +285,7 @@ pub struct Core {
     priv reply: Option<Item>,
     /// The function calls of that reply, until the last of them has its result in the log.
     priv calls: Vec<Call>,
+    priv past: Vec<Past>,
     /// The calls whose result is not in the log, in the order the results came.
     priv arrived: Vec<u64>,
     /// Why the store could not take an entry while calls were open. Nothing starts or is saved any more.
@@ -268,13 +307,13 @@ pub struct Core {
 /// arrive. A counter will do. The core has no source of random numbers to choose one itself.
 pub fn Core.new(run: u64, move model: Model) -> Core {
     Core {
-        run, model, policy: false, requests: 0, entries: 0, turn: 0, call: 0, gate: .Unasked, uncounted: 0, reply: .None, calls: [], arrived: [],
+        run, model, policy: false, requests: 0, entries: 0, turn: 0, call: 0, gate: .Unasked, uncounted: 0, reply: .None, calls: [], past: [], arrived: [],
         broken: .None, waiting: .None, unsaved: .None, used: .None, governed: false, items: [], functions: [], state: .Closed,
     }
 }
 
-/// The same for an app with a policy. The core asks it before each model call, and logs and tells what each
-/// call used.
+/// The same for an app with a policy. The core asks it before each model call and each function call, and
+/// logs and tells what each model call used.
 pub fn Core.with_policy(run: u64, move model: Model) -> Core {
     let c = Core.new(run, move model)
     c.policy = true
@@ -306,6 +345,9 @@ pub fn Core.step(mut c: Core, move input: Input) -> Vec<Output> {
         .Result { id, output } => c.call_ended(id, .Done, move output),
         .Failed { id, why } => {
             if c.runs(id) { return c.call_ended(id, .Failed, "The function failed: $why") }
+            if c.asked_under(id) is .Some(question) {
+                return c.decided(question, .No { why: "the policy could not answer: $why" })
+            }
             if c.times(id) { return c.lose_reply(.Unknown, "the host could not keep the policy's time limit: $why", .None) }
             c.failed(id, move why)
         }
@@ -324,6 +366,7 @@ priv fn Core.open(mut c: Core) -> Vec<Output> {
     c.governed = false
     c.reply = .None
     c.calls.clear()
+    c.past.clear()
     c.arrived.clear()
     c.items.clear()
     c.functions.clear()
@@ -424,11 +467,18 @@ priv fn Core.add(mut c: Core, move mark: Mark, bytes: u64) -> bool {
         .Ended { turn, how } => c.rests(turn) && !(c.gate is .Asked { .. }) && (how != .Done || c.reply.is_some()),
         .Reply { call, .. } => call != 0 && call == c.call,
         .Run { reply, call_id, earlier } => if c.open_call(reply, call_id) is .Some(at) {
-            c.can_run(c.calls[at]) && earlier == c.calls[at].earlier()
+            let allowed = c.calls[at].ask is .Unasked || c.calls[at].ask is .Allowed
+            allowed && c.can_run(c.calls[at]) && earlier == c.calls[at].earlier()
         } else {
             false
         },
-        .Result { reply, call_id } => c.open_call(reply, call_id).is_some(),
+        .FunctionQuestion { reply, call_id } => if c.open_call(reply, call_id) is .Some(at) {
+            c.uncounted == 0 && c.calls[at].ask is .Unasked && c.can_run(c.calls[at])
+        } else {
+            false
+        },
+        .FunctionAnswer { question, .. } => c.asked_call(question).is_some(),
+        .Result { reply, call_id, .. } => c.open_call(reply, call_id).is_some(),
     }
     if !in_place { return false }
     c.entries = entry
@@ -471,6 +521,11 @@ priv fn Core.add(mut c: Core, move mark: Mark, bytes: u64) -> bool {
         }
         .Reply { calls, .. } => {
             c.reply = .Some(Item { entry, kind: .Reply, bytes })
+            for call in calls {
+                if call_print(call.name, call.arguments) is .Some(print) {
+                    c.past.push(Past { reply: entry, call_id: call.call_id.clone(), print, how: .None })
+                }
+            }
             c.calls = calls
             c.call = 0
         }
@@ -480,8 +535,24 @@ priv fn Core.add(mut c: Core, move mark: Mark, bytes: u64) -> bool {
                 c.calls[at].stage = .Lost
             }
         }
-        .Result { reply, call_id } => {
+        .FunctionQuestion { reply, call_id } => {
             if c.open_call(reply, call_id) is .Some(at) {
+                c.calls[at].ask = .Open { question: entry, request: .None, said: .None }
+            }
+            c.governed = true
+        }
+        .FunctionAnswer { question, refused } => {
+            if c.asked_call(question) is .Some(at) {
+                c.calls[at].ask = match move refused {
+                    .Some(why) => .Refused { why },
+                    .None => .Allowed,
+                }
+            }
+        }
+        .Result { reply, call_id, how } => {
+            if c.past_call(reply, call_id) is .Some(at) { c.past[at].how = .Some(how) }
+            if c.open_call(reply, call_id) is .Some(at) {
+                c.calls[at].arguments = ""
                 c.calls[at].stage = .Saved { item: Item { entry, kind: .FunctionResult, bytes } }
             }
             c.settle()
@@ -515,6 +586,39 @@ priv fn Core.open_call(c: Core, reply: u64, call_id: str) -> Option<u64> {
     if last.entry != reply { return .None }
     for at in 0..c.calls.len() {
         if c.calls[at].call_id == call_id && !(c.calls[at].stage is .Saved { .. }) { return .Some(at) }
+    }
+    .None
+}
+
+/// The call that this open question is about, if it has no result in the log.
+priv fn Core.asked_call(c: Core, question: u64) -> Option<u64> {
+    for at in 0..c.calls.len() {
+        if c.calls[at].stage is .Saved { .. } { continue }
+        if c.calls[at].ask is .Open { question: open, .. } && open == question { return .Some(at) }
+    }
+    .None
+}
+
+/// The place in `past` of this call.
+priv fn Core.past_call(c: Core, reply: u64, call_id: str) -> Option<u64> {
+    for back in 1..=c.past.len() {
+        let at = c.past.len() - back
+        // Only the calls of the last reply are looked for.
+        if c.past[at].reply != reply { return .None }
+        if c.past[at].call_id == call_id { return .Some(at) }
+    }
+    .None
+}
+
+/// The last call before this one with the same function and the same arguments.
+priv fn Core.same_as(c: Core, call_id: str) -> Option<PastCall> {
+    let .Some(last) = c.reply else { return .None }
+    let .Some(this) = c.past_call(last.entry, call_id) else { return .None }
+    for back in 1..=this {
+        let past = c.past[this - back]
+        if past.print == c.past[this].print {
+            return .Some(PastCall { reply: past.reply, call_id: past.call_id.clone(), how: past.how })
+        }
     }
     .None
 }
@@ -583,9 +687,19 @@ priv fn Core.saved(mut c: Core, id: RequestId) -> Vec<Output> {
             outputs
         }
         .Continue => c.finish_turn(),
+        .AskFunction { at } => {
+            let outputs = c.ask_function(at)
+            outputs.append_move(c.go_on())
+            outputs
+        }
+        .Ruled { at } => {
+            c.obey(at)
+            c.go_on()
+        }
         .Run { at } => {
             let request = c.next_request()
-            let (name, arguments) = (c.calls[at].name.clone(), c.calls[at].arguments.clone())
+            let name = c.calls[at].name.clone()
+            let arguments = move std.mem.replace(mut c.calls[at].arguments, "")
             c.calls[at].stage = .Running { request }
             let outputs: Vec<Output> = [.Ask { id: request, request: .Run { name, arguments } }]
             outputs.append_move(c.go_on())
@@ -644,7 +758,7 @@ priv fn Core.count(mut c: Core, tokens: Option<Tokens>, move close: Option<Close
 }
 
 priv fn Core.decided(mut c: Core, question: u64, move decision: Decision) -> Vec<Output> {
-    if !(c.state is .Asking { question: open, .. } && open == question) { return [] }
+    if !(c.state is .Asking { question: open, .. } && open == question) { return c.call_decided(question, move decision) }
     match move decision {
         .Yes { limit } => c.answer_policy(question, .Yes, limit, ""),
         .No { why } => c.answer_policy(question, .No, Limit {}, move why),
@@ -662,19 +776,71 @@ priv fn Core.answer_policy(mut c: Core, question: u64, how: Ruling, limit: Limit
     c.save(move entry, .Continue)
 }
 
-/// Settles what needs no function to run: a call that fails its checks, and one whose result a crash
-/// has hidden.
+/// Takes an answer about a function call, unless the question has one. It is saved at once or, if a save is
+/// under way, after that.
+priv fn Core.call_decided(mut c: Core, question: u64, move decision: Decision) -> Vec<Output> {
+    if !(c.state is .Running || c.state is .Saving { .. }) { return [] }
+    let .Some(at) = c.asked_call(question) else { return [] }
+    if !c.calls[at].pending() || !(c.calls[at].ask is .Open { said: .None, .. }) { return [] }
+    let said: Option<Verdict> = match move decision {
+        .Yes { .. } => .Some(Verdict { how: .Yes, why: "" }),
+        .No { why } => .Some(Verdict { how: .No, why }),
+        .Wait => .None,
+    }
+    let waits = said.is_none()
+    c.calls[at].ask = .Open { question, request: .None, said }
+    if waits || !(c.state is .Running) { [] } else { c.go_on() }
+}
+
+/// The question about a function call that was put to the policy with this request.
+priv fn Core.asked_under(c: Core, id: RequestId) -> Option<u64> {
+    for call in c.calls {
+        if call.ask is .Open { question, request: .Some(request), .. } && request == id { return .Some(question) }
+    }
+    .None
+}
+
+/// Puts the open question about call `at` to the policy.
+priv fn Core.ask_function(mut c: Core, at: u64) -> Vec<Output> {
+    let .Open { question, .. } = c.calls[at].ask else { return [] }
+    let request = c.next_request()
+    c.calls[at].ask = .Open { question, request: .Some(request), said: .None }
+    let (name, arguments) = (c.calls[at].name.clone(), c.calls[at].arguments.clone())
+    [.Ask { id: request, request: .AskFunction { question, name, arguments, same_as: c.same_as(c.calls[at].call_id) } }]
+}
+
+/// Ends call `at` if the policy has said no to it.
+priv fn Core.obey(mut c: Core, at: u64) {
+    let .Refused { why } = c.calls[at].ask else { return }
+    let why = why.clone()
+    if c.calls[at].stage is .Lost {
+        // An earlier run was cut off, and the model has to know that the function may have done its work.
+        return c.end_call(at, .Unknown, if why.is_empty() { NO_RESULT.clone() } else { "$NO_RESULT The reason: $why" })
+    }
+    c.end_call(at, .Refused, "The function did not run: ${if why.is_empty() { "the policy said no" } else { why }}")
+}
+
+/// Settles what needs no function to run: a call that fails its checks or that the policy has refused, and
+/// one whose result a crash has hidden. Questions that the log leaves open are asked again.
 priv fn Core.begin_calls(mut c: Core) -> Vec<Output> {
+    let outputs: Vec<Output> = []
     for at in 0..c.calls.len() {
-        if c.calls[at].stage is .New {
-            if call_problem(c.functions, c.calls[at]) is .Some(why) {
-                c.end_call(at, .Refused, "The function did not run: $why")
-            }
+        if c.calls[at].stage is .New && call_problem(c.functions, c.calls[at]) is .Some(why) {
+            c.end_call(at, .Refused, "The function did not run: $why")
         } else if c.calls[at].stage is .Lost && !c.can_run(c.calls[at]) {
             c.end_call(at, .Unknown, NO_RESULT.clone())
         }
+        if !c.calls[at].pending() { continue }
+        c.obey(at)
+        outputs.append_move(c.ask_function(at))
     }
-    c.go_on()
+    outputs.append_move(c.go_on())
+    outputs
+}
+
+/// Whether the function of this call is still to start.
+priv fn Call.pending(call: Call) -> bool {
+    call.stage is .New || call.stage is .Lost
 }
 
 priv fn Core.end_call(mut c: Core, at: u64, how: Outcome, move output: str) {
@@ -682,16 +848,32 @@ priv fn Core.end_call(mut c: Core, at: u64, how: Outcome, move output: str) {
     c.arrived.push(at)
 }
 
-/// The next step for the calls of the last reply. Each run is saved before it starts, and the starts go
-/// before the results, so that no function waits for more than the saves of those before it.
+/// The next step for the calls of the last reply. Each run is saved before it starts, and with a policy its
+/// question and the yes before that. The starts go first, then answers, questions and results, so that no
+/// function waits for more than it must.
 priv fn Core.go_on(mut c: Core) -> Vec<Output> {
     let reply = if c.reply is .Some(last) { last.entry } else { 0 }
     let running = false
     for at in 0..c.calls.len() {
-        if c.calls[at].stage is .Running { .. } { running = true }
-        if c.can_run(c.calls[at]) {
+        // A call that can't start yet waits for the policy.
+        if c.calls[at].stage is .Running { .. } || c.calls[at].pending() { running = true }
+        let allowed = c.calls[at].ask is .Allowed || (c.calls[at].ask is .Unasked && !c.policy)
+        if allowed && c.can_run(c.calls[at]) {
             let entry: Entry = .FunctionRun { id: c.entries + 1, reply, call_id: c.calls[at].call_id.clone(), earlier: c.calls[at].earlier() }
             return c.save(move entry, .Run { at })
+        }
+    }
+    for at in 0..c.calls.len() {
+        if !c.calls[at].pending() { continue }
+        if c.calls[at].ask is .Open { question, said: .Some(Verdict { how, why }), .. } {
+            let entry: Entry = .FunctionAnswer { id: c.entries + 1, question, how, why: why.clone() }
+            return c.save(move entry, .Ruled { at })
+        }
+    }
+    for at in 0..c.calls.len() {
+        if c.calls[at].pending() && c.calls[at].ask is .Unasked {
+            let entry: Entry = .FunctionQuestion { id: c.entries + 1, reply, call_id: c.calls[at].call_id.clone() }
+            return c.save(move entry, .AskFunction { at })
         }
     }
     if c.broken.is_none() && !c.arrived.is_empty() {
@@ -717,7 +899,8 @@ priv fn Core.go_on(mut c: Core) -> Vec<Output> {
 }
 
 /// The store could not take an entry. Nothing more starts. The functions that run can't be called back,
-/// so the turn ends once they have answered. The results wait for the next message, if one comes.
+/// so the turn ends once they have answered. It does not wait for the policy. The results wait for the next
+/// message, if one comes.
 priv fn Core.stop_calls(mut c: Core, move why: str) -> Vec<Output> {
     for at in 0..c.calls.len() {
         if c.calls[at].stage is .New {
@@ -760,7 +943,7 @@ priv fn Core.save_failed(mut c: Core, move then: Next, move why: str) -> Vec<Out
             tell(.StartFailed { why })
         }
         .BeginTurn => tell(.MessageFailed { why }),
-        .Run { .. } | .GoOn => c.stop_calls(move why),
+        .AskFunction { .. } | .Ruled { .. } | .Run { .. } | .GoOn => c.stop_calls(move why),
         // The store can't take an entry, so the ending is told and not saved.
         .Send { .. } | .Continue => c.tell_unsaved(.Failed, move why),
         .Replied { tokens } => {

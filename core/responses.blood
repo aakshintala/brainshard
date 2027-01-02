@@ -38,6 +38,7 @@ priv fn write_entry(mut w: std.json.Writer, entry: Entry, model: Model) fails { 
         }
         .Format { .. } | .ModelCall { .. } | .FunctionRun { .. } | .TurnEnded { .. } => {}
         .PolicyQuestion { .. } | .PolicyAnswer { .. } | .Usage { .. } => {}
+        .FunctionQuestion { .. } | .FunctionAnswer { .. } => {}
     }
 }
 
