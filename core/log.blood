@@ -27,6 +27,19 @@ priv enum Entry {
     ModelCall { id: u64, turn: u64, model: str },
     /// The answer to entry `call`. `output` is JSON, as the service sent it.
     Reply { id: u64, call: u64, model: str, @std.Json(raw) output: str },
+    /// The policy is about to be asked whether `model` may be called. An answer names this entry.
+    PolicyQuestion { id: u64, turn: u64, model: str },
+    /// What it said. Only a yes has limits, and only a no has a reason.
+    PolicyAnswer {
+        id: u64, question: u64, how: Ruling, @std.Json(omit_empty) tokens: Option<u64>,
+        @std.Json(omit_empty) seconds: Option<u64>, @std.Json(omit_empty) why: str,
+    },
+    /// What entry `call` used, where null means that nobody here knows. `how` and `why` are there only if the
+    /// turn ends after this, and say how.
+    Usage {
+        id: u64, call: u64, tokens: Option<Tokens>, @std.Json(omit_empty) how: Option<Ending>,
+        @std.Json(omit_empty) why: str,
+    },
     /// A function is about to run, for the call `call_id` of entry `reply`. `earlier` is how the run before
     /// this one ended: unknown, since only a crash makes the core run a function again.
     FunctionRun { id: u64, reply: u64, call_id: str, @std.Json(omit_empty) earlier: Option<Outcome> },
@@ -34,6 +47,14 @@ priv enum Entry {
     FunctionResult { id: u64, reply: u64, call_id: str, how: Outcome, output: str },
     TurnEnded { id: u64, turn: u64, how: Ending, @std.Json(omit_empty) why: str },
 }
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+priv enum Ruling { Yes, No }
+
+/// The tokens of one model call, as the service counted them. The output includes private reasoning.
+@derive(Copy, Eq, Show, std.Json)
+pub struct Tokens { pub input: u64, pub output: u64 }
 
 /// How a function call ended.
 @derive(Copy, Eq, std.Json)
@@ -52,7 +73,11 @@ priv enum Outcome {
 priv enum Mark {
     Format,
     Item { kind: ItemKind },
-    Call { turn: u64 },
+    Question { turn: u64, model: str },
+    /// `refused` is the policy's reason, if it said no.
+    Answer { question: u64, limit: Limit, refused: Option<str> },
+    Call { turn: u64, model: str },
+    Usage { call: u64, close: Option<Close> },
     Reply { call: u64, calls: Vec<Call> },
     Run { reply: u64, call_id: str, earlier: Option<Outcome> },
     Result { reply: u64, call_id: str },
@@ -69,6 +94,7 @@ priv fn read_entry(line: str, want: u64) -> Result<Entry, BadLine> {
         .Format { id, .. } | .Instructions { id, .. } | .Message { id, .. } => id,
         .ModelCall { id, .. } | .Reply { id, .. } | .TurnEnded { id, .. } => id,
         .FunctionRun { id, .. } | .FunctionResult { id, .. } => id,
+        .PolicyQuestion { id, .. } | .PolicyAnswer { id, .. } | .Usage { id, .. } => id,
     }
     if id != want { return .Err(BadLine { why: "the id is $id" }) }
     if entry is .Format { version, .. } && version != FORMAT_VERSION {
@@ -85,7 +111,14 @@ priv fn mark_of(entry: Entry) -> Mark {
         .Format { .. } => .Format,
         .Instructions { .. } => .Item { kind: .Instructions },
         .Message { .. } => .Item { kind: .Message },
-        .ModelCall { turn, .. } => .Call { turn },
+        .PolicyQuestion { turn, model, .. } => .Question { turn, model: model.clone() },
+        .PolicyAnswer { question, how, tokens, seconds, why, .. } => .Answer {
+            question, limit: Limit { tokens, seconds }, refused: if how == .No { .Some(why.clone()) } else { .None },
+        },
+        .ModelCall { turn, model, .. } => .Call { turn, model: model.clone() },
+        .Usage { call, how, why, .. } => .Usage {
+            call, close: if how is .Some(how) { .Some(Close { how, why: why.clone() }) } else { .None },
+        },
         .Reply { call, output, .. } => .Reply { call, calls: calls_of(output) },
         .FunctionRun { reply, call_id, earlier, .. } => .Run { reply, call_id: call_id.clone(), earlier },
         .FunctionResult { reply, call_id, .. } => .Result { reply, call_id: call_id.clone() },

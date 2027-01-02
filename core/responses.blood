@@ -7,14 +7,15 @@ priv const MAX_EXCERPT: u64 = 500
 /// How much is kept of the body that comes with an error.
 priv const MAX_ERROR_BODY: u64 = 65536
 
-/// Begins a request. The entries follow, the instructions first.
-priv fn begin_request(model: Model) -> std.json.Writer {
+/// Begins a request. The entries follow, the instructions first. `tokens` is the most that the reply may use.
+priv fn begin_request(model: Model, tokens: Option<u64>) -> std.json.Writer {
     let w = std.json.Writer.new()
     w.begin_object()
     w.field_str("model", model.name)
     w.field_bool("stream", true)
     w.field_bool("store", false)
     if model.reasons { w.field("include", ["reasoning.encrypted_content".clone()].to_vec()) }
+    if tokens is .Some(most) { w.field("max_output_tokens", most) }
     w
 }
 
@@ -36,6 +37,7 @@ priv fn write_entry(mut w: std.json.Writer, entry: Entry, model: Model) fails { 
             w.end_object()
         }
         .Format { .. } | .ModelCall { .. } | .FunctionRun { .. } | .TurnEnded { .. } => {}
+        .PolicyQuestion { .. } | .PolicyAnswer { .. } | .Usage { .. } => {}
     }
 }
 
@@ -195,10 +197,14 @@ priv struct Incoming {
     data: std.bytes.Bytes,
     /// The last byte was a CR, so an LF now belongs to it.
     after_cr: bool = false,
+    /// The policy's limit on the output, which the request passed on.
+    limit: Option<u64>,
+    /// What the service said that the call used, if it did.
+    tokens: Option<Tokens> = .None,
 }
 
-fn Incoming.new() -> Incoming {
-    Incoming { line: std.bytes.Bytes.new(), data: std.bytes.Bytes.new() }
+fn Incoming.new(limit: Option<u64>) -> Incoming {
+    Incoming { limit, line: std.bytes.Bytes.new(), data: std.bytes.Bytes.new() }
 }
 
 priv fn Incoming.refused(r: Incoming) -> bool {
@@ -242,7 +248,7 @@ priv fn Incoming.line_ended(mut r: Incoming) -> Heard {
     }
     if r.data.is_empty() { return .Nothing }
     let data = std.mem.replace(mut r.data, std.bytes.Bytes.new())
-    try { read_message(data.view_of())? } catch {
+    try { r.read_message(data.view_of())? } catch {
         bad => .Failed {
             why: "the service sent what can't be read: expected ${bad.expected} at byte ${bad.at} of ${excerpt(std.text.from_utf8_lossy(data.view_of()))}",
         }
@@ -257,7 +263,7 @@ fn Incoming.cut_off(r: Incoming, why: str) -> (Ending, str) {
     (.Failed, "the service answered ${r.status}: $said")
 }
 
-priv fn read_message(data: [u8]) -> Heard fails { std.json.Bad } {
+priv fn Incoming.read_message(mut r: Incoming, data: [u8]) -> Heard fails { std.json.Bad } {
     let message = std.json.Cursor.new(data)
     // Checks the whole message, also the parts that are not used.
     std.json.Doc.parse_bytes(data)?
@@ -265,18 +271,35 @@ priv fn read_message(data: [u8]) -> Heard fails { std.json.Bad } {
     if kind == "response.output_text.delta" || kind == "response.refusal.delta" {
         return .Text { text: message.field("delta")?.as_str()? }
     }
+    if kind == "response.completed" || kind == "response.incomplete" || kind == "response.failed" {
+        r.tokens = tokens_of(message)
+    }
     if kind == "error" { return .Failed { why: "the service failed: ${error_text(message)?}" } }
     if kind == "response.failed" {
         return .Failed { why: "the service failed: ${error_text(message.field("response")?)?}" }
     }
     if kind == "response.incomplete" {
         let details = message.field("response")?.field("incomplete_details")?
-        return .Failed { why: "the service stopped early: ${excerpt(details.field("reason")?.as_str()?)}" }
+        let reason = details.field("reason")?.as_str()?
+        if reason == "max_output_tokens" && r.limit is .Some(most) {
+            return .Failed { why: "the service stopped early: $reason, and the policy's limit is $most tokens" }
+        }
+        return .Failed { why: "the service stopped early: ${excerpt(reason)}" }
     }
     if kind != "response.completed" { return .Nothing }
     let output = std.text.from_utf8_lossy(message.field("response")?.field("output")?.raw()?)
     if output_problem(output) is .Some(why) { return .Failed { why } }
     .Whole { output }
+}
+
+/// What the service says that the call used. Anything but two counts is as good as nothing, and must not
+/// spoil the reply.
+priv fn tokens_of(message: std.json.Cursor) -> Option<Tokens> {
+    try {
+        let usage = message.field("response")?.field("usage")?
+        let input = usage.field("input_tokens")?.as_u64()?
+        Option<Tokens>.Some(Tokens { input, output: usage.field("output_tokens")?.as_u64()? })
+    } catch { _ => .None }
 }
 
 /// The words of an error, which stand either in `error` or beside it.
